@@ -1,0 +1,72 @@
+name: Mac verification
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Repository policy
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate committed public source and release metadata
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE" ]]; then
+            python3 Scripts/check-public-tree.py HEAD
+          elif git cat-file -e "$BASE:Scripts/check-public-tree.py" 2>/dev/null; then
+            git show "$BASE:Scripts/check-public-tree.py" > "$RUNNER_TEMP/dpdf-policy.py"
+            python3 "$RUNNER_TEMP/dpdf-policy.py" HEAD --base "$BASE"
+          else
+            python3 Scripts/check-public-tree.py HEAD --base "$BASE"
+          fi
+
+  macos:
+    name: ${{ matrix.name }}
+    needs: policy
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            runner: macos-15
+            arch: arm64
+          - name: Intel
+            runner: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run native XCTest and build the identified artifact
+        env:
+          DPDF_EXPECTED_ARCH: ${{ matrix.arch }}
+          DPDF_VERIFY_ROOT: ${{ runner.temp }}/dpdf-verify
+        run: ./verify
+      - name: Retain exact-source and artifact evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: dpdf-verification-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/dpdf-verify/*/verification.log
+            ${{ runner.temp }}/dpdf-verify/*/receipt.json
+            ${{ runner.temp }}/dpdf-verify/*/dPDF.zip

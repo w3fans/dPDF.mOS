@@ -8,3 +8,7 @@ licenses.
 This macOS target uses Apple's system AppKit and PDFKit frameworks. It bundles
 no Slint, Winit, PDFium, qpdf or MuPDF code. The separate Fedora and Windows
 distributions retain their applicable licenses and notices.
+
+Tests/Fixtures/make-sample.py is the upstream dPDF generated fixture utility
+from GitHub commit 7971d0f8cfbd5116ce1de828c19f37a2dcc755ff. It is included
+under Apache License, Version 2.0.

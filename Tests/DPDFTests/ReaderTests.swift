@@ -238,6 +238,104 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(strip.documentVisibleRect.contains(first.frame))
     }
 
+    func testSharedCroppedCorpusPreservesSearchAndSaveAs() throws {
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 50, arguments: ["--rotate", "90", "--crop"])
+        let bytes = try Data(contentsOf: original)
+        let opened = try OpenedPDF(url: original)
+        XCTAssertEqual(opened.document.pageCount, 50)
+        let page = try XCTUnwrap(opened.document.page(at: 0))
+        XCTAssertEqual(page.rotation, 90)
+        XCTAssertNotEqual(page.bounds(for: .cropBox), page.bounds(for: .mediaBox))
+        let search = DocumentSearch(document: opened.document)
+        search.submit("PAYMENT")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 100)
+        XCTAssertEqual(search.matches.last?.pages.first, opened.document.page(at: 49))
+
+        page.rotation = 180
+        let copy = directory.file("copy.pdf")
+        try opened.saveAs(copy)
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    func testNativeTabShortcutAndPageSelectionUseTheActiveTab() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 3)
+        let other = directory.file("other.pdf")
+        try fixture().write(to: other)
+        let workspace = Workspace()
+        workspace.openFiles([original, other])
+        defer { workspace.window.orderOut(nil) }
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
+            windowNumber: workspace.window.windowNumber, context: nil, characters: "\t",
+            charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+        let tab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(tab.opened.url, original)
+        XCTAssertEqual(workspace.pageField.accessibilityLabel(), "Page number")
+        XCTAssertEqual(workspace.searchField.accessibilityLabel(), "Find text in this document")
+
+        tab.go(to: 2)
+        XCTAssertTrue(tab.view.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+        let selection = try XCTUnwrap(tab.view.currentSelection)
+        XCTAssertEqual(selection.pages, [try XCTUnwrap(tab.opened.document.page(at: 1))])
+        let selectedText = try XCTUnwrap(selection.string)
+        XCTAssertTrue(selectedText.contains("Review clause 2:"))
+        XCTAssertFalse(selectedText.contains("Review clause 1:"))
+        XCTAssertFalse(selectedText.contains("Review clause 3:"))
+    }
+
+    func testNativePrintEngineWritesSelectedPageToPDF() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 3)
+        let bytes = try Data(contentsOf: original)
+        let document = try XCTUnwrap(PDFDocument(url: original))
+        let output = directory.file("page-two.pdf")
+        let info = NSPrintInfo(dictionary: [
+            .allPages: false, .firstPage: 2, .lastPage: 2, .jobSavingURL: output
+        ])
+        info.jobDisposition = .save
+        info.paperSize = NSSize(width: 612, height: 792)
+        let operation = try XCTUnwrap(document.printOperation(
+            for: info, scalingMode: .pageScaleToFit, autoRotate: true
+        ))
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        guard operation.printInfo.jobDisposition == .save,
+              operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL == output else {
+            XCTFail("The AppKit operation did not retain the isolated PDF output")
+            return
+        }
+        XCTAssertTrue(operation.run())
+        let printed = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(printed.pageCount, 1)
+        let text = try XCTUnwrap(printed.page(at: 0)?.string)
+        XCTAssertTrue(text.contains("Review clause 2:"))
+        XCTAssertFalse(text.contains("Review clause 1:"))
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    private func makeSharedPDF(in directory: TestDirectory, pages: Int, arguments: [String] = []) throws -> URL {
+        let generator = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/make-sample.py")
+        let output = directory.file("shared.pdf")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", generator.path, output.path, "--pages", String(pages)] + arguments
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "dPDF fixture generator", code: Int(process.terminationStatus))
+        }
+        return output
+    }
+
     private func finish(_ search: DocumentSearch) throws {
         let deadline = Date().addingTimeInterval(10)
         while search.searching, Date() < deadline {

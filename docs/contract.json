@@ -1,0 +1,9 @@
+{
+  "revision": 1,
+  "upstream_repository": "https://github.com/w3fans/dPDF",
+  "upstream_product_version": "0.1.54",
+  "upstream_git_commit": "7971d0f8cfbd5116ce1de828c19f37a2dcc755ff",
+  "fixtures": {
+    "Tests/Fixtures/make-sample.py": "59f9ba4e5bcf2661491011e85ae65c3bec2a36ac876431a3c8d63827339a9318"
+  }
+}

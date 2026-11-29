@@ -1,0 +1,84 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")" && pwd -P)"
+cd "$root"
+commit="$(git rev-parse --verify "${1:-HEAD}^{commit}")"
+tree="$(git rev-parse "$commit^{tree}")"
+output="${DPDF_VERIFY_ROOT:-$root/local-build/verification}"
+mkdir -p "$output"
+run="$(mktemp -d "$output/dpdf-verify.XXXXXX")"
+printf 'Verification directory: %s\n' "$run"
+mkdir "$run/source"
+git archive "$commit" | tar -xf - -C "$run/source"
+source="$run/source"
+host_arch="$(uname -m)"
+translated="$(sysctl -in sysctl.proc_translated 2>/dev/null || true)"
+if [[ "$translated" == 1 || "$host_arch" != "${DPDF_EXPECTED_ARCH:-$host_arch}" ]]; then
+    printf 'Expected a native %s test host. Observed %s.\n' "${DPDF_EXPECTED_ARCH:-$host_arch}" "$host_arch" >&2
+    exit 1
+fi
+
+{
+    python3 "$source/Scripts/check-public-tree.py" "$commit"
+    bash -n "$source/build" "$source/verify"
+    DPDF_BUILD_ROOT="$run/build" DPDF_BUILD_CONFIGURATION=release "$source/build" test
+} 2>&1 | tee "$run/verification.log"
+
+bundle="$run/build/dPDF.app"
+binary="$bundle/Contents/MacOS/dPDF"
+binary_arch="$(lipo -archs "$binary")"
+if [[ "$binary_arch" != "$host_arch" ]]; then
+    printf 'Built %s but native tests ran on %s.\n' "$binary_arch" "$host_arch" >&2
+    exit 1
+fi
+ditto -c -k --keepParent "$bundle" "$run/dPDF.zip"
+python3 - "$run" "$commit" "$tree" "$host_arch" "$binary_arch" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+root, commit, tree, host, binary_arch = sys.argv[1:]
+run = Path(root)
+bundle = run / "build" / "dPDF.app"
+metadata = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+contract = json.loads((run / "source/docs/contract.json").read_text())
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+receipt = {
+    "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+    "source_commit": commit,
+    "source_tree": tree,
+    "bundle_identifier": metadata["CFBundleIdentifier"],
+    "native_version": metadata["CFBundleShortVersionString"],
+    "native_build": metadata["CFBundleVersion"],
+    "upstream_version": contract["upstream_product_version"],
+    "upstream_commit": contract["upstream_git_commit"],
+    "contract_revision": contract["revision"],
+    "macos": command("sw_vers", "-productVersion"),
+    "swift": command("swift", "--version"),
+    "xcode": command("xcodebuild", "-version"),
+    "host_architecture": host,
+    "xctest_runtime_architecture": host,
+    "binary_architecture": binary_arch,
+    "checks": {"source_policy": "passed", "native_xctest": "passed", "bundle_build": "passed"},
+    "binary_sha256": sha256(bundle / "Contents/MacOS/dPDF"),
+    "bundle_zip_sha256": sha256(run / "dPDF.zip"),
+    "scope": "Optimized native XCTest and local development bundle",
+}
+(run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+print(f"Verification receipt: {run / 'receipt.json'}")
+PY

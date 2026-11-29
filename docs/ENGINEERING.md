@@ -1,0 +1,107 @@
+# dPDF for macOS engineering contract
+
+**Contract revision 1.** The upstream product version is **0.1.54** and the
+common rules and fixture below were synchronized from
+[primary dPDF commit `7971d0f8cfbd5116ce1de828c19f37a2dcc755ff`](https://github.com/w3fans/dPDF/tree/7971d0f8cfbd5116ce1de828c19f37a2dcc755ff).
+This pin identifies development contracts. The upstream `v0.1.54` distribution
+tag resolves to `e06b05b5f1e91e9e9e99b97967842bad4996bc67`. The Mac code,
+history and release tags live in the separate `w3fans/dPDF.mOS` repository.
+
+## Common rules
+
+These are the applicable rules from upstream's **Development and release
+workflow**, **Product specification**, **Requirements matrix**, **Architecture**
+and **Validation** at the pinned commit.
+
+- Work in focused pull requests from current `main`. Record meaningful changes
+  under **Unreleased** and keep requirement IDs, applicability, evidence and
+  limitations current. Require applicable checks and review before merging.
+- Treat accepted user-visible behavior as a regression baseline. Add a test or
+  reproducible acceptance check. Keep exact source and executable hashes and
+  distinguish implementation, automated tests, interactive acceptance and
+  real-user acceptance. Skipped jobs supply no evidence.
+- Preserve originals. Opening, navigation, finding, zoom and view rotation are
+  read-only workflows. Unchanged Save As writes the bytes captured at open,
+  including encrypted inputs. Edited copies must protect source paths, symlinks
+  and hard links, survive write failure, and preserve unaffected page content.
+- Keep text selection separate from search and review highlights. Select All
+  targets the current PDF page with reader focus. Editable controls retain
+  native text selection and copy. Search is case-insensitive, wraps across
+  occurrences and is bounded to 10,000 matches.
+- Native printing must validate all/current/range, cancellation, fit and actual
+  physical scale, and Print to PDF source safety. Record physical printing and
+  compact-job performance independently of print-to-file and queue-only tests.
+- Prove live-object removal before qualifying a Secure Signature Block. Keep
+  signature, annotation, revision and draft-recovery claims scoped to their
+  actual supported behavior. Never use sample fixtures as physical or operator
+  acceptance.
+- Use synthetic fixtures. Public trees exclude user PDFs, stamp/signature
+  assets, recovery snapshots, secrets, signing keys, workstation configuration
+  and private agent files. This Mac repository has one project-wide public
+  `AGENTS.md` as contributor guidance.
+- Reconcile remote history before exporting local changes. Preserve the Mac
+  bundle identifier, dependencies, architecture and signed distribution
+  identities. The release owner approves version and packaging changes
+  separately from normal pull requests.
+
+## Native architecture and verification
+
+SwiftPM builds the existing AppKit shell and PDFKit reader for macOS 13 or newer.
+The app identifier is `si.idz.dpdf.macos`. `OpenedPDF` owns the immutable source
+bytes and protects destination identity. Each `ReaderTab` owns a PDF view and
+search state. Keep platform adapters and window behavior close to those
+responsibilities. Preserve this architecture when adding controls or tooling.
+
+```sh
+./build test
+./verify
+```
+
+`./build test` runs XCTest and assembles a local app. `./verify` archives a commit,
+runs source policy and optimized native XCTest, builds the same source into a
+bundle, and records the commit, tree, toolchain, runtime architecture, binary
+architecture and artifact hashes. Its output includes logs and a receipt.
+Set `DPDF_BUILD_ROOT` or `DPDF_VERIFY_ROOT` to redirect generated output.
+Both commands are noninteractive. A bundled source fixture is attributed in
+[NOTICE](../NOTICE). There are no network dependencies in the verification
+command.
+
+GitHub checks **Repository policy**, **Apple silicon** and **Intel** are defined
+for the public repository. Require them on `main` and require owner review for
+changes to guarded tests and workflows. Hosted jobs use read-only credentials
+and carry no distribution secrets. Treat each architecture as independently
+verified only after its execution receipt passes. Compilation is separate
+evidence. Record whether the execution environment is hosted or physical.
+
+## Native acceptance
+
+Use generated PDFs. Record the exact commit, artifact hash, macOS version,
+architecture and display scale where relevant. Attach logs or a concise result.
+
+- **Keyboard, windows and clipboard.** Open two PDFs, use Control-Tab in both
+  directions, resize across displays, and check that each document remembers
+  its view. In continuous mode, go to page 2, press ⌘A and ⌘C, then paste into
+  TextEdit. Only page 2 text should appear. In Find and page input, keyboard
+  shortcuts should apply to the focused field.
+- **Finder and dialogs.** Use both Finder Open With and file drop. Exercise
+  mixed filenames, multi-file open, cancellation and an encrypted PDF.
+  In Save As verify exact bytes and refusal to replace an open source or alias.
+- **Retina and accessibility.** Repeat page search, crop/rotation and zoom at
+  1× and 2×. Check anchored zoom, reading position after resize, keyboard
+  focus order and VoiceOver names. A bitmap rendered offscreen is rendering
+  evidence only.
+- **Printing.** When native printing is available in the app, verify page 7 and
+  disjoint ranges, cancel, compare Fit and Actual Size with a ruler, and check
+  source protection in Print to PDF. A system-queue job only qualifies that queue.
+- **Installation.** On each supported architecture, verify a clean install,
+  Finder Open With and opening from the installed bundle. Record Developer ID,
+  notarization and Gatekeeper evidence for a signed distribution separately.
+
+## Versions
+
+Record the native bundle short version, native build number, upstream product
+version, upstream Git commit and contract revision as distinct fields. Preserve
+the Mac preview lineage: `v0.1.54-m1` maps to native version `0.1.54` and build
+`1`. The approved release flow assigns subsequent versions; a documentation or
+governance update does not allocate a version. A new upstream contract sync
+does not automatically change either native bundle field.

@@ -4,19 +4,22 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.54.
 
-Mac releases use the upstream version followed by a Mac revision, such as
-`v0.1.54-m1`. Revisions increase for each prerelease based on that upstream
-version. The macOS bundle stores the two numbers separately, and About dPDF
-shows the full version.
+The existing Mac preview is `v0.1.54-m1`. About dPDF shows the full Mac
+version. The [engineering contract](docs/ENGINEERING.md#versions) records the
+version mapping and upstream identity separately.
 
 ## Build locally
 
 Run `./build test` from this source directory with Xcode or the Xcode Command
-Line Tools available. The script mirrors the Swift package into
-`/app/dPDF.mOS/local-build`, runs the fixture suite there, and assembles
-`/app/dPDF.mOS/local-build/dPDF.app`. Use `./build` to build without the tests.
+Line Tools and Python 3 available. The script mirrors the Swift package into
+`local-build`, runs the fixture suite there, and assembles
+`local-build/dPDF.app`. Use `./build` to build without the tests. Set
+`DPDF_BUILD_ROOT` to use a separate build directory.
 The bundle targets macOS 13 or newer. The local build uses no distribution
 credentials.
+
+Run `./verify` to build and test an exact Git commit and produce an artifact
+receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## Read a PDF
 
@@ -28,6 +31,7 @@ credentials.
   trackpad to zoom. Rotate changes the reading view.
 - Use ⌘F and Enter to find text. Repeated Enter, ⌘G, or F3 advances one match.
   Shift-⌘G or Shift-F3 goes back. Search highlights are temporary.
+- With the reader focused, ⌘A selects the text on the current page.
 - Use ⌘S or ⌘⇧S to write the exact bytes opened to a separate PDF, even after
   rotating the view or unlocking an encrypted PDF.
 

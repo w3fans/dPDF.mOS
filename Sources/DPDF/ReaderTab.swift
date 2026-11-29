@@ -137,6 +137,15 @@ final class ReaderPageView: PDFView {
     var didRequestPage: ((Int) -> Void)?
     override var acceptsFirstResponder: Bool { true }
 
+    override func selectAll(_ sender: Any?) {
+        guard let page = currentPage, page.numberOfCharacters > 0 else {
+            clearSelection()
+            return
+        }
+        let range = NSRange(location: 0, length: page.numberOfCharacters)
+        setCurrentSelection(page.selection(for: range), animate: false)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let changed = frame.size != newSize
         super.setFrameSize(newSize)

@@ -7,8 +7,12 @@ case "${1:-build}" in
 esac
 
 source_root="$(cd "$(dirname "$0")" && pwd -P)"
-build_root=/app/dPDF.mOS
-stage="$build_root/local-build"
+stage="${DPDF_BUILD_ROOT:-$source_root/local-build}"
+configuration="${DPDF_BUILD_CONFIGURATION:-debug}"
+case "$configuration" in
+  debug|release) ;;
+  *) printf 'Unknown build configuration: %s\n' "$configuration" >&2; exit 64 ;;
+esac
 mkdir -p "$stage"
 cd "$stage"
 cp "$source_root/Package.swift" .
@@ -18,11 +22,11 @@ for directory in Sources Tests; do
 done
 
 if [[ "$mode" == test ]]; then
-  swift test
+  swift test --configuration "$configuration"
 fi
 
-swift build
-binary_dir="$(swift build --show-bin-path)"
+swift build --configuration "$configuration"
+binary_dir="$(swift build --configuration "$configuration" --show-bin-path)"
 bundle="$stage/dPDF.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binary_dir/dPDF" "$bundle/Contents/MacOS/dPDF"
