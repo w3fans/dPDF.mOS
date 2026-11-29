@@ -28,21 +28,24 @@ fi
 bundle="$run/build/dPDF.app"
 binary="$bundle/Contents/MacOS/dPDF"
 binary_arch="$(lipo -archs "$binary")"
-if [[ "$binary_arch" != "$host_arch" ]]; then
-    printf 'Built %s but native tests ran on %s.\n' "$binary_arch" "$host_arch" >&2
+test_arch="$(sed -n 's/^DPDF_XCTEST_ARCH=//p' "$run/verification.log" | tail -n 1)"
+if [[ "$binary_arch" != "$host_arch" || "$test_arch" != "$host_arch" ]]; then
+    printf 'Host, tested and built architecture must match. Host %s, test %s, build %s.\n' \
+        "$host_arch" "$test_arch" "$binary_arch" >&2
     exit 1
 fi
 ditto -c -k --keepParent "$bundle" "$run/dPDF.zip"
-python3 - "$run" "$commit" "$tree" "$host_arch" "$binary_arch" <<'PY'
+python3 - "$run" "$commit" "$tree" "$host_arch" "$test_arch" "$binary_arch" <<'PY'
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
 import sys
 from datetime import datetime, timezone
 
-root, commit, tree, host, binary_arch = sys.argv[1:]
+root, commit, tree, host, test_arch, binary_arch = sys.argv[1:]
 run = Path(root)
 bundle = run / "build" / "dPDF.app"
 metadata = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
@@ -72,9 +75,14 @@ receipt = {
     "swift": command("swift", "--version"),
     "xcode": command("xcodebuild", "-version"),
     "host_architecture": host,
-    "xctest_runtime_architecture": host,
+    "xctest_runtime_architecture": test_arch,
     "binary_architecture": binary_arch,
-    "checks": {"source_policy": "passed", "native_xctest": "passed", "bundle_build": "passed"},
+    "checks": {
+        "source_policy": "passed",
+        "native_xctest": "passed",
+        "native_clipboard": "passed" if os.getenv("DPDF_ISOLATED_CLIPBOARD") == "1" else "not_run",
+        "bundle_build": "passed",
+    },
     "binary_sha256": sha256(bundle / "Contents/MacOS/dPDF"),
     "bundle_zip_sha256": sha256(run / "dPDF.zip"),
     "scope": "Optimized native XCTest and local development bundle",

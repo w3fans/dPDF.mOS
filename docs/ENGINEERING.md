@@ -62,7 +62,8 @@ runs source policy and optimized native XCTest, builds the same source into a
 bundle, and records the commit, tree, toolchain, runtime architecture, binary
 architecture and artifact hashes. Its output includes logs and a receipt.
 Set `DPDF_BUILD_ROOT` or `DPDF_VERIFY_ROOT` to redirect generated output.
-Both commands are noninteractive. A bundled source fixture is attributed in
+Both commands are noninteractive. Local verification skips the general pasteboard test.
+The hosted VM runs it without touching a developer's clipboard. A bundled source fixture is attributed in
 [NOTICE](../NOTICE). There are no network dependencies in the verification
 command.
 

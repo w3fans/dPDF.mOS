@@ -4,6 +4,21 @@ import XCTest
 @testable import DPDF
 
 final class ReaderTests: XCTestCase {
+    func testNativeExecutionArchitecture() {
+        #if arch(arm64)
+        let architecture = "arm64"
+        #elseif arch(x86_64)
+        let architecture = "x86_64"
+        #else
+        let architecture = "unknown"
+        #endif
+        XCTAssertNotEqual(architecture, "unknown")
+        if let expected = ProcessInfo.processInfo.environment["DPDF_EXPECTED_ARCH"] {
+            XCTAssertEqual(architecture, expected)
+        }
+        print("DPDF_XCTEST_ARCH=\(architecture)")
+    }
+
     func testInvalidDocument() throws {
         let directory = try TestDirectory()
         let source = directory.file("invalid.pdf")
@@ -319,6 +334,68 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(text.contains("Review clause 2:"))
         XCTAssertFalse(text.contains("Review clause 1:"))
         XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    func testNativeFileDialogsCanCancelWithoutChangingOpenDocument() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 2)
+        let bytes = try Data(contentsOf: original)
+        let workspace = Workspace()
+        workspace.openFiles([original])
+        defer {
+            workspace.window.attachedSheet?.close()
+            workspace.window.orderOut(nil)
+        }
+        workspace.openPanel()
+        let open = try XCTUnwrap(workspace.window.attachedSheet as? NSOpenPanel)
+        XCTAssertEqual(open.allowedContentTypes.map(\.identifier), ["com.adobe.pdf"])
+        XCTAssertTrue(open.allowsMultipleSelection)
+        open.cancel(nil)
+        waitForFileDialogToClose(workspace)
+
+        workspace.savePanel()
+        let save = try XCTUnwrap(workspace.window.attachedSheet as? NSSavePanel)
+        XCTAssertEqual(save.allowedContentTypes.map(\.identifier), ["com.adobe.pdf"])
+        XCTAssertEqual(save.nameFieldStringValue, "shared copy.pdf")
+        save.cancel(nil)
+        waitForFileDialogToClose(workspace)
+        XCTAssertEqual(workspace.tabs.count, 1)
+        XCTAssertEqual(workspace.active?.opened.url, original)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.file("shared copy.pdf").path))
+    }
+
+    func testNativeClipboardRoundTripOnIsolatedHost() throws {
+        guard ProcessInfo.processInfo.environment["DPDF_ISOLATED_CLIPBOARD"] == "1" else {
+            throw XCTSkip("Native copy uses the general pasteboard and requires an isolated test host")
+        }
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 3)
+        let workspace = Workspace()
+        workspace.openFiles([original])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.go(to: 2)
+        XCTAssertTrue(tab.view.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        defer { clipboard.clearContents() }
+        XCTAssertTrue(tab.view.tryToPerform(#selector(NSText.copy(_:)), with: nil))
+        let text = try XCTUnwrap(clipboard.string(forType: .string))
+        XCTAssertTrue(text.contains("Review clause 2:"))
+        XCTAssertFalse(text.contains("Review clause 1:"))
+        XCTAssertFalse(text.contains("Review clause 3:"))
+    }
+
+    private func waitForFileDialogToClose(_ workspace: Workspace) {
+        let deadline = Date().addingTimeInterval(3)
+        while workspace.window.attachedSheet != nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(workspace.window.attachedSheet)
     }
 
     private func makeSharedPDF(in directory: TestDirectory, pages: Int, arguments: [String] = []) throws -> URL {

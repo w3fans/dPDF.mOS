@@ -60,6 +60,7 @@ jobs:
         env:
           DPDF_EXPECTED_ARCH: ${{ matrix.arch }}
           DPDF_VERIFY_ROOT: ${{ runner.temp }}/dpdf-verify
+          DPDF_ISOLATED_CLIPBOARD: '1'
         run: ./verify
       - name: Retain exact-source and artifact evidence
         if: always()
