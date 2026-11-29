@@ -1,0 +1,609 @@
+import AppKit
+import PDFKit
+import UniformTypeIdentifiers
+
+final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    let window = ReaderWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+
+    private(set) var tabs: [ReaderTab] = []
+    private(set) var active: ReaderTab?
+    private let root = NSStackView()
+    private let empty = FileDropView()
+    private let reader = NSStackView()
+    private let tabStrip = TabStrip()
+    private let canvas = NSView()
+    private let sidebar = NSStackView()
+    private let thumbnails = PDFThumbnailView()
+    private let outline = NSOutlineView()
+    private let outlineScroll = NSScrollView()
+    private let searchBar = NSStackView()
+    let searchField = NSSearchField()
+    private let searchStatus = NSTextField(labelWithString: "")
+    let pageField = NSTextField()
+    private let pageTotal = NSTextField(labelWithString: "")
+    let zoomField = NSTextField()
+    private let layoutMenu = NSPopUpButton()
+    private weak var saveButton: NSButton?
+    private var documentControls: [NSControl] = []
+    private var searchControls: [NSButton] = []
+    private var searchVisible = false
+    private var sidebarVisible = true
+    private var modalInProgress = false
+    private var activeSaves = 0
+    private var pendingFiles: [URL] = []
+    private var openingFiles = false
+
+    override init() {
+        super.init()
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.title = "dPDF"
+        window.contentMinSize = NSSize(width: 700, height: 440)
+        window.center()
+        window.workspace = self
+        configureInterface()
+        refreshControls()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(viewDidChange(_:)), name: .PDFViewPageChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(viewDidChange(_:)), name: .PDFViewScaleChanged, object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func configureInterface() {
+        let content = NSView()
+        window.contentView = content
+        root.distribution = .fill
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 0
+        pin(root, inside: content)
+
+        let open = button("Open…", action: #selector(openPanel))
+        let save = button("Save As…", action: #selector(savePanel), needsDocument: true)
+        saveButton = save
+        let sidebarButton = icon("sidebar.left", label: "Toggle sidebar", action: #selector(toggleSidebar))
+        let find = icon("magnifyingglass", label: "Find", action: #selector(showFind), needsDocument: true)
+        let previous = icon("chevron.left", label: "Previous page", action: #selector(previousPage), needsDocument: true)
+        let next = icon("chevron.right", label: "Next page", action: #selector(nextPage), needsDocument: true)
+        configure(pageField, label: "Page number", action: #selector(jumpToPage), width: 46)
+        configure(zoomField, label: "Zoom percentage", action: #selector(enterZoom), width: 64)
+        pageTotal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        pageTotal.textColor = .secondaryLabelColor
+
+        let firstRow = row([open, save, sidebarButton, find, spacer(),
+                            previous, pageField, pageTotal, next])
+        addRow(firstRow, to: root)
+        separator(in: root)
+
+        layoutMenu.addItems(withTitles: ["Single page", "Continuous", "Two pages"])
+        layoutMenu.target = self
+        layoutMenu.action = #selector(changeLayout)
+        layoutMenu.setAccessibilityLabel("Page layout")
+        documentControls.append(layoutMenu)
+        let secondRow = row([
+            icon("minus", label: "Zoom out", action: #selector(zoomOut), needsDocument: true),
+            zoomField,
+            icon("plus", label: "Zoom in", action: #selector(zoomIn), needsDocument: true),
+            button("Fit Width", action: #selector(fitWidth), needsDocument: true),
+            button("Fit Page", action: #selector(fitPage), needsDocument: true),
+            button("100%", action: #selector(actualSize), needsDocument: true),
+            spacer(), layoutMenu,
+            icon("rotate.right", label: "Rotate view clockwise", action: #selector(rotate), needsDocument: true)
+        ])
+        addRow(secondRow, to: root)
+        separator(in: root)
+        addRow(tabStrip, to: root)
+
+        searchField.placeholderString = "Find text in this document"
+        searchField.sendsWholeSearchString = true
+        searchField.target = self
+        searchField.action = #selector(submitFind)
+        searchField.setAccessibilityLabel("Find text in this document")
+        searchStatus.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        searchStatus.textColor = .secondaryLabelColor
+        searchStatus.setAccessibilityLabel("Search results")
+        searchStatus.setContentCompressionResistancePriority(.required, for: .horizontal)
+        searchControls = [
+            icon("chevron.up", label: "Previous match", action: #selector(previousMatch)),
+            icon("chevron.down", label: "Next match", action: #selector(nextMatch))
+        ]
+        configureRow(searchBar, items: [searchField] + searchControls +
+                     [searchStatus, icon("xmark", label: "Close find bar", action: #selector(hideFind))])
+        addRow(searchBar, to: root)
+
+        reader.distribution = .fill
+        reader.orientation = .horizontal
+        reader.alignment = .top
+        reader.spacing = 0
+        addRow(reader, to: root)
+        configureSidebar()
+        reader.addArrangedSubview(sidebar)
+        reader.addArrangedSubview(canvas)
+        for view in [sidebar, canvas] {
+            let height = view.heightAnchor.constraint(equalTo: reader.heightAnchor)
+            height.priority = .defaultHigh
+            height.isActive = true
+        }
+
+        empty.registerForDraggedTypes([.fileURL])
+        empty.didDropFiles = { [weak self] in self?.openFiles($0) }
+        let title = NSTextField(labelWithString: "Open a PDF")
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        let hint = NSTextField(labelWithString: "Drop a PDF here or choose a file.")
+        hint.textColor = .secondaryLabelColor
+        let prompt = NSStackView(views: [title, hint, button("Open…", action: #selector(openPanel))])
+        prompt.orientation = .vertical
+        prompt.alignment = .centerX
+        prompt.spacing = 10
+        empty.addSubview(prompt)
+        prompt.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            prompt.centerXAnchor.constraint(equalTo: empty.centerXAnchor),
+            prompt.centerYAnchor.constraint(equalTo: empty.centerYAnchor)
+        ])
+        pin(empty, inside: canvas)
+    }
+
+    private func configureSidebar() {
+        sidebar.distribution = .fill
+        sidebar.orientation = .vertical
+        sidebar.alignment = .leading
+        sidebar.spacing = 0
+        sidebar.widthAnchor.constraint(equalToConstant: 166).isActive = true
+        let selector = NSSegmentedControl(
+            labels: ["Pages", "Bookmarks"], trackingMode: .selectOne,
+            target: self, action: #selector(changeSidebar)
+        )
+        selector.selectedSegment = 0
+        addRow(row([selector]), to: sidebar)
+        separator(in: sidebar)
+
+        thumbnails.thumbnailSize = NSSize(width: 114, height: 140)
+        thumbnails.maximumNumberOfColumns = 1
+        thumbnails.allowsDragging = false
+        thumbnails.backgroundColor = .controlBackgroundColor
+        thumbnails.setAccessibilityLabel("Page thumbnails")
+        addRow(thumbnails, to: sidebar)
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Bookmarks"))
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.headerView = nil
+        outline.style = .sourceList
+        outline.dataSource = self
+        outline.delegate = self
+        outline.setAccessibilityLabel("Bookmarks")
+        outlineScroll.documentView = outline
+        outlineScroll.hasVerticalScroller = true
+        outlineScroll.isHidden = true
+        addRow(outlineScroll, to: sidebar)
+    }
+
+    func openFiles(_ urls: [URL]) {
+        pendingFiles.append(contentsOf: urls)
+        show()
+        guard !openingFiles else { return }
+        openingFiles = true
+        defer { openingFiles = false }
+        while !pendingFiles.isEmpty {
+            let url = pendingFiles.removeFirst()
+            do {
+                let opened = try OpenedPDF(url: url)
+                guard unlock(opened) else { continue }
+                try addTab(opened)
+            } catch {
+                presentError("Could not open \(url.lastPathComponent)", error: error)
+            }
+        }
+    }
+
+    @discardableResult
+    func addTab(_ opened: OpenedPDF) throws -> ReaderTab {
+        guard !opened.document.isLocked, opened.document.pageCount > 0 else {
+            throw PDFError.invalidDocument
+        }
+        let tab = ReaderTab(opened)
+        tab.search.didUpdate = { [weak self, weak tab] selection in
+            guard let self, let tab, active === tab else { return }
+            tab.highlightMatches()
+            if let selection { tab.reveal(selection) }
+            refreshFind()
+        }
+        tab.view.registerForDraggedTypes([.fileURL])
+        tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
+        tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
+        tabs.append(tab)
+        select(tab)
+        return tab
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func select(_ tab: ReaderTab) {
+        if active !== tab {
+            if let active { active.view.removeFromSuperview() }
+            active = tab
+            pin(tab.view, inside: canvas)
+            thumbnails.pdfView = nil
+            thumbnails.pdfView = tab.view
+            outline.reloadData()
+            searchField.stringValue = tab.search.query
+            tab.highlightMatches()
+            if !searchVisible { window.makeFirstResponder(tab.view) }
+        }
+        rebuildTabs()
+        refreshControls()
+        root.layoutSubtreeIfNeeded()
+        tab.refit()
+    }
+
+    func close(_ tab: ReaderTab) {
+        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        tab.search.cancel()
+        tabs.remove(at: index)
+        if active === tab {
+            if !tabs.isEmpty {
+                select(tabs[min(index, tabs.count - 1)])
+                return
+            }
+            tab.view.removeFromSuperview()
+            active = nil
+            thumbnails.pdfView = nil
+            outline.reloadData()
+            searchVisible = false
+        }
+        rebuildTabs()
+        refreshControls()
+    }
+
+    func cycleTabs(_ direction: Int) {
+        guard let active, let index = tabs.firstIndex(where: { $0 === active }) else { return }
+        select(tabs[(index + direction + tabs.count) % tabs.count])
+    }
+
+    private func rebuildTabs() {
+        tabStrip.update(tabs, active: active, select: { [weak self] in self?.select($0) },
+                        close: { [weak self] in self?.close($0) })
+    }
+
+    private func unlock(_ opened: OpenedPDF) -> Bool {
+        guard opened.document.isLocked else { return true }
+        let password = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 242, height: 24))
+        password.placeholderString = "Password"
+        let alert = NSAlert()
+        alert.messageText = "Unlock \(opened.url.lastPathComponent)"
+        alert.informativeText = "Enter the PDF password."
+        alert.accessoryView = password
+        alert.addButton(withTitle: "Unlock")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = password
+        while alert.runModal() == .alertFirstButtonReturn {
+            let value = password.stringValue
+            password.stringValue = ""
+            if opened.document.unlock(withPassword: value) { return true }
+            alert.informativeText = "The password did not match. Try again."
+        }
+        return false
+    }
+
+    @objc func openPanel() {
+        guard !modalInProgress else { return }
+        show()
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = true
+        modalInProgress = true
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self else { return }
+            modalInProgress = false
+            if result == .OK { openFiles(panel.urls) }
+        }
+    }
+
+    @objc func savePanel() {
+        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.directoryURL = active.opened.url.deletingLastPathComponent()
+        panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + " copy.pdf"
+        modalInProgress = true
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self else { return }
+            modalInProgress = false
+            if result == .OK, let url = panel.url { writeCopy(of: active, to: url) }
+        }
+    }
+
+    private func writeCopy(of tab: ReaderTab, to url: URL) {
+        let opened = tab.opened
+        let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
+        activeSaves += 1
+        refreshControls()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try opened.saveAs(url, protecting: protected) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                activeSaves -= 1
+                refreshControls()
+                if case .failure(let error) = result {
+                    presentError("Could not save \(url.lastPathComponent)", error: error)
+                }
+            }
+        }
+    }
+
+    private func presentError(_ title: String, error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    @objc func closeDocument() {
+        if let active { close(active) } else { window.performClose(nil) }
+    }
+
+    @objc func showFind() {
+        guard active != nil else { return }
+        searchVisible = true
+        refreshControls()
+        window.makeFirstResponder(searchField)
+        searchField.selectText(nil)
+    }
+
+    @objc func hideFind() {
+        searchVisible = false
+        refreshControls()
+        window.makeFirstResponder(active?.view)
+    }
+
+    @objc func submitFind() { active?.search.submit(searchField.stringValue) }
+    @objc func nextMatch() { active?.search.step(1) }
+    @objc func previousMatch() { active?.search.step(-1) }
+    @objc func nextPage() { active?.move(1) }
+    @objc func previousPage() { active?.move(-1) }
+
+    @objc func jumpToPage() {
+        guard let active else { return }
+        if let number = Int(pageField.stringValue.trimmingCharacters(in: .whitespaces)),
+           (1...active.opened.document.pageCount).contains(number) {
+            active.go(to: number)
+        } else {
+            NSSound.beep()
+        }
+        window.makeFirstResponder(active.view)
+        refreshPageAndScale()
+    }
+
+    @objc func enterZoom() {
+        guard let active else { return }
+        let value = zoomField.stringValue.trimmingCharacters(in: CharacterSet(charactersIn: " %"))
+        if let percent = Int(value), (10...600).contains(percent) {
+            active.setZoom(CGFloat(percent) / 100)
+        } else {
+            NSSound.beep()
+        }
+        window.makeFirstResponder(active.view)
+        refreshPageAndScale()
+    }
+
+    @objc func zoomIn() { changeZoom(by: 1.2) }
+    @objc func zoomOut() { changeZoom(by: 1 / 1.2) }
+    @objc func actualSize() { active?.setZoom(1) }
+    @objc func fitWidth() { active?.fit(.width) }
+    @objc func fitPage() { active?.fit(.page) }
+    @objc func rotate() { active?.rotate() }
+
+    private func changeZoom(by factor: CGFloat) {
+        if let active { active.setZoom(active.view.scaleFactor * factor) }
+    }
+
+    @objc private func changeLayout() {
+        let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp]
+        guard modes.indices.contains(layoutMenu.indexOfSelectedItem) else { return }
+        active?.setLayout(modes[layoutMenu.indexOfSelectedItem])
+    }
+
+    @objc func toggleSidebar() {
+        sidebarVisible.toggle()
+        refreshControls()
+    }
+
+    @objc private func changeSidebar(_ selector: NSSegmentedControl) {
+        thumbnails.isHidden = selector.selectedSegment != 0
+        outlineScroll.isHidden = selector.selectedSegment != 1
+    }
+
+    @objc private func viewDidChange(_ notification: Notification) {
+        guard let active, notification.object as? PDFView === active.view else { return }
+        refreshPageAndScale()
+    }
+
+    private func refreshControls() {
+        let hasDocument = active != nil
+        documentControls.forEach { $0.isEnabled = hasDocument }
+        saveButton?.isEnabled = hasDocument && activeSaves == 0
+        empty.isHidden = hasDocument
+        sidebar.isHidden = !hasDocument || !sidebarVisible
+        tabStrip.isHidden = !hasDocument
+        searchBar.isHidden = !hasDocument || !searchVisible
+        if let active {
+            let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp]
+            layoutMenu.selectItem(at: modes.firstIndex(of: active.view.displayMode) ?? 1)
+        }
+        refreshPageAndScale()
+        refreshFind()
+    }
+
+    private func refreshPageAndScale() {
+        if pageField.currentEditor() == nil {
+            pageField.stringValue = active.map { String($0.pageNumber) } ?? ""
+        }
+        pageTotal.stringValue = active.map { "/ \($0.opened.document.pageCount)" } ?? ""
+        if zoomField.currentEditor() == nil {
+            zoomField.stringValue = active.map { "\(Int(($0.view.scaleFactor * 100).rounded()))%" } ?? ""
+        }
+    }
+
+    private func refreshFind() {
+        searchStatus.stringValue = active?.search.status ?? ""
+        let canStep = active.map { !$0.search.searching && !$0.search.matches.isEmpty } ?? false
+        searchControls.forEach { $0.isEnabled = canStep }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(openPanel), #selector(closeDocument): return true
+        case #selector(savePanel): return active != nil && activeSaves == 0
+        default: return active != nil
+        }
+    }
+
+    private func outlineRoot(_ item: Any?) -> PDFOutline? {
+        (item as? PDFOutline) ?? active?.opened.document.outlineRoot
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        outlineRoot(item)?.numberOfChildren ?? 0
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        (item as? PDFOutline)?.numberOfChildren ?? 0 > 0
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        guard let child = outlineRoot(item)?.child(at: index) else { return NSNull() }
+        return child
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        return NSTextField(labelWithString: (item as? PDFOutline)?.label ?? "")
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard outline.selectedRow >= 0,
+              let item = outline.item(atRow: outline.selectedRow) as? PDFOutline,
+              let active,
+              let destination = item.destination ?? (item.action as? PDFActionGoTo)?.destination,
+              let page = destination.page, page.document === active.opened.document else { return }
+        active.go(to: active.opened.document.index(for: page) + 1)
+        active.view.go(to: destination)
+    }
+
+    private func configure(_ field: NSTextField, label: String, action: Selector, width: CGFloat) {
+        field.placeholderString = label
+        field.setAccessibilityLabel(label)
+        field.alignment = .center
+        field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        field.target = self
+        field.action = action
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        documentControls.append(field)
+    }
+
+    private func button(_ title: String, action: Selector, needsDocument: Bool = false) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        if needsDocument { documentControls.append(button) }
+        return button
+    }
+
+    private func icon(_ name: String, label: String, action: Selector, needsDocument: Bool = false) -> NSButton {
+        let button = NSButton(
+            image: NSImage(systemSymbolName: name, accessibilityDescription: label) ?? NSImage(),
+            target: self, action: action
+        )
+        button.bezelStyle = .texturedRounded
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
+        if needsDocument { documentControls.append(button) }
+        return button
+    }
+}
+
+final class ReaderWindow: NSWindow {
+    weak var workspace: Workspace?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]) == .control,
+           attachedSheet == nil, workspace?.active != nil {
+            workspace?.cycleTabs(event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class FileDropView: NSView {
+    var didDropFiles: (([URL]) -> Void)?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        pdfFileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = pdfFileURLs(sender)
+        guard !urls.isEmpty, let didDropFiles else { return false }
+        didDropFiles(urls)
+        return true
+    }
+}
+
+private func row(_ items: [NSView]) -> NSStackView {
+    let view = NSStackView()
+    configureRow(view, items: items)
+    return view
+}
+
+private func configureRow(_ view: NSStackView, items: [NSView]) {
+    view.distribution = .fill
+    view.orientation = .horizontal
+    view.alignment = .centerY
+    view.spacing = 6
+    view.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+    items.forEach { view.addArrangedSubview($0) }
+}
+
+private func spacer() -> NSView {
+    let view = NSView()
+    view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    return view
+}
+
+private func addRow(_ view: NSView, to stack: NSStackView) {
+    stack.addArrangedSubview(view)
+    let width = view.widthAnchor.constraint(equalTo: stack.widthAnchor)
+    width.priority = .defaultHigh
+    width.isActive = true
+}
+
+private func separator(in stack: NSStackView) {
+    let box = NSBox()
+    box.boxType = .separator
+    addRow(box, to: stack)
+}
+
+private func pin(_ view: NSView, inside parent: NSView) {
+    parent.addSubview(view)
+    view.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+        view.topAnchor.constraint(equalTo: parent.topAnchor),
+        view.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+        view.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+        view.trailingAnchor.constraint(equalTo: parent.trailingAnchor)
+    ])
+}

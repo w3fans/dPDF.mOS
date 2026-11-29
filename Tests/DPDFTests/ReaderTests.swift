@@ -1,0 +1,311 @@
+import AppKit
+import PDFKit
+import XCTest
+@testable import DPDF
+
+final class ReaderTests: XCTestCase {
+    func testInvalidDocument() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("invalid.pdf")
+        try Data("invalid fixture".utf8).write(to: source)
+        XCTAssertThrowsError(try OpenedPDF(url: source))
+        XCTAssertThrowsError(try OpenedPDF(url: directory.file("missing.pdf")))
+    }
+
+    func testSaveAsKeepsOpenedBytesAfterSourceChangesAndViewRotation() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("original.pdf")
+        let output = directory.file("copy.pdf")
+        let original = fixture()
+        let replacement = fixture(pages: 2)
+        try original.write(to: source)
+        try replacement.write(to: output)
+        let opened = try OpenedPDF(url: source)
+        opened.document.page(at: 0)?.rotation = 90
+        try replacement.write(to: source, options: .atomic)
+
+        try opened.saveAs(output)
+        XCTAssertEqual(try Data(contentsOf: output), original)
+        XCTAssertEqual(try Data(contentsOf: source), replacement)
+        try FileManager.default.removeItem(at: source)
+        try opened.saveAs(output)
+        XCTAssertEqual(try Data(contentsOf: output), original)
+        XCTAssertThrowsError(try opened.saveAs(source))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testSaveAsProtectsAliasesAndOtherOpenSources() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("original.pdf")
+        let hardLink = directory.file("hard-link.pdf")
+        let symLink = directory.file("symlink.pdf")
+        let otherSource = directory.file("other.pdf")
+        let directoryLink = directory.file("elsewhere")
+        let original = fixture()
+        let other = fixture(pages: 2)
+        try original.write(to: source)
+        try other.write(to: otherSource)
+        let files = FileManager.default
+        try files.linkItem(at: source, to: hardLink)
+        try files.createSymbolicLink(at: symLink, withDestinationURL: source)
+        try files.createSymbolicLink(at: directoryLink, withDestinationURL: directory.url)
+        let opened = try OpenedPDF(url: symLink)
+        let openedOther = try OpenedPDF(url: otherSource)
+
+        for path in [source, symLink, hardLink, directoryLink.appendingPathComponent("original.pdf")] {
+            XCTAssertThrowsError(try opened.saveAs(path))
+        }
+        XCTAssertThrowsError(try opened.saveAs(otherSource, protecting: [openedOther.source]))
+        XCTAssertEqual(try Data(contentsOf: otherSource), other)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertEqual(try Data(contentsOf: symLink), original)
+        XCTAssertEqual(try Data(contentsOf: hardLink), original)
+        XCTAssertThrowsError(try opened.saveAs(directory.file("nonexistent/output.pdf")))
+        XCTAssertThrowsError(try opened.saveAs(directoryLink))
+    }
+
+    func testEncryptedSaveAsCopiesCiphertext() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("locked.pdf")
+        let copy = directory.file("copy.pdf")
+        let document = try XCTUnwrap(PDFDocument(data: fixture()))
+        let encrypted = try XCTUnwrap(document.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "owner fixture password",
+            PDFDocumentWriteOption.userPasswordOption: "reader fixture password"
+        ]))
+        try encrypted.write(to: source)
+        let opened = try OpenedPDF(url: source)
+        XCTAssertTrue(opened.document.isLocked)
+        XCTAssertFalse(opened.document.unlock(withPassword: "other password"))
+        XCTAssertTrue(opened.document.unlock(withPassword: "reader fixture password"))
+        try opened.saveAs(copy)
+        XCTAssertEqual(try Data(contentsOf: copy), encrypted)
+        XCTAssertTrue(try OpenedPDF(url: copy).document.isLocked)
+    }
+
+    func testSearchOccurrencesGeometryWrappingAndReplacement() throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 50, rotations: true)))
+        let search = DocumentSearch(document: document)
+        search.submit(" PAYMENT ")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 100)
+        XCTAssertEqual(search.status, "1 / 100 matches")
+        for (index, match) in search.matches.enumerated() {
+            let page = try XCTUnwrap(match.pages.first)
+            XCTAssertEqual(document.index(for: page), index / 2)
+            let bounds = match.bounds(for: page)
+            XCTAssertFalse(bounds.isEmpty)
+            XCTAssertTrue(page.bounds(for: .cropBox).intersects(bounds))
+        }
+        search.step(-1)
+        XCTAssertEqual(search.index, 99)
+        search.submit("PAYMENT")
+        XCTAssertEqual(search.index, 0)
+
+        search.submit("clause")
+        search.submit("clause 37")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 1)
+        XCTAssertEqual(document.index(for: try XCTUnwrap(search.matches.first?.pages.first)), 36)
+        search.submit("not present")
+        try finish(search)
+        XCTAssertEqual(search.status, "No matches")
+        search.submit("   ")
+        XCTAssertFalse(search.searching)
+        XCTAssertTrue(search.matches.isEmpty)
+        XCTAssertEqual(search.status, "")
+    }
+
+    func testSearchLimitAndInFlightCancellation() throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 240, repeats: 48)))
+        let search = DocumentSearch(document: document)
+        search.submit("payment")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        search.submit("clause 239")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 1)
+        search.submit("payment")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 10_000)
+        XCTAssertTrue(search.truncated)
+        search.submit("clause 1 payment")
+        try finish(search)
+        XCTAssertEqual(search.matches.count, 1)
+    }
+
+    func testPDFKitRendersCroppedPortraitAndRotatedPage() throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture(rotations: true)))
+        for index in 0..<3 {
+            let page = try XCTUnwrap(document.page(at: index))
+            let thumbnail = page.thumbnail(of: NSSize(width: 288, height: 288), for: .cropBox)
+            XCTAssertEqual(thumbnail.size.width > thumbnail.size.height, index == 1)
+            let data = try XCTUnwrap(thumbnail.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+            let hasText = (0..<bitmap.pixelsHigh).contains { y in
+                (0..<bitmap.pixelsWide).contains { x in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                        return false
+                    }
+                    return color.alphaComponent > 0.9 && color.redComponent < 0.6
+                }
+            }
+            XCTAssertTrue(hasText)
+        }
+    }
+
+    func testWorkspaceTabsNavigationZoomAndTemporaryHighlights() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = directory.file("first.pdf")
+        let second = directory.file("second.pdf")
+        try fixture(pages: 5).write(to: first)
+        try fixture(pages: 2).write(to: second)
+        let workspace = Workspace()
+        workspace.openFiles([first, second])
+        defer { workspace.window.orderOut(nil) }
+        XCTAssertEqual(workspace.tabs.count, 2)
+        XCTAssertEqual(workspace.active?.opened.url, second)
+
+        workspace.cycleTabs(-1)
+        let tab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(tab.opened.url, first)
+        XCTAssertGreaterThan(tab.view.bounds.width, 100)
+        XCTAssertGreaterThan(tab.view.bounds.height, 100)
+        workspace.pageField.stringValue = "4"
+        workspace.jumpToPage()
+        XCTAssertEqual(tab.pageNumber, 4)
+        workspace.nextPage()
+        XCTAssertEqual(tab.pageNumber, 5)
+        workspace.nextPage()
+        XCTAssertEqual(tab.pageNumber, 5)
+        tab.setLayout(.twoUp)
+        tab.go(to: 1)
+        workspace.nextPage()
+        XCTAssertEqual(tab.pageNumber, 3)
+        workspace.nextPage()
+        XCTAssertEqual(tab.pageNumber, 5)
+        tab.setLayout(.singlePage)
+        workspace.zoomField.stringValue = "128%"
+        workspace.enterZoom()
+        XCTAssertEqual(tab.view.scaleFactor, 1.28, accuracy: 0.001)
+
+        workspace.cycleTabs(1)
+        XCTAssertEqual(workspace.active?.pageNumber, 1)
+        workspace.cycleTabs(-1)
+        XCTAssertEqual(tab.pageNumber, 5)
+        XCTAssertEqual(tab.view.scaleFactor, 1.28, accuracy: 0.001)
+        workspace.showFind()
+        workspace.searchField.stringValue = "payment"
+        workspace.submitFind()
+        try finish(tab.search)
+        XCTAssertEqual(tab.view.highlightedSelections?.count, 10)
+        XCTAssertEqual(tab.view.currentPage, tab.opened.document.page(at: 0))
+        workspace.previousMatch()
+        XCTAssertEqual(tab.view.currentPage, tab.opened.document.page(at: 4))
+        workspace.rotate()
+        XCTAssertEqual(tab.opened.document.page(at: 0)?.rotation, 90)
+        workspace.fitPage()
+        let fitted = tab.view.scaleFactor
+        workspace.fitWidth()
+        XCTAssertGreaterThan(tab.view.scaleFactor, fitted)
+        let rotatedPage = try XCTUnwrap(tab.view.currentPage)
+        let displayWidth = tab.view.convert(rotatedPage.bounds(for: .cropBox), from: rotatedPage).width
+        XCTAssertEqual(displayWidth, tab.view.bounds.width - 24, accuracy: 0.5)
+
+        workspace.close(workspace.tabs[1])
+        XCTAssertTrue(workspace.active === tab)
+        workspace.closeDocument()
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        XCTAssertNil(workspace.active)
+    }
+
+    func testTabStripRevealsActiveTabWhenOverflowing() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("A long generated name for a contract.pdf")
+        try fixture().write(to: source)
+        let tabs = try (0..<12).map { _ in ReaderTab(try OpenedPDF(url: source)) }
+        let strip = TabStrip()
+        strip.frame = NSRect(x: 0, y: 0, width: 420, height: 39)
+        strip.update(tabs, active: tabs.last, select: { _ in }, close: { _ in })
+        let documentView = try XCTUnwrap(strip.documentView)
+        XCTAssertGreaterThan(documentView.bounds.width, strip.bounds.width)
+        let last = try XCTUnwrap(documentView.subviews.last)
+        XCTAssertTrue(strip.documentVisibleRect.contains(last.frame))
+
+        strip.update(tabs, active: tabs.first, select: { _ in }, close: { _ in })
+        let first = try XCTUnwrap(documentView.subviews.first)
+        XCTAssertTrue(strip.documentVisibleRect.contains(first.frame))
+    }
+
+    private func finish(_ search: DocumentSearch) throws {
+        let deadline = Date().addingTimeInterval(10)
+        while search.searching, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertFalse(search.searching)
+    }
+}
+
+private final class TestDirectory {
+    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        .appendingPathComponent(".reader-test-" + UUID().uuidString, isDirectory: true)
+
+    init() throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    }
+
+    func file(_ name: String) -> URL { url.appendingPathComponent(name) }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+// Small uncompressed, original fixtures. Object 3 is the shared font;
+// each page then adds a page dictionary and its content stream.
+private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2) -> Data {
+    let outline = 4 + pages * 2
+    let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
+    var objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R >>",
+        "<< /Type /Pages /Count \(pages) /Kids [\(pageRefs)] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    ]
+    for index in 0..<pages {
+        let rotation = rotations ? (index % 4) * 90 : 0
+        let content = 5 + index * 2
+        objects.append("""
+            << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [18 22 594 770]
+            /Rotate \(rotation) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+            """)
+        var line = "BT /F1 14 Tf 52 680 Td 18 TL "
+        for start in stride(from: 0, to: repeats, by: 7) {
+            let words = String(repeating: "payment ", count: min(7, repeats - start))
+            let text = start == 0 ? "clause \(index + 1) " + words : words
+            line += "(\(text)) Tj T* "
+        }
+        line += "ET 0 g 70 130 30 28 re f\n"
+        objects.append("<< /Length \(line.utf8.count) >>\nstream\n" + line + "endstream")
+    }
+    objects.append("<< /Type /Outlines /Count 1 /First \(outline + 1) 0 R /Last \(outline + 1) 0 R >>")
+    objects.append("<< /Title (Last clause) /Parent \(outline) 0 R /Dest [\(2 + pages * 2) 0 R /Fit] >>")
+
+    var result = Data("%PDF-1.4\n% dPDF reader fixture\n".utf8)
+    var offsets = [0]
+    for (index, object) in objects.enumerated() {
+        offsets.append(result.count)
+        result.append(Data("\(index + 1) 0 obj\n\(object)\nendobj\n".utf8))
+    }
+    let start = result.count
+    let entries = offsets.dropFirst().map { String(format: "%010d 00000 n \n", $0) }.joined()
+    result.append(Data("""
+        xref
+        0 \(offsets.count)
+        0000000000 65535 f \n\(entries)trailer
+        << /Size \(offsets.count) /Root 1 0 R >>
+        startxref
+        \(start)
+        %%EOF
+
+        """.utf8))
+    return result
+}

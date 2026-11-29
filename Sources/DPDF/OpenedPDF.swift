@@ -1,0 +1,136 @@
+import Darwin
+import Foundation
+import PDFKit
+
+final class OpenedPDF {
+    let url: URL
+    let document: PDFDocument
+    private let snapshot: Data
+    let source: PDFSource
+
+    init(url: URL) throws {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let source = try PDFSource(url: url, descriptor: file.fileDescriptor)
+        let bytes = try file.readToEnd() ?? Data()
+        guard let document = PDFDocument(data: bytes),
+              document.isLocked || document.pageCount > 0 else {
+            throw PDFError.invalidDocument
+        }
+        self.url = url
+        self.source = source
+        self.document = document
+        self.snapshot = bytes
+    }
+
+    func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {
+        // Fix the parent path before creating the sibling temporary file.
+        let parent = try destination.deletingLastPathComponent().pdfCanonicalURL()
+        let output = parent.appendingPathComponent(destination.lastPathComponent)
+        let sources = [source] + otherSources
+        try PDFSource.check(output, against: sources)
+
+        var name = Array(parent.appendingPathComponent(".dpdf-XXXXXX").path.utf8CString)
+        let descriptor = mkstemp(&name)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let temporary = String(cString: name)
+        defer { _ = unlink(temporary) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try file.write(contentsOf: snapshot)
+        try file.synchronize()
+        try file.close()
+
+        try PDFSource.check(output, against: sources)
+        // Rename replaces the destination directory entry, including a symlink,
+        // without writing through it or editing an existing inode.
+        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
+    }
+}
+
+struct PDFSource: Sendable {
+    private let url: URL
+    private let openedURL: URL
+    private let identity: FileIdentity
+
+    fileprivate init(url: URL, descriptor: Int32) throws {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw PDFError.systemError() }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw PDFError.invalidDocument }
+        self.url = url
+        self.openedURL = try url.pdfCanonicalURL()
+        self.identity = FileIdentity(info)
+    }
+
+    fileprivate static func check(_ output: URL, against sources: [PDFSource]) throws {
+        let resolved = try output.pdfCanonicalURL()
+        let outputIdentity = try FileIdentity.at(output, requireRegularFile: true)
+        for source in sources {
+            let currentURL = try source.url.pdfCanonicalURL()
+            if resolved.path == currentURL.path || resolved.path == source.openedURL.path {
+                throw PDFError.protectedSource
+            }
+            if let outputIdentity {
+                let currentIdentity = try FileIdentity.at(source.url)
+                if outputIdentity == source.identity || outputIdentity == currentIdentity {
+                    throw PDFError.protectedSource
+                }
+            }
+        }
+    }
+}
+
+private struct FileIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+    }
+
+    static func at(_ url: URL, requireRegularFile: Bool = false) throws -> FileIdentity? {
+        var info = stat()
+        if stat(url.path, &info) == 0 {
+            if requireRegularFile, info.st_mode & S_IFMT != S_IFREG {
+                throw PDFError.invalidDestination
+            }
+            return FileIdentity(info)
+        }
+        if errno == ENOENT { return nil }
+        throw PDFError.systemError()
+    }
+}
+
+private extension URL {
+    func pdfCanonicalURL() throws -> URL {
+        if let resolved = realpath(path, nil) {
+            defer { free(resolved) }
+            return URL(fileURLWithPath: String(cString: resolved))
+        }
+        guard errno == ENOENT else { throw PDFError.systemError() }
+        let parent = deletingLastPathComponent()
+        guard parent.path != path else { throw PDFError.systemError() }
+        return try parent.pdfCanonicalURL().appendingPathComponent(lastPathComponent)
+    }
+}
+
+enum PDFError: LocalizedError {
+    case invalidDocument
+    case invalidDestination
+    case protectedSource
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidDocument:
+            return "The file could not be opened as a PDF with pages."
+        case .invalidDestination:
+            return "Choose a file destination."
+        case .protectedSource:
+            return "Choose a separate file. Save As preserves open originals and their file aliases."
+        }
+    }
+
+    static func systemError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}

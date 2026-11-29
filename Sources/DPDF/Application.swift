@@ -1,0 +1,116 @@
+import AppKit
+
+@main
+enum DPDFApplication {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+        withExtendedLifetime(delegate) {}
+    }
+}
+
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var workspace: Workspace?
+
+    private func prepareWorkspace() -> Workspace {
+        if let workspace { return workspace }
+        let workspace = Workspace()
+        self.workspace = workspace
+        NSApp.mainMenu = makeMenu(for: workspace)
+        return workspace
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let workspace = prepareWorkspace()
+        let urls = CommandLine.arguments.dropFirst()
+            .filter { !$0.hasPrefix("-psn_") }
+            .map { URL(fileURLWithPath: $0) }
+        workspace.openFiles(urls)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        prepareWorkspace().openFiles(filenames.map { URL(fileURLWithPath: $0) })
+        sender.reply(toOpenOrPrint: .success)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        prepareWorkspace().show()
+        return true
+    }
+
+    @objc private func showAbout() {
+        let bundle = Bundle.main
+        guard let base = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let iteration = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            NSApp.orderFrontStandardAboutPanel(nil)
+            return
+        }
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: "\(base)-m\(iteration)", .version: ""])
+    }
+
+    private func makeMenu(for workspace: Workspace) -> NSMenu {
+        let menu = NSMenu()
+        let app = submenu("dPDF", in: menu)
+        add("About dPDF", to: app, action: #selector(showAbout), target: self)
+        app.addItem(.separator())
+        add("Hide dPDF", to: app, action: #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
+        add("Quit dPDF", to: app, action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp)
+
+        let file = submenu("File", in: menu)
+        add("Open…", to: file, action: #selector(Workspace.openPanel), key: "o", target: workspace)
+        add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s", target: workspace)
+        add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",
+            modifiers: [.command, .shift], target: workspace).isAlternate = true
+        file.addItem(.separator())
+        add("Close Tab", to: file, action: #selector(Workspace.closeDocument), key: "w", target: workspace)
+
+        let edit = submenu("Edit", in: menu)
+        add("Cut", to: edit, action: #selector(NSText.cut(_:)), key: "x")
+        add("Copy", to: edit, action: #selector(NSText.copy(_:)), key: "c")
+        add("Paste", to: edit, action: #selector(NSText.paste(_:)), key: "v")
+        add("Select All", to: edit, action: #selector(NSText.selectAll(_:)), key: "a")
+        edit.addItem(.separator())
+        add("Find…", to: edit, action: #selector(Workspace.showFind), key: "f", target: workspace)
+        add("Find Next", to: edit, action: #selector(Workspace.nextMatch), key: "g", target: workspace)
+        add("Find Previous", to: edit, action: #selector(Workspace.previousMatch), key: "g",
+            modifiers: [.command, .shift], target: workspace)
+        add("Find Next", to: edit, action: #selector(Workspace.nextMatch), key: "\u{F706}",
+            modifiers: [], target: workspace).isHidden = true
+        add("Find Previous", to: edit, action: #selector(Workspace.previousMatch), key: "\u{F706}",
+            modifiers: [.shift], target: workspace).isHidden = true
+        edit.items.suffix(2).forEach { $0.allowsKeyEquivalentWhenHidden = true }
+
+        let view = submenu("View", in: menu)
+        add("Toggle Sidebar", to: view, action: #selector(Workspace.toggleSidebar), key: "\u{F70C}",
+            modifiers: [], target: workspace)
+        add("Fit Width", to: view, action: #selector(Workspace.fitWidth), key: "0", target: workspace)
+        add("Fit Page", to: view, action: #selector(Workspace.fitPage), target: workspace)
+        add("Actual Size", to: view, action: #selector(Workspace.actualSize), key: "1", target: workspace)
+        add("Zoom In", to: view, action: #selector(Workspace.zoomIn), key: "=", target: workspace)
+        add("Zoom Out", to: view, action: #selector(Workspace.zoomOut), key: "-", target: workspace)
+        add("Rotate View Clockwise", to: view, action: #selector(Workspace.rotate), target: workspace)
+        return menu
+    }
+
+    private func submenu(_ title: String, in menu: NSMenu) -> NSMenu {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        item.submenu = submenu
+        menu.addItem(item)
+        return submenu
+    }
+
+    @discardableResult
+    private func add(_ title: String, to menu: NSMenu, action: Selector, key: String = "",
+                     modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        item.target = target
+        menu.addItem(item)
+        return item
+    }
+}

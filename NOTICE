@@ -1,0 +1,10 @@
+dPDF
+Copyright 2026 Denis Zvegelj and dPDF contributors
+
+dPDF-owned source, UI, documentation and generated test fixtures are licensed
+under the Apache License, Version 2.0. Third-party components retain their own
+licenses.
+
+This macOS target uses Apple's system AppKit and PDFKit frameworks. It bundles
+no Slint, Winit, PDFium, qpdf or MuPDF code. The separate Fedora and Windows
+distributions retain their applicable licenses and notices.

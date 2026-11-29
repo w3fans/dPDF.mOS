@@ -1,0 +1,32 @@
+#!/bin/bash
+set -euo pipefail
+
+case "${1:-build}" in
+  build|test) mode="${1:-build}" ;;
+  *) printf 'Usage: %s [build|test]\n' "$0" >&2; exit 64 ;;
+esac
+
+source_root="$(cd "$(dirname "$0")" && pwd -P)"
+build_root=/app/dPDF.mOS
+stage="$build_root/local-build"
+mkdir -p "$stage"
+cd "$stage"
+cp "$source_root/Package.swift" .
+for directory in Sources Tests; do
+  mkdir -p "$directory"
+  /usr/bin/rsync -a --delete "$source_root/$directory/" "$directory/"
+done
+
+if [[ "$mode" == test ]]; then
+  swift test
+fi
+
+swift build
+binary_dir="$(swift build --show-bin-path)"
+bundle="$stage/dPDF.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+install -m 755 "$binary_dir/dPDF" "$bundle/Contents/MacOS/dPDF"
+install -m 644 "$source_root/Packaging/Info.plist" "$bundle/Contents/Info.plist"
+install -m 644 "$source_root/LICENSE" "$source_root/NOTICE" "$bundle/Contents/Resources/"
+plutil -lint "$bundle/Contents/Info.plist"
+printf 'Built %s\n' "$bundle"
