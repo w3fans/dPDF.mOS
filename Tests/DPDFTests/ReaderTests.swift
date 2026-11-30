@@ -541,14 +541,14 @@ final class ReaderTests: XCTestCase {
         let input = try makeSharedPDF(in: directory, pages: 2, arguments: ["--crop", "--rotate", "90"])
         let originalBytes = try Data(contentsOf: input)
         let original = try OpenedPDF(url: input)
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8,
-                                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                                                     isPlanar: false, colorSpaceName: .deviceRGB,
-                                                     bytesPerRow: 0, bitsPerPixel: 0))
-        for y in 0..<8 {
-            for x in 0..<12 { bitmap.setColor(.blue, atX: x, y: y) }
-        }
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: colorSpace,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 12, height: 8))
+        let image = try XCTUnwrap(context.makeImage())
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         let scan = directory.file("scan.png")
         try png.write(to: scan)
         let edit = PageEdit(mode: .replace, pages: "2", sourcePages: "1", inputs: [try PageInput(url: scan)])
@@ -562,6 +562,15 @@ final class ReaderTests: XCTestCase {
         let originalCrop = try XCTUnwrap(original.document.page(at: 1)?.bounds(for: .cropBox))
         XCTAssertEqual(scanPage.bounds(for: .mediaBox).width, originalCrop.height, accuracy: 0.01)
         XCTAssertEqual(scanPage.bounds(for: .mediaBox).height, originalCrop.width, accuracy: 0.01)
+        let thumb = scanPage.thumbnail(of: CGSize(width: 350, height: 350), for: .mediaBox)
+        let pixels = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(thumb.tiffRepresentation)))
+        let center = try XCTUnwrap(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2)?
+            .usingColorSpace(.deviceRGB))
+        let margin = try XCTUnwrap(pixels.colorAt(x: pixels.pixelsWide / 2, y: 5)?
+            .usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(center.blueComponent, 0.8)
+        XCTAssertLessThan(center.redComponent, 0.2)
+        XCTAssertGreaterThan(margin.redComponent, 0.8)
         XCTAssertTrue(scanPage.string?.isEmpty ?? true)
         XCTAssertEqual(try Data(contentsOf: scan), png)
         XCTAssertEqual(try Data(contentsOf: input), originalBytes)
