@@ -7,6 +7,7 @@ final class OpenedPDF {
     let document: PDFDocument
     private let snapshot: Data
     let source: PDFSource
+    private var password: String?
 
     init(url: URL) throws {
         let file = try FileHandle(forReadingFrom: url)
@@ -23,27 +24,23 @@ final class OpenedPDF {
         self.snapshot = bytes
     }
 
+    func unlock(withPassword value: String) -> Bool {
+        guard document.unlock(withPassword: value) else { return false }
+        password = value
+        return true
+    }
+
+    func documentForPrinting() throws -> PDFDocument {
+        guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
+        if copy.isLocked, let password {
+            _ = copy.unlock(withPassword: password)
+        }
+        guard !copy.isLocked, copy.allowsPrinting else { throw PrintError.restricted }
+        return copy
+    }
+
     func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {
-        // Fix the parent path before creating the sibling temporary file.
-        let parent = try destination.deletingLastPathComponent().pdfCanonicalURL()
-        let output = parent.appendingPathComponent(destination.lastPathComponent)
-        let sources = [source] + otherSources
-        try PDFSource.check(output, against: sources)
-
-        var name = Array(parent.appendingPathComponent(".dpdf-XXXXXX").path.utf8CString)
-        let descriptor = mkstemp(&name)
-        guard descriptor >= 0 else { throw PDFError.systemError() }
-        let temporary = String(cString: name)
-        defer { _ = unlink(temporary) }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        try file.write(contentsOf: snapshot)
-        try file.synchronize()
-        try file.close()
-
-        try PDFSource.check(output, against: sources)
-        // Rename replaces the destination directory entry, including a symlink,
-        // without writing through it or editing an existing inode.
-        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
+        try PDFSource.write(snapshot, to: destination, protecting: [source] + otherSources)
     }
 }
 
@@ -61,7 +58,29 @@ struct PDFSource: Sendable {
         self.identity = FileIdentity(info)
     }
 
-    fileprivate static func check(_ output: URL, against sources: [PDFSource]) throws {
+    static func write(_ bytes: Data, to destination: URL, protecting sources: [PDFSource]) throws {
+        // Fix the parent path before creating the sibling temporary file.
+        let parent = try destination.deletingLastPathComponent().pdfCanonicalURL()
+        let output = parent.appendingPathComponent(destination.lastPathComponent)
+        try PDFSource.check(output, against: sources)
+
+        var name = Array(parent.appendingPathComponent(".dpdf-XXXXXX").path.utf8CString)
+        let descriptor = mkstemp(&name)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let temporary = String(cString: name)
+        defer { _ = unlink(temporary) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        try file.write(contentsOf: bytes)
+        try file.synchronize()
+        try file.close()
+
+        try PDFSource.check(output, against: sources)
+        // Rename replaces the destination directory entry, including a symlink,
+        // without writing through it or editing an existing inode.
+        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
+    }
+
+    static func check(_ output: URL, against sources: [PDFSource]) throws {
         let resolved = try output.pdfCanonicalURL()
         let outputIdentity = try FileIdentity.at(output, requireRegularFile: true)
         for source in sources {

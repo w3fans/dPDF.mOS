@@ -336,6 +336,76 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), bytes)
     }
 
+    func testNativePrintRangesAndProtectedOutput() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 4)
+        let bytes = try Data(contentsOf: input)
+        let opened = try OpenedPDF(url: input)
+        opened.document.page(at: 0)?.rotation = 90
+
+        XCTAssertEqual(try PrintPages.ranges("4, 1–2,2").indices(count: 4), IndexSet([0, 1, 3]))
+        for invalid in ["", "0", "2–1", "1,,2", "1-5", "1-2-3"] {
+            XCTAssertThrowsError(try PrintPages.ranges(invalid).indices(count: 4))
+        }
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        let alias = directory.file("alias.pdf")
+        try FileManager.default.linkItem(at: input, to: alias)
+        let refused = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
+        XCTAssertThrowsError(try refused.run(protecting: [opened.source]) { alias })
+
+        let job = try NativePrint(opened: opened, pages: .ranges("4,1"), fit: true, info: info)
+        let output = directory.file("printed.pdf")
+        try job.run(protecting: [opened.source]) { output }
+        let result = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(result.pageCount, 2)
+        XCTAssertTrue(result.page(at: 0)?.string?.contains("Review clause 1:") == true)
+        XCTAssertTrue(result.page(at: 1)?.string?.contains("Review clause 4:") == true)
+        XCTAssertEqual(try Data(contentsOf: alias), bytes)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(opened.document.page(at: 0)?.rotation, 90)
+    }
+
+    func testNativePrintDialogCancelsWithoutDelivering() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 2)
+        let bytes = try Data(contentsOf: input)
+        let opened = try OpenedPDF(url: input)
+        let job = try NativePrint(opened: opened, pages: .current(2), fit: true)
+        let timer = Timer(timeInterval: 0.5, repeats: false) { _ in
+            XCTAssertNotNil(NSApp.modalWindow)
+            NSApp.stopModal(withCode: .cancel)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+
+        XCTAssertFalse(job.chooseDestination())
+        XCTAssertFalse(timer.isValid)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
+    func testPhysicalNativePrintOnePage() throws {
+        guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_PRINTER"], !queue.isEmpty else {
+            throw XCTSkip("Physical printing requires an explicitly selected queue")
+        }
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let fixture = try makeSharedPDF(in: directory, pages: 3)
+        let input = directory.file("dPDF native test page two.pdf")
+        try FileManager.default.moveItem(at: fixture, to: input)
+        let bytes = try Data(contentsOf: input)
+        let opened = try OpenedPDF(url: input)
+        let info = NSPrintInfo(dictionary: [.copies: 1])
+        info.printer = try XCTUnwrap(NSPrinter(name: queue))
+        info.jobDisposition = .spool
+        info.paperSize = NSSize(width: 595.28, height: 841.89)
+        let job = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
+        try job.run(protecting: [opened.source]) { XCTFail("Expected printer output"); return nil }
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testNativeFileDialogsCanCancelWithoutChangingOpenDocument() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

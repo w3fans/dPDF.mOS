@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.54-m2 - 2026-11-30
+
+- Added native printing with all pages, current page, disjoint ranges, Fit to Paper, and Actual Size for standard page units.
+- Print to PDF now preserves open source files and their aliases.
+- Qualified one-page native submission to the Xerox printer and added print dialog, cancellation, range, and output safety regressions.
+
 - Select All targets the current page when the PDF reader has focus.
 - Added the pinned upstream reader fixture, native regression checks, and
   exact-source and artifact verification for contributors.

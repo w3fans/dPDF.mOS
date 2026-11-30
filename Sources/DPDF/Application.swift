@@ -65,6 +65,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s", target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",
             modifiers: [.command, .shift], target: workspace).isAlternate = true
+        add("Print…", to: file, action: #selector(Workspace.printDocument), key: "p", target: workspace)
         file.addItem(.separator())
         add("Close Tab", to: file, action: #selector(Workspace.closeDocument), key: "w", target: workspace)
 

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.54.
 
-The existing Mac preview is `v0.1.54-m1`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.54-m2`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -32,6 +32,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - Use ⌘F and Enter to find text. Repeated Enter, ⌘G, or F3 advances one match.
   Shift-⌘G or Shift-F3 goes back. Search highlights are temporary.
 - With the reader focused, ⌘A selects the text on the current page.
+- Use ⌘P to choose pages, scaling, and a printer or PDF destination. Print to PDF
+  writes a separate file. Actual Size supports standard PDF page units.
 - Use ⌘S or ⌘⇧S to write the exact bytes opened to a separate PDF, even after
   rotating the view or unlocking an encrypted PDF.
 

@@ -81,7 +81,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         pageTotal.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         pageTotal.textColor = .secondaryLabelColor
 
-        let firstRow = row([open, save, sidebarButton, find, spacer(),
+        let print = button("Print…", action: #selector(printDocument), needsDocument: true)
+        let firstRow = row([open, save, print, sidebarButton, find, spacer(),
                             previous, pageField, pageTotal, next])
         addRow(firstRow, to: root)
         separator(in: root)
@@ -293,7 +294,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         while alert.runModal() == .alertFirstButtonReturn {
             let value = password.stringValue
             password.stringValue = ""
-            if opened.document.unlock(withPassword: value) { return true }
+            if opened.unlock(withPassword: value) { return true }
             alert.informativeText = "The password did not match. Try again."
         }
         return false
@@ -325,6 +326,63 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard let self else { return }
             modalInProgress = false
             if result == .OK, let url = panel.url { writeCopy(of: active, to: url) }
+        }
+    }
+
+    @objc func printDocument() {
+        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+
+        let scope = NSPopUpButton()
+        scope.addItems(withTitles: ["All Pages", "Current Page (\(active.pageNumber))", "Page Ranges"])
+        let ranges = NSTextField()
+        ranges.placeholderString = "Ranges, e.g. 1–3,7"
+        ranges.setAccessibilityLabel("Page ranges")
+        ranges.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+        let scaling = NSPopUpButton()
+        scaling.addItems(withTitles: ["Fit to Paper", "Actual Size"])
+        let settings = NSAlert()
+        settings.messageText = "Print \(active.opened.url.lastPathComponent)"
+        settings.informativeText = "Choose pages and scaling before opening the macOS print dialog."
+        let controls = NSStackView(views: [scope, ranges, scaling])
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 8
+        settings.accessoryView = controls
+        controls.frame.size = controls.fittingSize
+        settings.addButton(withTitle: "Continue")
+        settings.addButton(withTitle: "Cancel")
+
+        while settings.runModal() == .alertFirstButtonReturn {
+            let pages: PrintPages
+            switch scope.indexOfSelectedItem {
+            case 1: pages = .current(active.pageNumber)
+            case 2: pages = .ranges(ranges.stringValue)
+            default: pages = .all
+            }
+            do {
+                let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0)
+                guard print.chooseDestination() else { return }
+                try print.run(protecting: tabs.map { $0.opened.source }) {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.pdf]
+                    panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + " print.pdf"
+                    return panel.runModal() == .OK ? panel.url : nil
+                }
+                return
+            } catch let error as PrintError {
+                switch error {
+                case .invalidRange, .customActualSize:
+                    settings.informativeText = error.localizedDescription
+                default:
+                    presentError("Could not print", error: error)
+                    return
+                }
+            } catch {
+                presentError("Could not print", error: error)
+                return
+            }
         }
     }
 
@@ -469,7 +527,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(openPanel), #selector(closeDocument): return true
-        case #selector(savePanel): return active != nil && activeSaves == 0
+        case #selector(savePanel), #selector(printDocument):
+            return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil
         }
     }
