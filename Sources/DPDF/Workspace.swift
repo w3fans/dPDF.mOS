@@ -355,7 +355,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         settings.addButton(withTitle: "Cancel")
 
         while settings.runModal() == .alertFirstButtonReturn {
-            let pages: PrintPages
+            let pages: PDFPageSelection
             switch scope.indexOfSelectedItem {
             case 1: pages = .current(active.pageNumber)
             case 2: pages = .ranges(ranges.stringValue)
@@ -384,6 +384,71 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 return
             }
         }
+    }
+
+    @objc func editPages() {
+        guard let original = active?.opened, let current = active?.pageNumber,
+              !modalInProgress, activeSaves == 0 else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+
+        let action = NSPopUpButton()
+        action.addItems(withTitles: PageEditMode.allCases.map(\.rawValue))
+        let pages = NSTextField(string: String(current))
+        pages.setAccessibilityLabel("Page numbers or order")
+        let incoming = NSTextField(string: "1")
+        incoming.setAccessibilityLabel("Source page numbers")
+        for field in [pages, incoming] {
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+        }
+        let controls = NSStackView(views: [
+            action, NSTextField(labelWithString: "Pages, order, or target"), pages,
+            NSTextField(labelWithString: "Source pages for Insert or Replace"), incoming
+        ])
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 6
+
+        let alert = NSAlert()
+        alert.messageText = "Edit Pages"
+        alert.informativeText = "Enter ranges such as 1–3,7, a comma-separated order, or one target page. An edited copy may invalidate digital signatures."
+        alert.accessoryView = controls
+        controls.frame.size = controls.fittingSize
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let mode = PageEditMode.allCases[action.indexOfSelectedItem]
+        do {
+            var inputs: [PageInput] = []
+            if mode.usesExternalFile {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.pdf, .png, .jpeg]
+                panel.allowsMultipleSelection = mode == .append
+                guard panel.runModal() == .OK else { return }
+                inputs = try panel.urls.map { try PageInput(url: $0) }
+            }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.nameFieldStringValue = original.url.deletingPathExtension().lastPathComponent + " edited.pdf"
+            guard panel.runModal() == .OK, let destination = panel.url else { return }
+            let edit = PageEdit(mode: mode, pages: pages.stringValue, sourcePages: incoming.stringValue, inputs: inputs)
+            try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source })
+            openFiles([destination])
+        } catch {
+            presentError("Could not edit pages", error: error)
+        }
+    }
+
+    @objc func revealSavedFile() {
+        guard let url = active?.opened.url else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc func copySavedFilePath() {
+        guard let url = active?.opened.url else { return }
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        clipboard.setString(url.path, forType: .string)
     }
 
     private func writeCopy(of tab: ReaderTab, to url: URL) {
@@ -527,7 +592,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(openPanel), #selector(closeDocument): return true
-        case #selector(savePanel), #selector(printDocument):
+        case #selector(savePanel), #selector(printDocument), #selector(editPages):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil
         }

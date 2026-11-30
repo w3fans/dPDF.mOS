@@ -21,7 +21,7 @@ enum PrintError: LocalizedError {
     }
 }
 
-enum PrintPages {
+enum PDFPageSelection {
     case all
     case current(Int)
     case ranges(String)
@@ -56,7 +56,7 @@ final class NativePrint {
     private let document: PDFDocument
     private let operation: NSPrintOperation
 
-    init(opened: OpenedPDF, pages: PrintPages, fit: Bool, info: NSPrintInfo = .shared) throws {
+    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared) throws {
         let document = try opened.documentForPrinting()
         let count = document.pageCount
         let selected = try pages.indices(count: count)

@@ -39,6 +39,14 @@ final class OpenedPDF {
         return copy
     }
 
+    func documentForEditing() throws -> PDFDocument {
+        guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
+        guard !copy.isEncrypted, !copy.isLocked, copy.allowsDocumentAssembly else {
+            throw PageEditError.restricted
+        }
+        return copy
+    }
+
     func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {
         try PDFSource.write(snapshot, to: destination, protecting: [source] + otherSources)
     }
@@ -49,7 +57,7 @@ struct PDFSource: Sendable {
     private let openedURL: URL
     private let identity: FileIdentity
 
-    fileprivate init(url: URL, descriptor: Int32) throws {
+    init(url: URL, descriptor: Int32) throws {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw PDFError.systemError() }
         guard info.st_mode & S_IFMT == S_IFREG else { throw PDFError.invalidDocument }

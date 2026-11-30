@@ -344,9 +344,9 @@ final class ReaderTests: XCTestCase {
         let opened = try OpenedPDF(url: input)
         opened.document.page(at: 0)?.rotation = 90
 
-        XCTAssertEqual(try PrintPages.ranges("4, 1–2,2").indices(count: 4), IndexSet([0, 1, 3]))
+        XCTAssertEqual(try PDFPageSelection.ranges("4, 1–2,2").indices(count: 4), IndexSet([0, 1, 3]))
         for invalid in ["", "0", "2–1", "1,,2", "1-5", "1-2-3"] {
-            XCTAssertThrowsError(try PrintPages.ranges(invalid).indices(count: 4))
+            XCTAssertThrowsError(try PDFPageSelection.ranges(invalid).indices(count: 4))
         }
         let info = NSPrintInfo(dictionary: [:])
         info.jobDisposition = .save
@@ -466,6 +466,105 @@ final class ReaderTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         XCTAssertNil(workspace.window.attachedSheet)
+    }
+
+    func testNativePageEditsPreserveOriginalsAndUntouchedContent() throws {
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 10, arguments: ["--crop"])
+        let initial = try XCTUnwrap(PDFDocument(url: input))
+        let untouched = try XCTUnwrap(initial.page(at: 0))
+        let note = PDFAnnotation(bounds: CGRect(x: 45, y: 80, width: 20, height: 20),
+                                 forType: .text, withProperties: nil)
+        note.contents = "Keep this annotation"
+        untouched.addAnnotation(note)
+        let bytes = try XCTUnwrap(initial.dataRepresentation())
+        try bytes.write(to: input)
+        let source = try OpenedPDF(url: input)
+        source.document.page(at: 0)?.rotation = 90
+
+        let donorURL = directory.file("donor.pdf")
+        let donorBytes = fixture(pages: 2)
+        try donorBytes.write(to: donorURL)
+        let donor = try OpenedPDF(url: donorURL)
+        func edited(_ mode: PageEditMode, _ pages: String, _ incoming: [PageInput] = []) throws -> PDFDocument {
+            let output = directory.file(mode.rawValue + ".pdf")
+            try PageEdit(mode: mode, pages: pages, sourcePages: "2", inputs: incoming)
+                .write(source, to: output, protecting: [])
+            return try XCTUnwrap(PDFDocument(url: output))
+        }
+
+        let replaced = try edited(.replace, "10", [.pdf(donor)])
+        XCTAssertEqual(replaced.pageCount, 10)
+        XCTAssertTrue(replaced.page(at: 9)?.string?.contains("clause 2") == true)
+        for index in 0..<9 {
+            XCTAssertEqual(replaced.page(at: index)?.string, initial.page(at: index)?.string)
+            XCTAssertEqual(replaced.page(at: index)?.bounds(for: .cropBox), initial.page(at: index)?.bounds(for: .cropBox))
+        }
+        XCTAssertEqual(replaced.page(at: 0)?.rotation, 0)
+        XCTAssertTrue(replaced.page(at: 0)?.annotations.contains { $0.contents == note.contents } == true)
+
+        let extracted = try edited(.extract, "1,3–4")
+        XCTAssertEqual(extracted.pageCount, 3)
+        XCTAssertTrue(extracted.page(at: 1)?.string?.contains("Review clause 3:") == true)
+        let removed = try edited(.remove, "1–9")
+        XCTAssertEqual(removed.pageCount, 1)
+        XCTAssertTrue(removed.page(at: 0)?.string?.contains("Review clause 10:") == true)
+        let rotated = try edited(.rotate, "2,7")
+        XCTAssertEqual(rotated.page(at: 0)?.rotation, 0)
+        XCTAssertEqual(rotated.page(at: 1)?.rotation, 90)
+        XCTAssertEqual(rotated.page(at: 6)?.rotation, 90)
+        let reordered = try edited(.reorder, "10,9,8,7,6,5,4,3,2,1")
+        XCTAssertTrue(reordered.page(at: 0)?.string?.contains("Review clause 10:") == true)
+        XCTAssertTrue(reordered.page(at: 9)?.annotations.contains { $0.contents == note.contents } == true)
+        let inserted = try edited(.insert, "3", [.pdf(donor)])
+        XCTAssertEqual(inserted.pageCount, 11)
+        XCTAssertTrue(inserted.page(at: 3)?.string?.contains("Review clause 3:") == true)
+        let appended = try edited(.append, "", [.pdf(donor), .pdf(donor)])
+        XCTAssertEqual(appended.pageCount, 14)
+        XCTAssertTrue(appended.page(at: 13)?.string?.contains("clause 2") == true)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: donorURL), donorBytes)
+
+        let alias = directory.file("donor alias.pdf")
+        try FileManager.default.linkItem(at: donorURL, to: alias)
+        let edit = PageEdit(mode: .replace, pages: "10", sourcePages: "1", inputs: [.pdf(donor)])
+        XCTAssertThrowsError(try edit.write(source, to: alias, protecting: []))
+        let prior = directory.file("existing.pdf")
+        try bytes.write(to: prior)
+        let invalid = PageEdit(mode: .remove, pages: "1–10", sourcePages: "", inputs: [])
+        XCTAssertThrowsError(try invalid.write(source, to: prior, protecting: []))
+        XCTAssertEqual(try Data(contentsOf: prior), bytes)
+    }
+
+    func testNativeScanReplacementFitsCroppedPageAndProtectsImage() throws {
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 2, arguments: ["--crop", "--rotate", "90"])
+        let originalBytes = try Data(contentsOf: input)
+        let original = try OpenedPDF(url: input)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8,
+                                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                     isPlanar: false, colorSpaceName: .deviceRGB,
+                                                     bytesPerRow: 0, bitsPerPixel: 0))
+        for y in 0..<8 {
+            for x in 0..<12 { bitmap.setColor(.blue, atX: x, y: y) }
+        }
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let scan = directory.file("scan.png")
+        try png.write(to: scan)
+        let edit = PageEdit(mode: .replace, pages: "2", sourcePages: "1", inputs: [try PageInput(url: scan)])
+        XCTAssertThrowsError(try edit.write(original, to: scan, protecting: []))
+        let copy = directory.file("edited.pdf")
+        try edit.write(original, to: copy, protecting: [])
+        let edited = try XCTUnwrap(PDFDocument(url: copy))
+        XCTAssertEqual(edited.pageCount, 2)
+        XCTAssertEqual(edited.page(at: 0)?.string, original.document.page(at: 0)?.string)
+        let scanPage = try XCTUnwrap(edited.page(at: 1))
+        let originalCrop = try XCTUnwrap(original.document.page(at: 1)?.bounds(for: .cropBox))
+        XCTAssertEqual(scanPage.bounds(for: .mediaBox).width, originalCrop.height, accuracy: 0.01)
+        XCTAssertEqual(scanPage.bounds(for: .mediaBox).height, originalCrop.width, accuracy: 0.01)
+        XCTAssertTrue(scanPage.string?.isEmpty ?? true)
+        XCTAssertEqual(try Data(contentsOf: scan), png)
+        XCTAssertEqual(try Data(contentsOf: input), originalBytes)
     }
 
     private func makeSharedPDF(in directory: TestDirectory, pages: Int, arguments: [String] = []) throws -> URL {

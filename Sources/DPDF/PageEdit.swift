@@ -1,0 +1,217 @@
+import Foundation
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
+
+enum PageEditError: LocalizedError {
+    case restricted
+    case allPagesRemoved
+    case invalidOrder
+    case singleSourcePageRequired
+    case invalidTarget
+    case invalidImage
+    case outputUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .restricted: return "Page editing is unavailable for encrypted or assembly-restricted PDFs."
+        case .allPagesRemoved: return "Keep at least one page in the edited PDF."
+        case .invalidOrder: return "Enter every page number exactly once, in the intended order."
+        case .singleSourcePageRequired: return "Choose exactly one source page for replacement."
+        case .invalidTarget: return "Enter a valid target page number."
+        case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
+        case .outputUnavailable: return "PDFKit could not produce the edited PDF."
+        }
+    }
+}
+
+enum PageEditMode: String, CaseIterable {
+    case extract = "Extract Pages"
+    case remove = "Remove Pages"
+    case rotate = "Rotate Pages Clockwise"
+    case reorder = "Reorder Pages"
+    case insert = "Insert from File"
+    case replace = "Replace Page"
+    case append = "Append Files"
+
+    var usesExternalFile: Bool {
+        self == .insert || self == .replace || self == .append
+    }
+}
+
+struct PageEdit {
+    let mode: PageEditMode
+    let pages: String
+    let sourcePages: String
+    let inputs: [PageInput]
+
+    func write(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource]) throws {
+        let protected = [source.source] + inputs.map(\.source) + additional
+        try PDFSource.check(destination, against: protected)
+        let document = try source.documentForEditing()
+        let count = document.pageCount
+
+        switch mode {
+        case .extract, .remove, .rotate:
+            let selected = try PDFPageSelection.ranges(pages).indices(count: count)
+            if mode == .rotate {
+                for index in selected {
+                    guard let page = document.page(at: index) else { throw PageEditError.outputUnavailable }
+                    page.rotation = (page.rotation + 90) % 360
+                }
+            } else {
+                let removed = mode == .remove ? selected : IndexSet(integersIn: 0..<count).subtracting(selected)
+                guard removed.count < count else { throw PageEditError.allPagesRemoved }
+                for index in removed.reversed() { document.removePage(at: index) }
+            }
+        case .reorder:
+            let fields = pages.split(separator: ",", omittingEmptySubsequences: false)
+            let order = fields.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            guard fields.count == count, order.count == count, Set(order) == Set(1...count) else {
+                throw PageEditError.invalidOrder
+            }
+            var originals = Array(0..<count)
+            var positions = originals
+            for (output, page) in order.enumerated() {
+                let original = page - 1
+                let current = positions[original]
+                if current != output {
+                    document.exchangePage(at: current, withPageAt: output)
+                    positions[originals[output]] = current
+                    positions[original] = output
+                    originals.swapAt(current, output)
+                }
+            }
+        case .insert, .replace, .append:
+            var insertion = count
+            if mode != .append {
+                let last = mode == .insert ? count + 1 : count
+                guard let target = Int(pages.trimmingCharacters(in: .whitespaces)),
+                      (1...last).contains(target), inputs.count == 1 else {
+                    throw PageEditError.invalidTarget
+                }
+                insertion = target - 1
+            }
+            guard !inputs.isEmpty else { throw PageEditError.invalidTarget }
+            let photoSize: CGSize
+            if mode == .replace, let target = document.page(at: insertion) {
+                let box = target.bounds(for: .cropBox)
+                let rotated = target.rotation % 180 != 0
+                var unit: CGPDFReal = 1
+                if let dictionary = target.pageRef?.dictionary {
+                    _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
+                }
+                photoSize = CGSize(width: (rotated ? box.height : box.width) * unit,
+                                   height: (rotated ? box.width : box.height) * unit)
+            } else {
+                photoSize = CGSize(width: 595.28, height: 841.89)
+            }
+            for input in inputs {
+                let other = try input.document(photoSize: photoSize)
+                let selected = try (mode == .append ? PDFPageSelection.all : .ranges(sourcePages))
+                    .indices(count: other.pageCount)
+                if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
+                for index in selected {
+                    guard let page = other.page(at: index)?.copy() as? PDFPage else {
+                        throw PageEditError.outputUnavailable
+                    }
+                    document.insert(page, at: insertion)
+                    insertion += 1
+                }
+            }
+            if mode == .replace { document.removePage(at: insertion) }
+        }
+
+        guard let bytes = document.dataRepresentation(),
+              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
+            throw PageEditError.outputUnavailable
+        }
+        try PDFSource.write(bytes, to: destination, protecting: protected)
+    }
+}
+
+enum PageInput {
+    case pdf(OpenedPDF)
+    case image(ImagePageSource)
+
+    init(url: URL) throws {
+        if url.pathExtension.lowercased() == "pdf" {
+            self = .pdf(try OpenedPDF(url: url))
+        } else {
+            self = .image(try ImagePageSource(url: url))
+        }
+    }
+
+    var source: PDFSource {
+        switch self {
+        case .pdf(let pdf): return pdf.source
+        case .image(let image): return image.source
+        }
+    }
+
+    func document(photoSize: CGSize) throws -> PDFDocument {
+        switch self {
+        case .pdf(let pdf): return try pdf.documentForEditing()
+        case .image(let image): return try image.document(size: photoSize)
+        }
+    }
+}
+
+struct ImagePageSource {
+    let source: PDFSource
+    private let bytes: Data
+
+    init(url: URL) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        self.source = try PDFSource(url: url, descriptor: handle.fileDescriptor)
+        let limit = 64 * 1024 * 1024
+        guard let data = try handle.read(upToCount: limit + 1), data.count <= limit else {
+            throw PageEditError.invalidImage
+        }
+        self.bytes = data
+    }
+
+    func document(size: CGSize) throws -> PDFDocument {
+        let side = max(size.width, size.height)
+        guard size.width > 0, size.height > 0, side.isFinite,
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 32_000_000 / height else {
+            throw PageEditError.invalidImage
+        }
+        let maxPixels = max(1, Int(min(4096, ceil(side * 300 / 72))))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw PageEditError.invalidImage
+        }
+        var media = CGRect(origin: .zero, size: size)
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &media, nil) else {
+            throw PageEditError.outputUnavailable
+        }
+        let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
+        let widthPoints = CGFloat(image.width) * scale
+        let heightPoints = CGFloat(image.height) * scale
+        context.beginPDFPage(nil)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(media)
+        context.draw(image, in: CGRect(x: (size.width - widthPoints) / 2, y: (size.height - heightPoints) / 2,
+                                       width: widthPoints, height: heightPoints))
+        context.endPDFPage()
+        context.closePDF()
+        guard let result = PDFDocument(data: data as Data), result.pageCount == 1 else {
+            throw PageEditError.outputUnavailable
+        }
+        return result
+    }
+}
