@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum PageEditError: LocalizedError {
     case restricted
+    case reviewMetadata
     case allPagesRemoved
     case invalidOrder
     case singleSourcePageRequired
@@ -15,6 +16,7 @@ enum PageEditError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .restricted: return "Page editing is unavailable for encrypted or assembly-restricted PDFs."
+        case .reviewMetadata: return "This PDF has dPDF review revisions. Page editing is unavailable until revision references can be preserved."
         case .allPagesRemoved: return "Keep at least one page in the edited PDF."
         case .invalidOrder: return "Enter every page number exactly once, in the intended order."
         case .singleSourcePageRequired: return "Choose exactly one source page for replacement."

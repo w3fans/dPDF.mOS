@@ -567,6 +567,26 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), originalBytes)
     }
 
+    func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("review.pdf")
+        let bytes = fixture(review: true)
+        try bytes.write(to: input)
+        let opened = try OpenedPDF(url: input)
+        let output = directory.file("existing.pdf")
+        let existing = fixture(pages: 1)
+        try existing.write(to: output)
+
+        let edit = PageEdit(mode: .remove, pages: "1", sourcePages: "", inputs: [])
+        XCTAssertThrowsError(try edit.write(opened, to: output, protecting: [])) { error in
+            guard case PageEditError.reviewMetadata = error else {
+                return XCTFail("Expected review metadata refusal, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: output), existing)
+    }
+
     private func makeSharedPDF(in directory: TestDirectory, pages: Int, arguments: [String] = []) throws -> URL {
         let generator = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/make-sample.py")
@@ -606,11 +626,12 @@ private final class TestDirectory {
 
 // Small uncompressed, original fixtures. Object 3 is the shared font;
 // each page then adds a page dictionary and its content stream.
-private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2) -> Data {
+private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false) -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
+    let reviewEntry = review ? " /dPDFReview ({})" : ""
     var objects = [
-        "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R >>",
+        "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R\(reviewEntry) >>",
         "<< /Type /Pages /Count \(pages) /Kids [\(pageRefs)] >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     ]

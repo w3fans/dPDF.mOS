@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.54-m4 - 2026-11-30
+
+- Protect PDFs with dPDF review revisions from page editing until revision page references can be carried forward. The regression test verifies that the source and an existing destination remain byte-identical.
+
 ## 0.1.54-m3 - 2026-11-30
 
 - Added native page extraction, removal, rotation, typed reordering, insertion, replacement and appending into a separate PDF.

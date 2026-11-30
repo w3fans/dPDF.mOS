@@ -44,6 +44,10 @@ final class OpenedPDF {
         guard !copy.isEncrypted, !copy.isLocked, copy.allowsDocumentAssembly else {
             throw PageEditError.restricted
         }
+        var review: CGPDFObjectRef?
+        if let catalog = copy.documentRef?.catalog, CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {
+            throw PageEditError.reviewMetadata
+        }
         return copy
     }
 
