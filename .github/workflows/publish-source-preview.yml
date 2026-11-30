@@ -1,0 +1,58 @@
+name: Publish Mac source preview
+
+on:
+  push:
+    tags: ['v*-m*']
+    branches: [main]
+    paths: ['.github/workflows/publish-source-preview.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'w3fans/dPDF.mOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish the verified source tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            # Bootstrap the already approved preview, tagged before this workflow.
+            tag=v0.1.54-m1
+            test "$(git rev-parse "$tag^{commit}")" = e70a68b5a2fa260daffb9a512ca4b46376b2dfdf
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-m[1-9][0-9]*$ ]]
+          commit="$(git rev-parse "$tag^{commit}")"
+          git merge-base --is-ancestor "$commit" origin/main
+          git show "$commit:Packaging/Info.plist" | python3 -c '
+          import plistlib, sys
+          info = plistlib.loads(sys.stdin.buffer.read())
+          assert info["CFBundleIdentifier"] == "si.idz.dpdf.macos"
+          assert "v{}-m{}".format(info["CFBundleShortVersionString"], info["CFBundleVersion"]) == sys.argv[1]
+          ' "$tag"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/dpdf-source-preview.md"
+          {
+            printf 'Native macOS reader source prerelease. Build instructions are included in the source archives.\n\n'
+            git show "$commit:CHANGELOG.md" | awk -v version="${tag#v}" '
+              /^## / { if (found) exit; if ($2 == version) found = 1; next }
+              found { print }
+            '
+          } > "$notes"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --prerelease --latest=false --title "dPDF for macOS ${tag#v}" --notes-file "$notes"
