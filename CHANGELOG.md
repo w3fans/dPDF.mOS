@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m5 - 2026-12-01
+
+- Preserve original streams when replacing a page through qpdf. Bookmarks to the replaced page now follow its replacement.
+
 ## 0.1.59-m4 - 2026-12-01
 
 - Preserve original PDF streams and objects when rotating, reordering, extracting, removing, inserting, or appending pages with qpdf installed.

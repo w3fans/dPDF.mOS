@@ -134,7 +134,7 @@ struct PageEdit {
             let insertionStart = insertion
             var inputSnapshots = [snapshot.bytes]
             var inserted: [PageAssembly.Selection] = []
-            let preserveWithQPDF = assembler != nil && mode != .replace
+            let preserveWithQPDF = assembler != nil
             for input in inputs {
                 let prepared = try input.editingSnapshot(photoSize: photoSize)
                 let other = prepared.document
@@ -156,8 +156,10 @@ struct PageEdit {
             }
             if preserveWithQPDF, let assembler {
                 let selection = [.init(source: 0, pages: Array(0..<insertionStart))] + inserted
-                    + [.init(source: 0, pages: Array(insertionStart..<count))]
-                return try PageAssembly.write(sources: inputSnapshots, selections: selection, tool: assembler,
+                    + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
+                let replacement = mode == .replace && (document.outlineRoot?.numberOfChildren ?? 0) > 0
+                    ? insertionStart : nil
+                return try PageAssembly.write(sources: inputSnapshots, selections: selection, replacement: replacement, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }

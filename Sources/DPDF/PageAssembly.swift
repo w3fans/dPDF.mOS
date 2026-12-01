@@ -7,7 +7,7 @@ enum PageAssembly {
         let pages: [Int]
     }
 
-    static func write(sources: [Data], selections: [Selection], rotations: IndexSet = [],
+    static func write(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
@@ -18,7 +18,7 @@ enum PageAssembly {
             try bytes.write(to: url)
             return url
         }
-        let result = temporary.appendingPathComponent("result.pdf")
+        var result = temporary.appendingPathComponent("result.pdf")
         var job: [String: Any] = [
             "inputFile": urls[0].path,
             "outputFile": result.path,
@@ -32,6 +32,10 @@ enum PageAssembly {
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
         try run(tool, arguments: ["--job-json-file=" + jobURL.path])
+        if let replacement {
+            result = try restoreBookmarkTargets(from: urls[0], in: result, page: replacement,
+                                                temporary: temporary, tool: tool)
+        }
         try run(tool, arguments: ["--check", result.path])
         let data = try Data(contentsOf: result, options: .mappedIfSafe)
         let count = selections.reduce(0) { $0 + $1.pages.count }
@@ -57,12 +61,12 @@ enum PageAssembly {
         return segments.joined(separator: ",")
     }
 
-    private static func run(_ tool: URL, arguments: [String]) throws {
+    static func run(_ tool: URL, arguments: [String], stdout: FileHandle = .nullDevice) throws {
         let task = Process()
         task.executableURL = tool
         task.arguments = arguments
         task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
+        task.standardOutput = stdout
         task.standardError = FileHandle.nullDevice
         try task.run()
         let timeout = DispatchWorkItem {
