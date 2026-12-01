@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m4 - 2026-12-01
+
+- Discard uncommitted page and zoom text when switching documents, and return keyboard focus to the selected PDF if one of those fields was active.
+
 ## 0.1.57-m3 - 2026-12-01
 
 - Save named signatures and stamps locally, then choose one from the reader toolbar to place at its saved millimetre width and opacity.

@@ -31,8 +31,10 @@ SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 
 ## Upstream changes since 0.1.54
 
-The 0.1.57 Pages sidebar shortcut and the 0.1.56 search-limit boundary are
-covered by native tests. The Mac also has saved-mark quick placement and last-printer persistence. Review reply isolation and draft recovery retries remain upstream behaviors.
+Native tests cover the 0.1.57 Pages sidebar and saved-mark shortcuts, the
+0.1.56 search-limit boundary and printer choice, and the 0.1.55 page and zoom
+field cancellation on document switches. Review reply isolation and draft
+recovery retries remain upstream behaviors.
 The primary repository also changed its PDFium pin and Linux and Windows
 publication tooling. The native Mac build uses system PDFKit and its own
 release lane.

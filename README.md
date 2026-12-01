@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.57-m3`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m4`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -25,6 +25,7 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 - Open with ⌘O, drop PDFs onto the reader, or use Open With from Finder.
   Switch tabs with Control-Tab and Control-Shift-Tab. Close the active tab with ⌘W.
+  Switching tabs discards unfinished page and zoom entries.
 - Use the page field, page arrows, Page Up and Page Down, thumbnails, or bookmarks.
   Choose Single page, Continuous, or Two pages from the layout menu.
 - Enter a zoom from 10% to 600%, choose Fit Width or Fit Page, or use the

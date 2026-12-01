@@ -312,6 +312,53 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(selectedText.contains("Review clause 3:"))
     }
 
+    func testSwitchingTabsDiscardsUncommittedPageAndZoomEdits() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = try makeSharedPDF(in: directory, pages: 4)
+        let second = directory.file("other.pdf")
+        try fixture(pages: 4).write(to: second)
+        let workspace = Workspace()
+        workspace.openFiles([first, second])
+        defer { workspace.window.orderOut(nil) }
+        let firstTab = try XCTUnwrap(workspace.tabs.first)
+        let secondTab = try XCTUnwrap(workspace.active)
+        firstTab.go(to: 3)
+        firstTab.setZoom(1.25)
+        secondTab.go(to: 2)
+        secondTab.setZoom(0.75)
+        workspace.showFind()
+
+        func switchTab(backward: Bool = false) throws {
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: backward ? [.control, .shift] : [.control],
+                timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+            ))
+            XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+        }
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(workspace.pageField))
+        let pageEditor = try XCTUnwrap(workspace.pageField.currentEditor())
+        pageEditor.string = "4"
+        try switchTab()
+        XCTAssertTrue(workspace.active === firstTab)
+        XCTAssertNil(workspace.pageField.currentEditor())
+        XCTAssertEqual(workspace.pageField.stringValue, "3")
+        XCTAssertEqual(secondTab.pageNumber, 2)
+        XCTAssertTrue(workspace.window.firstResponder === firstTab.view)
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(workspace.zoomField))
+        let zoomEditor = try XCTUnwrap(workspace.zoomField.currentEditor())
+        zoomEditor.string = "300%"
+        try switchTab(backward: true)
+        XCTAssertTrue(workspace.active === secondTab)
+        XCTAssertNil(workspace.zoomField.currentEditor())
+        XCTAssertEqual(workspace.zoomField.stringValue, "75%")
+        XCTAssertEqual(firstTab.view.scaleFactor, 1.25, accuracy: 0.001)
+        XCTAssertTrue(workspace.window.firstResponder === secondTab.view)
+    }
+
     func testNativePrintEngineWritesSelectedPageToPDF() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

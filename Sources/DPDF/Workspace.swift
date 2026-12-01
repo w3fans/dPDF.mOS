@@ -240,6 +240,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func select(_ tab: ReaderTab) {
         if active !== tab {
+            let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
             if let active { active.view.removeFromSuperview() }
             active = tab
             pin(tab.view, inside: canvas)
@@ -248,7 +249,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             outline.reloadData()
             searchField.stringValue = tab.search.query
             tab.highlightMatches()
-            if !searchVisible { window.makeFirstResponder(tab.view) }
+            if cancelledField || !searchVisible { window.makeFirstResponder(tab.view) }
         }
         rebuildTabs()
         refreshControls()
