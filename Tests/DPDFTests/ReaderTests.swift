@@ -1292,6 +1292,47 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
     }
 
+    func testQPDFReplacementRetargetsInternalLinksAndPreservesInteractiveField() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("source.pdf")
+        let donor = directory.file("donor.pdf")
+        let bytes = fixture(pages: 3, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [45 355 260 380] /P 4 0 R /T (Account) /V (Retained field) /DA (/F1 12 Tf 0 g) >>",
+            "<< /Type /Annot /Subtype /Link /Rect [45 400 160 425] /Dest [8 0 R /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [45 450 160 475] /A << /S /GoTo /D [8 0 R /XYZ 72 600 null] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [45 500 160 525] /A << /S /URI /URI (https://example.com/) >> >>",
+        ]], catalogEntries: " /AcroForm << /Fields [12 0 R] /DR << /Font << /F1 3 0 R >> >> /DA (/F1 12 Tf 0 g) >>")
+        let donorBytes = fixture(pages: 2)
+        try bytes.write(to: source)
+        try donorBytes.write(to: donor)
+        let opened = try OpenedPDF(url: source, protectedPDFTool: qpdfTool())
+        let output = directory.file("edited.pdf")
+        try PageEdit(mode: .replace, pages: "3", sourcePages: "2", inputs: [try PageInput(url: donor)])
+            .write(opened, to: output, protecting: [])
+        let document = try XCTUnwrap(PDFDocument(url: output))
+        let annotations = try XCTUnwrap(document.page(at: 0)).annotations
+        let widget = try XCTUnwrap(annotations.first { $0.type == "Widget" })
+        XCTAssertEqual(widget.fieldName, "Account")
+        XCTAssertEqual(widget.widgetStringValue, "Retained field")
+        let catalog = try XCTUnwrap(document.documentRef?.catalog)
+        var form: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form))
+        var fields: CGPDFArrayRef?
+        XCTAssertTrue(CGPDFDictionaryGetArray(try XCTUnwrap(form), "Fields", &fields))
+        XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(fields)), 1)
+
+        let links = annotations.filter { $0.type == "Link" }
+        XCTAssertEqual(links.count, 3)
+        let direct = try XCTUnwrap(links[0].destination)
+        XCTAssertEqual(direct.page, document.page(at: 2))
+        let action = try XCTUnwrap(links[1].action as? PDFActionGoTo)
+        XCTAssertEqual(action.destination.page, document.page(at: 2))
+        XCTAssertEqual(action.destination.point, CGPoint(x: 72, y: 600))
+        XCTAssertEqual((links[2].action as? PDFActionURL)?.url?.absoluteString, "https://example.com/")
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
     func testNativePageReorderPanelExportsPreviewedOrderAndKeepsSource() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2970,7 +3011,7 @@ private final class TestDirectory {
 // each page then adds a page dictionary and its content stream.
 private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
                      userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = [],
-                     sizeDivisor: Int = 1, physicalUnits: [Double]? = nil) -> Data {
+                     sizeDivisor: Int = 1, physicalUnits: [Double]? = nil, catalogEntries: String = "") -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
     let reviewEntry: String
@@ -2981,7 +3022,7 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         reviewEntry = review ? " /dPDFReview ({})" : ""
     }
     var objects = [
-        "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R\(reviewEntry) >>",
+        "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R\(reviewEntry)\(catalogEntries) >>",
         "<< /Type /Pages /Count \(pages) /Kids [\(pageRefs)] >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     ]

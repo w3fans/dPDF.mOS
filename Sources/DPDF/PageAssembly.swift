@@ -33,7 +33,7 @@ enum PageAssembly {
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
         try run(tool, arguments: ["--job-json-file=" + jobURL.path])
         if let replacement {
-            result = try restoreBookmarkTargets(from: urls[0], in: result, page: replacement,
+            result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
                                                 temporary: temporary, tool: tool)
         }
         try run(tool, arguments: ["--check", result.path])

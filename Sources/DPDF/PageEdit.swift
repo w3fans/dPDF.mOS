@@ -163,8 +163,7 @@ struct PageEdit {
             if preserveWithQPDF, let assembler {
                 let selection = [.init(source: 0, pages: Array(0..<insertionStart))] + inserted
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
-                let replacement = mode == .replace && (document.outlineRoot?.numberOfChildren ?? 0) > 0
-                    ? insertionStart : nil
+                let replacement = mode == .replace ? insertionStart : nil
                 return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement, tool: assembler,
                                               to: destination, protecting: protected)
             }

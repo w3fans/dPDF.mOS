@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m8 - 2026-12-01
+
+- Keep direct internal page links working when their destination page is replaced through qpdf. Verify that retained form fields and external links survive the edit.
+
 ## 0.1.59-m7 - 2026-12-01
 
 - Keep the original JPEG data when a scan fits without rotation or resampling. Calculate the resampling limit from the image’s fitted physical size.
