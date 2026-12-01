@@ -616,6 +616,28 @@ final class ReviewRevisions {
         let kind: String?
         let content: String?
         let flags: Int
+
+        init(_ annotation: PDFAnnotation) {
+            name = ReviewRevisions.name(of: annotation)
+            kind = annotation.type
+            content = annotation.contents
+            flags = (annotation.value(forAnnotationKey: ReviewRevisions.flagsKey) as? NSNumber)?.intValue ?? 0
+        }
+    }
+
+    func reconciledPageAssembly(from source: PDFDocument, to assembled: PDFDocument, pageOrder: [Int?]) throws -> Data {
+        let result = try ReviewRevisions(document: assembled, requireVerifiedThreads: true)
+        guard result.workspacePrefix == workspacePrefix, result.revisions == revisions, result.state == state,
+              assembled.pageCount == pageOrder.count else { throw ReviewError.outputUnavailable }
+        let original = Dictionary(grouping: annotations) { source.index(for: $0.page) }
+        let edited = Dictionary(grouping: result.annotations) { assembled.index(for: $0.page) }
+        for (index, previous) in pageOrder.enumerated() {
+            let expected = previous.flatMap { original[$0] } ?? []
+            let actual = edited[index] ?? []
+            guard expected.map({ AnnotationSignature($0.annotation) }) == actual.map({ AnnotationSignature($0.annotation) }),
+                  expected.map(\.id) == actual.map(\.id) else { throw ReviewError.outputUnavailable }
+        }
+        return try result.metadata(with: state, draft: Draft(), pageCount: assembled.pageCount, reconcile: true)
     }
 
     private static func remove(_ items: [(page: PDFPage, annotation: PDFAnnotation)]) {
@@ -625,10 +647,7 @@ final class ReviewRevisions {
     }
 
     private static func annotationSignatures(on page: PDFPage?) -> [AnnotationSignature] {
-        (page?.annotations ?? []).map {
-            AnnotationSignature(name: name(of: $0), kind: $0.type, content: $0.contents,
-                                flags: ($0.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0)
-        }
+        (page?.annotations ?? []).map(AnnotationSignature.init)
     }
 
     private var workspaceID: UUID? {

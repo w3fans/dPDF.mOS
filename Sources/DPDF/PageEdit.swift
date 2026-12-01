@@ -17,7 +17,7 @@ enum PageEditError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .restricted: return "This PDF must be unlocked and allow page editing."
-        case .reviewMetadata: return "This PDF has dPDF review revisions. Page editing is unavailable until revision references can be preserved."
+        case .reviewMetadata: return "Page editing for reviewed PDFs requires qpdf and valid review metadata."
         case .allPagesRemoved: return "Keep at least one page in the edited PDF."
         case .invalidOrder: return "Enter every page number exactly once, in the intended order."
         case .singleSourcePageRequired: return "Choose exactly one source page for replacement."
@@ -69,9 +69,11 @@ struct PageEdit {
                allowUnencryptedOutput: Bool = false) throws -> PDFStagedWrite {
         let protected = [source.source] + inputs.map(\.source) + additional
         try PDFSource.check(destination, against: protected)
-        let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput)
+        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput)
         var document = snapshot.document
         let assembler = source.assemblyTool
+        let reviewed = ReviewRevisions.hasMetadata(in: document) ? document : nil
+        if reviewed != nil, assembler == nil { throw PageEditError.reviewMetadata }
         let count = document.pageCount
 
         switch mode {
@@ -83,7 +85,7 @@ struct PageEdit {
             if let assembler {
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
                                               rotations: mode == .rotate ? selected : [],
-                                              preserveCatalog: mode != .extract, tool: assembler,
+                                              preserveCatalog: mode != .extract, reviewedSource: reviewed, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .extract {
@@ -107,7 +109,7 @@ struct PageEdit {
             let order = try Self.pageOrder(pages, count: count)
             if let assembler {
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
-                                              tool: assembler, to: destination, protecting: protected)
+                                              reviewedSource: reviewed, tool: assembler, to: destination, protecting: protected)
             }
             var originals = Array(0..<count)
             var positions = originals
@@ -172,7 +174,8 @@ struct PageEdit {
                 let selection = [.init(source: 0, pages: Array(0..<insertionStart))] + inserted
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
                 let replacement = mode == .replace ? insertionStart : nil
-                return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement, tool: assembler,
+                return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement,
+                                              reviewedSource: reviewed, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m25 - 2026-12-01
+
+- Edit pages of reviewed PDFs with qpdf. Reindex retained remarks, preserve their replies and revision visibility, and remove catalog entries for pages removed or replaced. Extract Pages keeps the selected annotations in a fresh PDF.
+
 ## 0.1.59-m24 - 2026-12-01
 
 - Prepare system Print jobs in the background before opening the macOS print dialog. Quit cancels preparation, and Save as PDF protects the original print source even if its tab was closed during preparation.

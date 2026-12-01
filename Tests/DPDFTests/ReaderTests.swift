@@ -4075,12 +4075,93 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testPageAssemblyKeepsReviewOwnershipAlignedAfterPageEdits() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let workspace = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let prefix = "dpdf-review:\(workspace):"
+        let metadata = """
+            {"schema_version":2,"workspace":"\(workspace)","current":1,"visible":true,"filter":"current",
+             "revisions":[{"id":1,"label":"Révision 1"},{"id":2,"label":"Follow-up"}],
+             "remarks":[
+               {"id":1,"page":0,"revision":1,"kind":"note","bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"First note"},
+               {"id":2,"page":2,"revision":2,"kind":"highlight","bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"Other revision"}]}
+            """
+        let bytes = fixture(pages: 3, reviewMetadata: metadata, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /NM (\(prefix)1) /Popup 13 0 R /Contents (First note) >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [65 500 200 580] /Parent 12 0 R /F 4 >>",
+            "<< /Type /Annot /Subtype /Text /Rect [45 440 65 460] /IRT 12 0 R /RT /R /F 4 /Contents (Review reply) >>",
+        ], [
+            "<< /Type /Annot /Subtype /Text /Rect [53 580 73 600] /F 4 /NM (foreign) /Contents (Foreign note) >>",
+        ], [
+            "<< /Type /Annot /Subtype /Highlight /Rect [90 550 150 570] /F 34 /NM (\(prefix)2) /Contents (Other revision) /QuadPoints [90 570 150 570 90 550 150 550] >>",
+        ]])
+        let input = directory.file("reviewed.pdf")
+        try bytes.write(to: input)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: tool)
+        let donor = directory.file("donor.pdf")
+        let donorBytes = fixture(pages: 1, repeats: 8)
+        try donorBytes.write(to: donor)
+        let incoming = [try PageInput(url: donor)]
+
+        func edit(_ mode: PageEditMode, _ pages: String, _ inputs: [PageInput] = []) throws -> PDFDocument {
+            let result = directory.file(mode.rawValue + ".pdf")
+            try PageEdit(mode: mode, pages: pages, sourcePages: "1", inputs: inputs).write(opened, to: result, protecting: [])
+            return try XCTUnwrap(PDFDocument(url: result))
+        }
+        func storedRemarks(_ document: PDFDocument, _ expected: [Int: Int]) throws -> [[String: Any]] {
+            let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
+            XCTAssertEqual(review.state, ReviewState(current: 1, visible: true, filter: .current))
+            XCTAssertEqual(review.revisions.map(\.label), ["Révision 1", "Follow-up"])
+            XCTAssertEqual(review.visibleRemarks.map(\.pageNumber), expected[1].map { [$0 + 1] } ?? [])
+            let catalog = try XCTUnwrap(document.documentRef?.catalog)
+            var raw: CGPDFStringRef?
+            XCTAssertTrue(CGPDFDictionaryGetString(catalog, "dPDFReview", &raw))
+            let text = try XCTUnwrap(CGPDFStringCopyTextString(try XCTUnwrap(raw))) as String
+            let model = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            let remarks = try XCTUnwrap(model["remarks"] as? [[String: Any]])
+            let pageMap = try remarks.map { (try XCTUnwrap($0["id"] as? Int), try XCTUnwrap($0["page"] as? Int)) }
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: pageMap), expected)
+            return remarks
+        }
+
+        let reordered = try edit(.reorder, "3,1,2")
+        let moved = try storedRemarks(reordered, [1: 1, 2: 0])
+        XCTAssertEqual(reordered.page(at: 0)?.annotations.first?.shouldPrint, false)
+        XCTAssertTrue(reordered.page(at: 1)?.annotations.contains { $0.contents == "Review reply" } == true)
+        XCTAssertTrue(reordered.page(at: 2)?.annotations.contains { $0.contents == "Foreign note" } == true)
+        func contents(_ page: PDFPage?) throws -> Data {
+            var stream: CGPDFStreamRef?
+            XCTAssertTrue(CGPDFDictionaryGetStream(try XCTUnwrap(page?.pageRef?.dictionary), "Contents", &stream))
+            var format = CGPDFDataFormat.raw
+            return try XCTUnwrap(CGPDFStreamCopyData(try XCTUnwrap(stream), &format)) as Data
+        }
+        XCTAssertEqual(try contents(reordered.page(at: 1)), try contents(opened.document.page(at: 0)))
+
+        let rotated = try edit(.rotate, "1")
+        let coordinates = try storedRemarks(rotated, [1: 0, 2: 2])
+        XCTAssertEqual(rotated.page(at: 0)?.rotation, 90)
+        XCTAssertNotEqual(coordinates[0]["bounds"] as? [String: Double], moved[0]["bounds"] as? [String: Double])
+        _ = try storedRemarks(edit(.remove, "1"), [2: 1])
+        _ = try storedRemarks(edit(.insert, "2", incoming), [1: 0, 2: 3])
+        _ = try storedRemarks(edit(.append, "", incoming), [1: 0, 2: 2])
+        let replaced = try edit(.replace, "3", incoming)
+        _ = try storedRemarks(replaced, [1: 0])
+        XCTAssertEqual(replaced.page(at: 2)?.string, PDFDocument(url: donor)?.page(at: 0)?.string)
+        let extracted = try edit(.extract, "1,3")
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: extracted))
+        XCTAssertTrue(extracted.page(at: 0)?.annotations.contains { $0.contents == "Review reply" } == true)
+        XCTAssertEqual(extracted.page(at: 1)?.annotations.first?.contents, "Other revision")
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
         let directory = try TestDirectory()
         let input = directory.file("review.pdf")
         let bytes = fixture(review: true)
         try bytes.write(to: input)
-        let opened = try OpenedPDF(url: input)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: try? qpdfTool())
         let output = directory.file("existing.pdf")
         let existing = fixture(pages: 1)
         try existing.write(to: output)

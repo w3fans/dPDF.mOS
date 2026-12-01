@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 extension PageAssembly {
     private struct BookmarkTarget {
@@ -327,6 +328,36 @@ extension PageAssembly {
         let finalDestinations = try verified.namedDestinations().destinations
         for key in named.keys {
             guard finalDestinations[key]?.first as? String == finalReference else { throw PageEditError.assemblyFailed }
+        }
+        return patched
+    }
+
+    static func restoreReviewMetadata(from original: PDFDocument, review: ReviewRevisions, pageOrder: [Int?],
+                                      in assembled: URL, temporary: URL, tool: URL) throws -> URL {
+        guard let document = PDFDocument(url: assembled) else { throw PageEditError.assemblyFailed }
+        let bytes = try review.reconciledPageAssembly(from: original, to: document, pageOrder: pageOrder)
+        let structure = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("review-structure.json"),
+                                             tool: tool)
+        guard let trailer = structure.objects["trailer"] as? [String: Any],
+              let value = trailer["value"] as? [String: Any], let root = value["/Root"] as? String,
+              var catalog = try structure.object(root) as? [String: Any], catalog["/dPDFReview"] != nil else {
+            throw ReviewError.outputUnavailable
+        }
+        catalog["/dPDFReview"] = "u:" + String(decoding: bytes, as: UTF8.self)
+        let changes = ["obj:" + root: ["value": catalog]]
+        let patch = temporary.appendingPathComponent("review-update.json")
+        let patched = temporary.appendingPathComponent("reviewed.pdf")
+        try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
+        try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
+                                  "--object-streams=preserve", patched.path])
+        guard let reopened = PDFDocument(url: patched), let catalog = reopened.documentRef?.catalog else {
+            throw ReviewError.outputUnavailable
+        }
+        var stored: CGPDFStringRef?
+        guard CGPDFDictionaryGetString(catalog, "dPDFReview", &stored), let stored,
+              let text = CGPDFStringCopyTextString(stored) as String?, Data(text.utf8) == bytes,
+              try review.reconciledPageAssembly(from: original, to: reopened, pageOrder: pageOrder) == bytes else {
+            throw ReviewError.outputUnavailable
         }
         return patched
     }

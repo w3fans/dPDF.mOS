@@ -8,10 +8,11 @@ enum PageAssembly {
     }
 
     static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
-                      preserveCatalog: Bool = true,
+                      preserveCatalog: Bool = true, reviewedSource: PDFDocument? = nil,
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
         let data = try assemble(sources: sources, selections: selections, rotations: rotations,
-                                replacement: replacement, preserveCatalog: preserveCatalog, tool: tool)
+                                replacement: replacement, preserveCatalog: preserveCatalog,
+                                reviewedSource: reviewedSource, tool: tool)
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
@@ -21,8 +22,12 @@ enum PageAssembly {
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
-                                 replacement: Int? = nil, preserveCatalog: Bool, tool: URL,
+                                 replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil, tool: URL,
                                  sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
+        let originalReview = try reviewedSource.map { source in
+            do { return try ReviewRevisions(document: source, requireVerifiedThreads: true) }
+            catch { throw PageEditError.reviewMetadata }
+        }
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -55,6 +60,13 @@ enum PageAssembly {
         if let replacement {
             result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
                                                 temporary: temporary, tool: tool)
+        }
+        if preserveCatalog, let reviewedSource, let originalReview {
+            let order = selections.flatMap { selection in
+                selection.pages.map { selection.source == 0 ? Optional($0) : nil }
+            }
+            result = try restoreReviewMetadata(from: reviewedSource, review: originalReview, pageOrder: order,
+                                               in: result, temporary: temporary, tool: tool)
         }
         if let sizeLimit {
             guard let size = try result.resourceValues(forKeys: [.fileSizeKey]).fileSize,
