@@ -958,6 +958,51 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.file("shared copy.pdf").path))
     }
 
+    func testReaderActualSizeTracksPhysicalUnitsAcrossSinglePagesAndUniformSpreads() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("mixed-units.pdf")
+        let bytes = fixture(pages: 3, rotations: true, physicalUnits: [0.5, 1, 2])
+        try bytes.write(to: path)
+        let workspace = Workspace()
+        workspace.openFiles([path])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.singlePage)
+        workspace.actualSize()
+        for (index, unit) in [0.5, 1.0, 2.0].enumerated() {
+            tab.go(to: index + 1)
+            let page = try XCTUnwrap(tab.view.currentPage)
+            let box = tab.view.convert(page.bounds(for: .cropBox), from: page)
+            XCTAssertEqual(tab.zoomFactor, 1, accuracy: 0.001)
+            XCTAssertEqual(tab.view.scaleFactor, unit, accuracy: 0.001)
+            XCTAssertEqual(box.width, (page.rotation == 90 ? 748 : 576) * unit, accuracy: 0.1)
+            XCTAssertEqual(box.height, (page.rotation == 90 ? 576 : 748) * unit, accuracy: 0.1)
+        }
+        workspace.zoomField.stringValue = "150%"
+        workspace.enterZoom()
+        XCTAssertEqual(tab.view.scaleFactor, 3, accuracy: 0.001)
+        tab.go(to: 1)
+        XCTAssertEqual(workspace.zoomField.stringValue, "150%")
+        XCTAssertEqual(tab.view.scaleFactor, 0.75, accuracy: 0.001)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+
+        let uniform = directory.file("uniform-units.pdf")
+        try fixture(pages: 2, physicalUnits: [2, 2]).write(to: uniform)
+        workspace.openFiles([uniform])
+        let spread = try XCTUnwrap(workspace.active)
+        spread.setLayout(.twoUp)
+        workspace.actualSize()
+        XCTAssertEqual(spread.view.scaleFactor, 2, accuracy: 0.001)
+        XCTAssertEqual(spread.zoomFactor, 1, accuracy: 0.001)
+        for index in 0..<2 {
+            let page = try XCTUnwrap(spread.opened.document.page(at: index))
+            XCTAssertEqual(spread.view.convert(page.bounds(for: .cropBox), from: page).width, 1152, accuracy: 0.1)
+        }
+        spread.setLayout(.singlePageContinuous)
+        XCTAssertEqual(spread.view.scaleFactor, 2, accuracy: 0.001)
+    }
+
     func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2723,7 +2768,7 @@ private final class TestDirectory {
 // each page then adds a page dictionary and its content stream.
 private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
                      userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = [],
-                     sizeDivisor: Int = 1) -> Data {
+                     sizeDivisor: Int = 1, physicalUnits: [Double]? = nil) -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
     let reviewEntry: String
@@ -2746,10 +2791,11 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         let refs = (nextAnnotation..<(nextAnnotation + annotations.count)).map { "\($0) 0 R" }.joined(separator: " ")
         nextAnnotation += annotations.count
         let entry = annotations.isEmpty ? "" : " /Annots [\(refs)]"
+        let unit = physicalUnits.map { String($0[index]) } ?? String(userUnit)
         objects.append("""
             << /Type /Page /Parent 2 0 R /MediaBox [0 0 \(612 / sizeDivisor) \(792 / sizeDivisor)]
             /CropBox [\(18 / sizeDivisor) \(22 / sizeDivisor) \(594 / sizeDivisor) \(770 / sizeDivisor)]
-            /Rotate \(rotation) /UserUnit \(userUnit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >>\(entry) >>
+            /Rotate \(rotation) /UserUnit \(unit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >>\(entry) >>
             """)
         var line = "BT /F1 14 Tf 52 680 Td 18 TL "
         for start in stride(from: 0, to: repeats, by: 7) {

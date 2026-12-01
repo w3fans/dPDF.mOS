@@ -1268,7 +1268,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func rotate() { active?.rotate() }
 
     private func changeZoom(by factor: CGFloat) {
-        if let active { active.setZoom(active.view.scaleFactor * factor) }
+        if let active { active.setZoom(active.zoomFactor * factor) }
     }
 
     @objc private func changeLayout() {
@@ -1312,6 +1312,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc private func viewDidChange(_ notification: Notification) {
         guard let active, notification.object as? PDFView === active.view else { return }
+        if notification.name == .PDFViewPageChanged { active.updateFixedZoom() }
         refreshPageAndScale()
     }
 
@@ -1342,7 +1343,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
         pageTotal.stringValue = active.map { "/ \($0.opened.document.pageCount)" } ?? ""
         if zoomField.currentEditor() == nil {
-            zoomField.stringValue = active.map { "\(Int(($0.view.scaleFactor * 100).rounded()))%" } ?? ""
+            zoomField.stringValue = active.map { "\(Int(($0.zoomFactor * 100).rounded()))%" } ?? ""
         }
     }
 

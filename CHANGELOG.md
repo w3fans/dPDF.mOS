@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m2 - 2026-12-01
+
+- Honor each page's physical units at 100% and fixed zoom in Single Page view. Continuous and facing-page layouts honor physical units when all pages use the same value.
+
 ## 0.1.59-m1 - 2026-12-01
 
 - Keep long revision labels inside the native review dialogs.

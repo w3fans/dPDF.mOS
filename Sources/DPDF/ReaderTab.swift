@@ -34,6 +34,8 @@ final class ReaderTab {
     var hasReviewDraft: Bool { reviewWasOpened && (try? review.get().hasDraft) == true }
     var hasReview: Bool { ReviewRevisions.hasMetadata(in: opened.document) || hasReviewDraft }
     private(set) var zoomMode: ZoomMode = .width
+    private var fixedZoom: CGFloat = 1
+    private var uniformUnit: CGFloat?
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
     private(set) var marks: [DraftMark] = []
@@ -173,7 +175,7 @@ final class ReaderTab {
         view.didResize = { [weak self] in self?.refit() }
         view.didRequestZoom = { [weak self] factor, point in
             guard let self else { return }
-            self.setZoom(self.view.scaleFactor * factor, at: point)
+            self.setZoom(self.zoomFactor * factor, at: point)
         }
     }
 
@@ -181,6 +183,7 @@ final class ReaderTab {
         guard (1...opened.document.pageCount).contains(number),
               let page = opened.document.page(at: number - 1) else { return }
         view.go(to: page)
+        updateFixedZoom()
         refit()
     }
 
@@ -217,8 +220,45 @@ final class ReaderTab {
     }
 
     func setZoom(_ factor: CGFloat, at point: NSPoint? = nil) {
+        guard factor.isFinite else { return }
         zoomMode = .fixed
-        view.scale(to: factor, at: point)
+        fixedZoom = min(6, max(0.1, factor))
+        updateFixedZoom(at: point)
+    }
+
+    var zoomFactor: CGFloat { view.scaleFactor / zoomUnit }
+
+    func updateFixedZoom(at point: NSPoint? = nil) {
+        guard zoomMode == .fixed else { return }
+        let unit = zoomUnit
+        updateZoomLimits(for: unit)
+        view.scale(to: fixedZoom * unit, at: point)
+    }
+
+    private var zoomUnit: CGFloat {
+        guard let page = view.currentPage else { return 1 }
+        let unit = Self.userUnit(of: page.pageRef)
+        if view.displayMode == .singlePage { return unit }
+        if let uniformUnit { return uniformUnit }
+        guard unit != 1, let document = opened.document.documentRef else { return 1 }
+        let uniform = (0..<document.numberOfPages).allSatisfy {
+            Self.userUnit(of: document.page(at: $0 + 1)) == unit
+        }
+        uniformUnit = uniform ? unit : 1
+        return uniformUnit ?? 1
+    }
+
+    private static func userUnit(of page: CGPDFPage?) -> CGFloat {
+        var value: CGPDFReal = 1
+        if let dictionary = page?.dictionary { _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &value) }
+        return value.isFinite && value * 0.1 > 0 && value <= 75_000 ? value : 1
+    }
+
+    private func updateZoomLimits(for unit: CGFloat) {
+        let minimum = unit * 0.1
+        let maximum = unit * 6
+        if view.maxScaleFactor != maximum { view.maxScaleFactor = maximum }
+        if view.minScaleFactor != minimum { view.minScaleFactor = minimum }
     }
 
     func refit() {
@@ -241,6 +281,7 @@ final class ReaderTab {
         let widthScale = (view.bounds.width - 24) / width
         let heightScale = (view.bounds.height - 22) / height
         let factor = zoomMode == .width ? widthScale : min(widthScale, heightScale)
+        updateZoomLimits(for: zoomUnit)
         view.scale(to: factor)
     }
 
