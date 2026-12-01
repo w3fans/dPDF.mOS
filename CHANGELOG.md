@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m15 - 2026-12-01
+
+- Open Marks Studio without a PDF to import or paste an image, clean it, and save a named signature or stamp. Reopen saved cleanup settings, update preferred dimensions, or place the prepared mark on an open PDF.
+
 ## 0.1.59-m14 - 2026-12-01
 
 - Add a native Review sidebar that lists visible remarks, jumps to a selected remark, updates its text, removes it with undo, and toggles remark visibility in the active tab.

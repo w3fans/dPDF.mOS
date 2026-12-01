@@ -22,6 +22,8 @@ private struct MarkPlacementInput {
     let originalBytes: Data?
     let sources: [PDFSource]
     let saved: SavedMark?
+    var preset: PDFMark? = nil
+    var studioSettings: MarkImageAdjustments? = nil
 }
 
 final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -665,16 +667,91 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func pasteMark() {
-        runMarkPlacement {
-            let clipboard = NSPasteboard.general
-            for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
-                if let data = clipboard.data(forType: type),
-                   let image = try? ImagePageSource.decodePastedImage(data) {
-                    return MarkPlacementInput(prepared: image, archived: nil, originalBytes: data, sources: [], saved: nil)
-                }
+        runMarkPlacement { try pasteMarkImage(from: .general) }
+    }
+
+    private func pasteMarkImage(from clipboard: NSPasteboard) throws -> MarkPlacementInput {
+        for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
+            if let data = clipboard.data(forType: type),
+               let image = try? ImagePageSource.decodePastedImage(data) {
+                return MarkPlacementInput(prepared: image, archived: nil, originalBytes: data, sources: [], saved: nil)
             }
-            throw PDFMarkError.invalidClipboard
         }
+        throw PDFMarkError.invalidClipboard
+    }
+
+    @objc func marksStudio() { openMarksStudio(pasteboard: .general) }
+
+    func openMarksStudio(pasteboard: NSPasteboard) {
+        guard !modalInProgress, activeSaves == 0 else { return }
+        do {
+            if let placement = try prepareStudioPlacement(pasteboard: pasteboard) {
+                runMarkPlacement { placement }
+            }
+        } catch {
+            presentError("Could not open Marks Studio", error: error)
+        }
+    }
+
+    private func prepareStudioPlacement(pasteboard: NSPasteboard) throws -> MarkPlacementInput? {
+        modalInProgress = true
+        defer { modalInProgress = false }
+        let library = try markLibrary ?? MarkLibrary.local()
+        let entries = try library.entries()
+        let alert = NSAlert()
+        alert.messageText = "Marks Studio"
+        alert.informativeText = entries.isEmpty ? "Import or paste an image to create a saved mark."
+            : "Choose a saved mark to edit, or import or paste an image."
+        alert.addButton(withTitle: "Import Image…")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Paste Image")
+        let editResponse = NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3)
+        let picker = makeSavedMarkPicker(entries, prompt: "Choose a saved mark")
+        if !entries.isEmpty {
+            alert.addButton(withTitle: "Edit Saved Mark…")
+            alert.accessoryView = picker
+        }
+        let input: MarkPlacementInput?
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: input = try importMarkImage()
+        case .alertThirdButtonReturn: input = try pasteMarkImage(from: pasteboard)
+        case editResponse:
+            let index = picker.indexOfSelectedItem - 1
+            guard entries.indices.contains(index) else { return nil }
+            input = try loadSavedMark(entries[index], from: library)
+        default: return nil
+        }
+        guard let input else { return nil }
+        let original = input.archived ?? input.prepared
+        let settings = input.saved?.cleanup ?? MarkImageAdjustments(image: original)
+        let studio = MarkStudioPanel(image: original, settings: settings)
+        let canPlace = active?.opened.document.allowsCommenting == true
+        guard let (preset, adjustments) = studio.runAsset(saved: input.saved, canPlace: canPlace, save: { mark, name, notes, settings in
+            try library.save(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
+        }, saveSize: { saved, width, height in
+            try library.setDefaultSize(width: width, height: height, for: saved)
+        }) else { return nil }
+        return MarkPlacementInput(prepared: preset.image, archived: original, originalBytes: input.originalBytes,
+                                  sources: input.sources, saved: input.saved, preset: preset, studioSettings: adjustments)
+    }
+
+    private func makeSavedMarkPicker(_ entries: [SavedMark], prompt: String? = nil) -> NSPopUpButton {
+        let picker = NSPopUpButton()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if let prompt { menu.addItem(withTitle: prompt, action: nil, keyEquivalent: "").isEnabled = false }
+        for entry in entries {
+            let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
+            let item = menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
+            let used = entry.lastUsed.map { "Last placed \($0.formatted(date: .abbreviated, time: .shortened))" }
+            item.toolTip = [entry.notes, used].compactMap { $0 }.joined(separator: "\n")
+        }
+        picker.menu = menu
+        picker.selectItem(at: 0)
+        picker.setAccessibilityLabel("Saved mark")
+        picker.frame.size = picker.fittingSize
+        picker.frame.size.width = min(picker.frame.width, 360)
+        return picker
     }
 
     @objc func placeSavedMark() {
@@ -690,31 +767,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 return alert.runModal() == .alertFirstButtonReturn ? try importMarkImage() : nil
             }
             alert.informativeText = "Choose a saved mark to place at its preferred size."
-            let picker = NSPopUpButton()
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            for entry in entries {
-                let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
-                let item = menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
-                let used = entry.lastUsed.map { "Last placed \($0.formatted(date: .abbreviated, time: .shortened))" }
-                item.toolTip = [entry.notes, used].compactMap { $0 }.joined(separator: "\n")
-            }
-            picker.menu = menu
-            picker.selectItem(at: 0)
-            picker.setAccessibilityLabel("Saved mark")
-            picker.frame.size = picker.fittingSize
-            picker.frame.size.width = min(picker.frame.width, 360)
+            let picker = makeSavedMarkPicker(entries)
             alert.accessoryView = picker
             guard alert.runModal() == .alertFirstButtonReturn,
                   entries.indices.contains(picker.indexOfSelectedItem) else { return nil }
-            let saved = entries[picker.indexOfSelectedItem]
-            let image = try library.image(for: saved)
-            let original = try library.original(for: saved)
-            let archived = try original.map { try ImagePageSource.decodePastedImage($0.bytes) }
-            return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: 8192), archived: archived,
-                                      originalBytes: original?.bytes,
-                                      sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)
+            return try loadSavedMark(entries[picker.indexOfSelectedItem], from: library)
         }
+    }
+
+    private func loadSavedMark(_ saved: SavedMark, from library: MarkLibrary) throws -> MarkPlacementInput {
+        let image = try library.image(for: saved)
+        let original = try library.original(for: saved)
+        let archived = try original.map { try ImagePageSource.decodePastedImage($0.bytes) }
+        return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: 8192), archived: archived,
+                                  originalBytes: original?.bytes,
+                                  sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)
     }
 
     private func importMarkImage() throws -> MarkPlacementInput? {
@@ -770,7 +837,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard let input = try load() else { return }
             let queued = active.marks.filter { $0.placement.pageIndex == pageNumber - 1 }.map { $0.placement.mark }
             let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
-                                               original: input.archived, drafts: queued)
+                                               original: input.archived, drafts: queued, preset: input.preset,
+                                               studioSettings: input.studioSettings)
             let saveDefaultSize: ((Double, Double?) throws -> Void)? = input.saved.map { saved in
                 { width, height in
                     let library = try self.markLibrary ?? MarkLibrary.local()
@@ -1438,6 +1506,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             return !modalInProgress
         case #selector(recoverDraft), #selector(deleteRecoveryDrafts): return !modalInProgress
         case #selector(openPanel): return true
+        case #selector(marksStudio): return !modalInProgress && activeSaves == 0
         case #selector(closeDocument): return !modalInProgress
         case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true

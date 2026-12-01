@@ -1959,6 +1959,150 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testMarksStudioSavesBeforeOpeningPDFAndPlacesReopenedAsset() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let library = MarkLibrary(root: directory.file("marks"))
+        let workspace = Workspace()
+        workspace.markLibrary = library
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        let command = NSMenuItem(title: "Marks…", action: #selector(Workspace.marksStudio), keyEquivalent: "")
+        XCTAssertTrue(workspace.validateMenuItem(command))
+        XCTAssertNil(workspace.active)
+
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(NSColor.systemRed.cgColor)
+        canvas.fill(CGRect(x: 0, y: 0, width: 60, height: 40))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setData(png, forType: .png))
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        func button(_ title: String, _ views: [NSView]) -> NSButton? {
+            views.compactMap { $0 as? NSButton }.first { $0.title == title && $0.isEnabled }
+        }
+        func field(_ label: String, _ views: [NSView]) -> NSTextField? {
+            views.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label }
+        }
+        func drive(_ steps: [([NSView]) -> Bool]) {
+            let deadline = Date().addingTimeInterval(10)
+            var step = 0
+            let timer = Timer(timeInterval: 0.06, repeats: true) { timer in
+                if Date() > deadline {
+                    XCTFail("Marks Studio stalled at action \(step + 1)")
+                    timer.invalidate()
+                    NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                    return
+                }
+                guard step < steps.count, let root = NSApp.modalWindow?.contentView else { return }
+                if steps[step](views(in: root)) { step += 1 }
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            defer { timer.invalidate() }
+            workspace.openMarksStudio(pasteboard: pasteboard)
+            XCTAssertEqual(step, steps.count)
+        }
+        drive([
+            { controls in
+                guard let paste = button("Paste Image", controls) else { return false }
+                paste.performClick(nil)
+                return true
+            },
+            { controls in
+                guard let name = field("Mark name", controls), let crop = field("Crop Height", controls),
+                      let kind = controls.compactMap({ $0 as? NSPopUpButton })
+                        .first(where: { $0.accessibilityLabel() == "Mark type" }) else { return false }
+                XCTAssertNil(button("Place on PDF…", controls))
+                name.stringValue = "Lab stamp"
+                kind.selectItem(withTitle: "Stamp")
+                field("Mark notes", controls)?.stringValue = "Crop was saved"
+                field("Width (mm)", controls)?.stringValue = "32"
+                field("Opacity (%)", controls)?.stringValue = "70"
+                crop.stringValue = "20"
+                crop.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: crop))
+                return true
+            },
+            { controls in
+                guard let save = button("Save New Asset", controls) else { return false }
+                save.performClick(nil)
+                return true
+            },
+        ])
+        XCTAssertNil(workspace.active)
+        let saved = try XCTUnwrap(library.entries().first)
+        XCTAssertEqual(saved.name, "Lab stamp")
+        XCTAssertEqual(saved.notes, "Crop was saved")
+        XCTAssertEqual(saved.widthMM, 32)
+        XCTAssertNil(saved.heightMM)
+        XCTAssertEqual(saved.kind, "Stamp")
+        XCTAssertEqual(saved.cleanup?.crop.height, 20)
+        XCTAssertEqual(try library.image(for: saved).decodedImage().height, 20)
+        XCTAssertEqual(try library.original(for: saved)?.bytes, png)
+        XCTAssertNil(saved.lastUsed)
+
+        let path = directory.file("source.pdf")
+        let source = fixture(pages: 1)
+        try source.write(to: path)
+        workspace.openFiles([path])
+        drive([
+            { controls in
+                guard let open = button("Edit Saved Mark…", controls),
+                      let picker = controls.compactMap({ $0 as? NSPopUpButton })
+                        .first(where: { $0.accessibilityLabel() == "Saved mark" }) else { return false }
+                XCTAssertEqual(picker.titleOfSelectedItem, "Choose a saved mark")
+                picker.selectItem(at: 1)
+                open.performClick(nil)
+                return true
+            },
+            { controls in
+                guard button("Save New Asset", controls) != nil,
+                      let saveSize = button("Save Default Size", controls) else { return false }
+                XCTAssertEqual(field("Crop Height", controls)?.integerValue, 20)
+                XCTAssertEqual(field("Width (mm)", controls)?.doubleValue, 32)
+                field("Width (mm)", controls)?.stringValue = "45"
+                button("Lock Aspect Ratio", controls)?.performClick(nil)
+                field("Height (mm)", controls)?.stringValue = "18"
+                saveSize.performClick(nil)
+                return true
+            },
+            { controls in
+                guard let place = button("Place on PDF…", controls) else { return false }
+                XCTAssertNil((try? library.entries().first)?.lastUsed)
+                place.performClick(nil)
+                return true
+            },
+            { controls in
+                guard let draft = button("Add to Draft", controls) else { return false }
+                XCTAssertEqual(field("Width (mm)", controls)?.doubleValue, 45)
+                XCTAssertEqual(field("Height (mm)", controls)?.doubleValue, 18)
+                draft.performClick(nil)
+                return true
+            },
+        ])
+        let updated = try XCTUnwrap(library.entries().first)
+        XCTAssertEqual(updated.id, saved.id)
+        XCTAssertEqual(updated.widthMM, 45)
+        XCTAssertEqual(updated.heightMM, 18)
+        XCTAssertEqual(updated.cleanup, saved.cleanup)
+        XCTAssertNotNil(updated.lastUsed)
+        let tab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(tab.marks.count, 1)
+        let output = directory.file("stamped.pdf")
+        try workspace.writeMarkedCopy(of: tab, to: output)
+        let marked = try OpenedPDF(url: output)
+        let annotation = try XCTUnwrap(marked.document.page(at: 0)?.annotations.first)
+        XCTAssertEqual(annotation.bounds.width, 45 * 72 / 25.4, accuracy: 0.01)
+        XCTAssertEqual(annotation.bounds.height, 18 * 72 / 25.4, accuracy: 0.01)
+        XCTAssertTrue(annotation.hasAppearanceStream)
+        XCTAssertEqual(try Data(contentsOf: path), source)
+    }
+
     func testSavedMarkKeepsOriginalBytesAndReopensCleanupSettings() throws {
         let directory = try TestDirectory()
         let url = directory.file("original.jpg")

@@ -18,6 +18,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
     private var pending: DispatchWorkItem?
     private var generation = UUID()
     private var prepared: (MarkImageAdjustments, CGImage)?
+    private var didPrepare: ((CGImage) -> Void)?
 
     init(image: CGImage, settings: MarkImageAdjustments) {
         self.image = image
@@ -35,8 +36,58 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
     }
 
     func run() -> (MarkImageAdjustments, CGImage)? {
+        let alert = makeAlert(title: "Crop and Clean Mark")
+        applyButton = alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Cancel")
+        refresh()
+        defer { pending?.cancel() }
+        return alert.runModal() == .alertFirstButtonReturn ? prepared : nil
+    }
+
+    func runAsset(saved: SavedMark?, canPlace: Bool,
+                  save: (PDFMark, String, String, MarkImageAdjustments) throws -> Void,
+                  saveSize: (SavedMark, Double, Double?) throws -> Void) -> (PDFMark, MarkImageAdjustments)? {
+        let fields = MarkAssetFields(saved: saved, image: image)
+        let alert = makeAlert(title: "Marks Studio", additional: fields.controls)
+        applyButton = alert.addButton(withTitle: "Save New Asset")
+        alert.addButton(withTitle: "Cancel")
+        var placeResponse: NSApplication.ModalResponse?
+        if canPlace {
+            placeResponse = .init(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + alert.buttons.count)
+            alert.addButton(withTitle: "Place on PDF…")
+        }
+        if saved != nil { alert.addButton(withTitle: "Save Default Size") }
+        didPrepare = fields.setPreview
+        refresh()
+        defer {
+            pending?.cancel()
+            didPrepare = nil
+        }
+        while true {
+            let response = alert.runModal()
+            if response == .alertSecondButtonReturn || response.rawValue < 0 { return nil }
+            guard let (settings, preview) = prepared, let mark = fields.mark(image: preview) else {
+                alert.informativeText = "Wait for the cleaned preview and enter positive dimensions and opacity from 1 to 100."
+                continue
+            }
+            do {
+                if response == .alertFirstButtonReturn {
+                    try save(mark, fields.name.stringValue, fields.notes.stringValue, settings)
+                    return nil
+                }
+                if response == placeResponse { return (mark, settings) }
+                guard let saved else { return nil }
+                try saveSize(saved, Double(mark.widthMM), mark.heightMM)
+                alert.informativeText = "Default size saved."
+            } catch {
+                alert.informativeText = error.localizedDescription
+            }
+        }
+    }
+
+    private func makeAlert(title: String, additional: NSView? = nil) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Crop and Clean Mark"
+        alert.messageText = title
         alert.informativeText = "Drag a crop on the original or enter pixel bounds. Positive deskew turns clockwise."
         let pictures = stack([
             stack([NSTextField(labelWithString: "Original"), source], vertical: true),
@@ -46,14 +97,11 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
         let reset = NSButton(title: "Reset Crop", target: self, action: #selector(resetCrop))
         let cropControls = stack(crop + [reset])
         let cleanupControls = stack([field("Deskew (°)", angle), removePaper, field("White", white), field("Black", black)])
-        let controls = stack([pictures, cropControls, cleanupControls, stack([paper, status])], vertical: true)
+        let controls = stack([pictures, cropControls, cleanupControls, stack([paper, status])] + [additional].compactMap { $0 },
+                             vertical: true)
         controls.frame.size = controls.fittingSize
         alert.accessoryView = controls
-        applyButton = alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Cancel")
-        refresh()
-        defer { pending?.cancel() }
-        return alert.runModal() == .alertFirstButtonReturn ? prepared : nil
+        return alert
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -93,6 +141,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
                 guard let self, generation == ticket else { return }
                 prepared = rendered.map { (settings, $0) }
                 result.image = rendered
+                if let rendered { didPrepare?(rendered) }
                 applyButton?.isEnabled = rendered != nil
                 status.stringValue = rendered.map { "\($0.width) × \($0.height) px" } ?? "Could not render the crop."
             }
@@ -139,6 +188,80 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
         stack.alignment = vertical ? .leading : .centerY
         stack.spacing = vertical ? 9 : 8
         return stack
+    }
+}
+
+private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
+    let name = NSTextField()
+    let notes = NSTextField()
+    let controls = NSStackView()
+    private let kind = NSPopUpButton()
+    private let width = NSTextField()
+    private let height = NSTextField()
+    private let opacity = NSTextField()
+    private lazy var lock = NSButton(checkboxWithTitle: "Lock Aspect Ratio", target: self, action: #selector(syncHeight))
+    private var ratio: Double
+
+    init(saved: SavedMark?, image: CGImage) {
+        ratio = Double(image.height) / Double(image.width)
+        super.init()
+        name.stringValue = saved?.name ?? ""
+        notes.stringValue = saved?.notes ?? ""
+        kind.addItems(withTitles: SavedMark.kinds)
+        kind.selectItem(withTitle: saved?.kind ?? "Signature")
+        kind.setAccessibilityLabel("Mark type")
+        width.stringValue = String(saved?.widthMM ?? 40)
+        if let savedHeight = saved?.heightMM { height.stringValue = String(savedHeight) }
+        opacity.stringValue = String((saved?.opacity ?? 1) * 100)
+        lock.state = saved?.heightMM == nil ? .on : .off
+        width.delegate = self
+        let identity = NSStackView(views: [labeled("Mark name", name, width: 140), kind,
+                                          labeled("Mark notes", notes, width: 150)])
+        let size = NSStackView(views: [labeled("Width (mm)", width, width: 52), labeled("Height (mm)", height, width: 52),
+                                      lock, labeled("Opacity (%)", opacity, width: 52)])
+        let layout = [identity, size]
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 6
+        layout.forEach(controls.addArrangedSubview)
+        syncHeight()
+    }
+
+    func controlTextDidChange(_ notification: Notification) { syncHeight() }
+
+    func setPreview(_ image: CGImage) {
+        ratio = Double(image.height) / Double(image.width)
+        syncHeight()
+    }
+
+    @objc private func syncHeight() {
+        height.isEnabled = lock.state != .on
+        if lock.state == .on {
+            height.stringValue = number(width).map { String(format: "%.4f", $0 * ratio) } ?? ""
+        }
+    }
+
+    func mark(image: CGImage) -> PDFMark? {
+        guard let width = number(width), width > 0, let opacity = number(opacity),
+              (1...100).contains(opacity), let label = kind.titleOfSelectedItem else { return nil }
+        let independentHeight = lock.state == .off ? number(height) : nil
+        if lock.state == .off, !(independentHeight.map { $0 > 0 } ?? false) { return nil }
+        return PDFMark(image: image, label: label, widthMM: width, heightMM: independentHeight,
+                       opacity: opacity / 100, center: CGPoint(x: 0.5, y: 0.5))
+    }
+
+    private func number(_ field: NSTextField) -> Double? {
+        let decimal = Locale.current.decimalSeparator ?? "."
+        let value = Double(field.stringValue.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: decimal, with: "."))
+        return value.flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    private func labeled(_ title: String, _ field: NSTextField, width: CGFloat) -> NSStackView {
+        field.setAccessibilityLabel(title)
+        field.cell?.isScrollable = true
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return NSStackView(views: [NSTextField(labelWithString: title), field])
     }
 }
 
