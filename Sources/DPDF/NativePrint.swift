@@ -5,7 +5,6 @@ enum PrintError: LocalizedError {
     case invalidRange(Int)
     case restricted
     case invalidPageSize
-    case quickRequiresUnencrypted
     case unconfirmed(String)
     case unavailable
     case unsupportedDestination
@@ -16,7 +15,6 @@ enum PrintError: LocalizedError {
         case .invalidRange(let count): return "Enter up to 64 page ranges within 1–\(count), such as 1–3,7."
         case .restricted: return "This PDF does not allow printing."
         case .invalidPageSize: return "A selected page has an invalid physical size."
-        case .quickRequiresUnencrypted: return "Choose Print for password-protected PDFs."
         case .unconfirmed(let response):
             let message = "CUPS did not confirm the job. Check the print queue before sending it again."
             return response.isEmpty ? message : message + "\n\n" + response
@@ -85,7 +83,9 @@ final class NativePrint {
         let selected = try pages.indices(count: count)
         if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
         if !fit, selected.contains(where: { Self.userUnit(of: document.page(at: $0)) != 1 }) {
-            document = try Self.physicalSizeSnapshot(document, selecting: selected)
+            let data = try Self.printablePDF(document, selecting: selected)
+            guard let snapshot = PDFDocument(data: data) else { throw PrintError.unavailable }
+            document = snapshot
         } else if selected.count != count {
             let removed = IndexSet(integersIn: 0..<count).subtracting(selected)
             for index in removed.reversed() { document.removePage(at: index) }
@@ -116,7 +116,11 @@ final class NativePrint {
 
     // PDFKit's print operation measures PDF coordinates in 1/72-inch points.
     // Put the physical units into its page boxes before sending the job.
-    private static func physicalSizeSnapshot(_ document: PDFDocument, selecting indices: IndexSet) throws -> PDFDocument {
+    static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet) throws -> Data {
+        guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
+        let highQuality = !document.isEncrypted || (document.accessPermissions.rawValue
+            & PDFAccessPermissions.allowsHighQualityPrinting.rawValue) != 0
+        let rasterize = !highQuality || !document.allowsCopying
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else {
             throw PrintError.unavailable
@@ -132,18 +136,37 @@ final class NativePrint {
             var box = CGRect(x: 0, y: 0, width: width, height: height)
             let media = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
             context.beginPDFPage([kCGPDFContextMediaBox as String: media] as CFDictionary)
-            context.saveGState()
-            context.scaleBy(x: unit, y: unit)
             for annotation in page.annotations { annotation.shouldDisplay = annotation.shouldPrint }
-            page.draw(with: .cropBox, to: context)
-            context.restoreGState()
+            if rasterize {
+                let dpi: CGFloat = highQuality ? 300 : 150
+                let pixelScale = min(dpi / 72, 8192 / max(width, height), sqrt(32_000_000 / width / height))
+                let pixelsWide = max(1, Int((width * pixelScale).rounded(.down)))
+                let pixelsHigh = max(1, Int((height * pixelScale).rounded(.down)))
+                guard let image = CGContext(data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                    throw PrintError.unavailable
+                }
+                image.setFillColor(NSColor.white.cgColor)
+                image.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
+                image.scaleBy(x: CGFloat(pixelsWide) / width * unit, y: CGFloat(pixelsHigh) / height * unit)
+                page.draw(with: .cropBox, to: image)
+                guard let raster = image.makeImage() else { throw PrintError.unavailable }
+                context.draw(raster, in: box)
+            } else {
+                context.saveGState()
+                context.scaleBy(x: unit, y: unit)
+                page.draw(with: .cropBox, to: context)
+                context.restoreGState()
+            }
             context.endPDFPage()
         }
         context.closePDF()
-        guard let snapshot = PDFDocument(data: data as Data), snapshot.pageCount == indices.count else {
+        guard let snapshot = PDFDocument(data: data as Data), snapshot.pageCount == indices.count,
+              !snapshot.isEncrypted else {
             throw PrintError.unavailable
         }
-        return snapshot
+        return data as Data
     }
 
     func chooseDestination() -> Bool {

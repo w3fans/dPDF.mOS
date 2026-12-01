@@ -9,10 +9,11 @@ struct QuickPrint {
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String,
          reviewState: ReviewState? = nil) throws {
         let document = try opened.documentForPrinting()
-        guard !document.isEncrypted else { throw PrintError.quickRequiresUnencrypted }
         let selected = try pages.indices(count: document.pageCount)
-        if let reviewState {
-            try ReviewRevisions.prepareForPrint(document, state: reviewState)
+        if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
+        if document.isEncrypted {
+            data = try NativePrint.printablePDF(document, selecting: selected)
+        } else if reviewState != nil {
             guard let updated = document.dataRepresentation(),
                   let reopened = PDFDocument(data: updated), reopened.pageCount == document.pageCount else {
                 throw PrintError.unavailable
@@ -26,7 +27,7 @@ struct QuickPrint {
             "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=\(fit ? "fit" : "none")", "-o", "number-up=1", "-o", "job-sheets=none",
         ]
-        if selected.count != document.pageCount {
+        if !document.isEncrypted, selected.count != document.pageCount {
             let ranges = selected.rangeView.map { range in
                 let first = range.lowerBound + 1
                 return range.count == 1 ? String(first) : "\(first)-\(range.upperBound)"

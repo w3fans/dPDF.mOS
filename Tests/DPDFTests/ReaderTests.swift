@@ -618,6 +618,58 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
+    func testQuickPrintHonorsProtectedPDFPrintAndCopyPermissions() throws {
+        let directory = try TestDirectory()
+        let fixtureDocument = try XCTUnwrap(PDFDocument(data: fixture(pages: 2, rotations: true, userUnit: 2, sizeDivisor: 3)))
+        func openProtected(_ name: String, permissions: PDFAccessPermissions? = nil) throws -> (OpenedPDF, Data) {
+            var options: [PDFDocumentWriteOption: Any] = [
+                .ownerPasswordOption: "fixture owner", .userPasswordOption: "fixture reader",
+            ]
+            if let permissions { options[.accessPermissionsOption] = NSNumber(value: permissions.rawValue) }
+            let encrypted = try XCTUnwrap(fixtureDocument.dataRepresentation(options: options))
+            let path = directory.file(name + ".pdf")
+            try encrypted.write(to: path)
+            return (try OpenedPDF(url: path), encrypted)
+        }
+        func prepare(_ source: OpenedPDF) throws -> QuickPrint {
+            try QuickPrint(opened: source, pages: .current(2), fit: true, queue: "Test_Queue")
+        }
+
+        let (source, encrypted) = try openProtected("protected")
+        XCTAssertThrowsError(try prepare(source))
+        XCTAssertTrue(source.unlock(withPassword: "fixture reader"))
+        let job = try prepare(source)
+        XCTAssertFalse(job.arguments.contains("-P"))
+        let printed = try XCTUnwrap(PDFDocument(data: job.data))
+        XCTAssertFalse(printed.isEncrypted)
+        XCTAssertEqual(printed.pageCount, 1)
+        XCTAssertTrue(printed.findString("clause 1").isEmpty)
+        XCTAssertEqual(printed.findString("clause 2").count, 1)
+        XCTAssertEqual(try Data(contentsOf: source.url), encrypted)
+
+        let (limited, limitedBytes) = try openProtected("restricted", permissions: .allowsLowQualityPrinting)
+        XCTAssertTrue(limited.unlock(withPassword: "fixture reader"))
+        XCTAssertTrue(limited.document.allowsPrinting)
+        XCTAssertFalse(limited.document.allowsCopying)
+        let rasterJob = try prepare(limited)
+        let raster = try XCTUnwrap(PDFDocument(data: rasterJob.data))
+        XCTAssertEqual(raster.pageCount, 1)
+        XCTAssertTrue(raster.findString("clause 2").isEmpty)
+        let page = try XCTUnwrap(raster.page(at: 0))
+        let dictionary = try XCTUnwrap(page.pageRef?.dictionary)
+        var resources: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources))
+        var images: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &images))
+        XCTAssertEqual(CGPDFDictionaryGetCount(try XCTUnwrap(images)), 1)
+        XCTAssertEqual(try Data(contentsOf: limited.url), limitedBytes)
+
+        let (denied, _) = try openProtected("print-denied", permissions: .allowsContentAccessibility)
+        XCTAssertTrue(denied.unlock(withPassword: "fixture reader"))
+        XCTAssertFalse(denied.document.allowsPrinting)
+        XCTAssertThrowsError(try prepare(denied))
+    }
+
     func testPhysicalQuickPrintOnePage() throws {
         guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queue.isEmpty else {
             throw XCTSkip("Quick Print hardware verification requires an explicitly selected queue")
