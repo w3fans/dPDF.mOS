@@ -500,6 +500,34 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
     }
 
+    func testNativePrintActualSizeUsesCustomUnitsOnRotatedCroppedPages() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("custom-unit.pdf")
+        let bytes = fixture(pages: 2, rotations: true, userUnit: 2, sizeDivisor: 3)
+        try bytes.write(to: path)
+        let opened = try OpenedPDF(url: path)
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        info.paperSize = NSSize(width: 612, height: 792)
+        let job = try NativePrint(opened: opened, pages: .current(2), fit: false, info: info)
+        let destination = directory.file("printed.pdf")
+        try job.run(protecting: [opened.source]) { destination }
+        let printed = try XCTUnwrap(PDFDocument(url: destination))
+        XCTAssertEqual(printed.pageCount, 1)
+        XCTAssertTrue(printed.findString("clause 1").isEmpty)
+
+        func extent(_ document: PDFDocument) throws -> CGFloat {
+            let selection = try XCTUnwrap(document.findString("clause 2").first)
+            let page = try XCTUnwrap(selection.pages.first)
+            let box = selection.bounds(for: page)
+            return max(box.width, box.height)
+        }
+        XCTAssertEqual(try extent(printed), try extent(opened.document) * 2, accuracy: 0.6)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        XCTAssertEqual(opened.document.page(at: 1)?.rotation, 90)
+    }
+
     func testNativePrintUsesReviewFilterAndPreservesSourceAndForeignAnnotations() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2309,7 +2337,8 @@ private final class TestDirectory {
 // Small uncompressed, original fixtures. Object 3 is the shared font;
 // each page then adds a page dictionary and its content stream.
 private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
-                     userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = []) -> Data {
+                     userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = [],
+                     sizeDivisor: Int = 1) -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
     let reviewEntry: String
@@ -2333,7 +2362,8 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         nextAnnotation += annotations.count
         let entry = annotations.isEmpty ? "" : " /Annots [\(refs)]"
         objects.append("""
-            << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [18 22 594 770]
+            << /Type /Page /Parent 2 0 R /MediaBox [0 0 \(612 / sizeDivisor) \(792 / sizeDivisor)]
+            /CropBox [\(18 / sizeDivisor) \(22 / sizeDivisor) \(594 / sizeDivisor) \(770 / sizeDivisor)]
             /Rotate \(rotation) /UserUnit \(userUnit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >>\(entry) >>
             """)
         var line = "BT /F1 14 Tf 52 680 Td 18 TL "
@@ -2343,6 +2373,10 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
             line += "(\(text)) Tj T* "
         }
         line += "ET 0 g 70 130 30 28 re f\n"
+        if sizeDivisor != 1 {
+            let scale = 1.0 / Double(sizeDivisor)
+            line = "q \(scale) 0 0 \(scale) 0 0 cm " + line + "Q\n"
+        }
         objects.append("<< /Length \(line.utf8.count) >>\nstream\n" + line + "endstream")
     }
     objects.append("<< /Type /Outlines /Count 1 /First \(outline + 1) 0 R /Last \(outline + 1) 0 R >>")

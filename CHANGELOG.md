@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m11 - 2026-12-01
+
+- Honor custom PDF page units in Actual Size printing, including cropped and rotated pages.
+
 ## 0.1.58-m10 - 2026-12-01
 
 - Send PDF data directly to an installed macOS print queue with Quick Print. Choose the printer, page range, and scaling before submitting.

@@ -4,7 +4,7 @@ import PDFKit
 enum PrintError: LocalizedError {
     case invalidRange(Int)
     case restricted
-    case customActualSize
+    case invalidPageSize
     case quickRequiresUnencrypted
     case unconfirmed(String)
     case unavailable
@@ -15,7 +15,7 @@ enum PrintError: LocalizedError {
         switch self {
         case .invalidRange(let count): return "Enter up to 64 page ranges within 1–\(count), such as 1–3,7."
         case .restricted: return "This PDF does not allow printing."
-        case .customActualSize: return "Actual Size is unavailable for custom page units. Choose Fit to Paper."
+        case .invalidPageSize: return "A selected page has an invalid physical size."
         case .quickRequiresUnencrypted: return "Choose Print for password-protected PDFs."
         case .unconfirmed(let response):
             let message = "CUPS did not confirm the job. Check the print queue before sending it again."
@@ -80,20 +80,13 @@ final class NativePrint {
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
          recentPrinter: RecentPrinter? = nil, reviewState: ReviewState? = nil) throws {
-        let document = try opened.documentForPrinting()
+        var document = try opened.documentForPrinting()
         let count = document.pageCount
         let selected = try pages.indices(count: count)
         if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
-        if !fit {
-            for index in selected {
-                var unit: CGPDFReal = 1
-                if let dictionary = document.page(at: index)?.pageRef?.dictionary,
-                   CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit), unit != 1 {
-                    throw PrintError.customActualSize
-                }
-            }
-        }
-        if selected.count != count {
+        if !fit, selected.contains(where: { Self.userUnit(of: document.page(at: $0)) != 1 }) {
+            document = try Self.physicalSizeSnapshot(document, selecting: selected)
+        } else if selected.count != count {
             let removed = IndexSet(integersIn: 0..<count).subtracting(selected)
             for index in removed.reversed() { document.removePage(at: index) }
         }
@@ -111,6 +104,46 @@ final class NativePrint {
         self.document = document
         self.operation = operation
         self.recentPrinter = recentPrinter
+    }
+
+    private static func userUnit(of page: PDFPage?) -> CGFloat {
+        var unit: CGPDFReal = 1
+        if let dictionary = page?.pageRef?.dictionary {
+            _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
+        }
+        return unit
+    }
+
+    // PDFKit's print operation measures PDF coordinates in 1/72-inch points.
+    // Put the physical units into its page boxes before sending the job.
+    private static func physicalSizeSnapshot(_ document: PDFDocument, selecting indices: IndexSet) throws -> PDFDocument {
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else {
+            throw PrintError.unavailable
+        }
+        for index in indices {
+            guard let page = document.page(at: index) else { throw PrintError.unavailable }
+            let unit = userUnit(of: page)
+            let crop = page.bounds(for: .cropBox)
+            let sideways = page.rotation % 180 != 0
+            let width = (sideways ? crop.height : crop.width) * unit
+            let height = (sideways ? crop.width : crop.height) * unit
+            guard width.isFinite, height.isFinite, width > 0, height > 0 else { throw PrintError.invalidPageSize }
+            var box = CGRect(x: 0, y: 0, width: width, height: height)
+            let media = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+            context.beginPDFPage([kCGPDFContextMediaBox as String: media] as CFDictionary)
+            context.saveGState()
+            context.scaleBy(x: unit, y: unit)
+            for annotation in page.annotations { annotation.shouldDisplay = annotation.shouldPrint }
+            page.draw(with: .cropBox, to: context)
+            context.restoreGState()
+            context.endPDFPage()
+        }
+        context.closePDF()
+        guard let snapshot = PDFDocument(data: data as Data), snapshot.pageCount == indices.count else {
+            throw PrintError.unavailable
+        }
+        return snapshot
     }
 
     func chooseDestination() -> Bool {

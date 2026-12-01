@@ -472,7 +472,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 return
             } catch let error as PrintError {
                 switch error {
-                case .invalidRange, .customActualSize:
+                case .invalidRange, .invalidPageSize:
                     settings.informativeText = error.localizedDescription
                 default:
                     presentError("Could not print", error: error)
