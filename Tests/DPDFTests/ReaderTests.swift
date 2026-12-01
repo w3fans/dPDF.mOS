@@ -920,6 +920,95 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(CFDataGetLength(bytes), 40 * 20 * 3)
     }
 
+    func testMarkStudioCropsFromTopLeftAndExportsDeskewedInk() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])
+        let original = try OpenedPDF(url: input)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 40, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 20, width: 40, height: 20))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let studio = MarkStudioPanel(image: image, settings: MarkImageAdjustments(image: image))
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let deadline = Date().addingTimeInterval(10)
+        var entered = false
+        let timer = Timer(timeInterval: 0.05, repeats: true) { timer in
+            if Date() > deadline {
+                XCTFail("The studio did not render the adjusted source")
+                timer.invalidate()
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            guard let root = NSApp.modalWindow?.contentView else { return }
+            let controls = views(in: root)
+            if !entered {
+                let fields = controls.compactMap { $0 as? NSTextField }
+                guard let height = fields.first(where: { $0.accessibilityLabel() == "Crop Height" }),
+                      let angle = fields.first(where: { $0.accessibilityLabel() == "Deskew (°)" }) else { return }
+                height.stringValue = "20"
+                angle.stringValue = "10"
+                studio.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: angle))
+                entered = true
+            } else if let apply = controls.compactMap({ $0 as? NSButton })
+                .first(where: { $0.title == "Apply" && $0.isEnabled }) {
+                timer.invalidate()
+                apply.performClick(nil)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let (settings, result) = try XCTUnwrap(studio.run())
+        XCTAssertEqual(settings.crop, CGRect(x: 0, y: 0, width: 40, height: 20))
+        XCTAssertEqual(settings.deskew, 10)
+        XCTAssertEqual(result.width, 43)
+        XCTAssertEqual(result.height, 27)
+        let mark = PDFMark(image: result, label: "Stamp", widthMM: 37.5, opacity: 1,
+                           center: CGPoint(x: 0.6, y: 0.4))
+        let output = directory.file("adjusted.pdf")
+        try mark.write(original, page: 0, to: output, protecting: [])
+        let saved = try OpenedPDF(url: output)
+        let page = try XCTUnwrap(saved.document.page(at: 0))
+        XCTAssertEqual(page.string, original.document.page(at: 0)?.string)
+        let thumbnail = page.thumbnail(of: CGSize(width: 350, height: 350), for: .cropBox)
+        let pixels = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(thumbnail.tiffRepresentation)))
+        let ink = try XCTUnwrap(pixels.colorAt(x: Int(0.6 * Double(pixels.pixelsWide)),
+                                               y: Int(0.6 * Double(pixels.pixelsHigh)))?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(ink.redComponent - max(ink.blueComponent, ink.greenComponent), 0.65)
+    }
+
+    func testMarkStudioLevelsPreserveInkHueAndExistingTransparency() throws {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 18, height: 6, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(red: 0.88, green: 0.88, blue: 0.88, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 6, height: 6))
+        canvas.setFillColor(red: 0.85, green: 0.02, blue: 0.02, alpha: 0.5)
+        canvas.fill(CGRect(x: 6, y: 0, width: 6, height: 6))
+        canvas.setFillColor(red: 0.20, green: 0.20, blue: 0.20, alpha: 1)
+        canvas.fill(CGRect(x: 12, y: 0, width: 6, height: 6))
+        let source = try XCTUnwrap(canvas.makeImage())
+        var settings = MarkImageAdjustments(image: source)
+        settings.removeWhite = true
+        settings.white = 210
+        settings.black = 55
+        let image = try XCTUnwrap(settings.render(source))
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let paper = try XCTUnwrap(bitmap.colorAt(x: 3, y: 3))
+        let red = try XCTUnwrap(bitmap.colorAt(x: 9, y: 3)?.usingColorSpace(.deviceRGB))
+        let dark = try XCTUnwrap(bitmap.colorAt(x: 15, y: 3))
+        XCTAssertEqual(paper.alphaComponent, 0, accuracy: 0.01)
+        XCTAssertEqual(red.alphaComponent, 0.5, accuracy: 0.02)
+        XCTAssertGreaterThan(red.redComponent - red.greenComponent, 0.6)
+        XCTAssertEqual(dark.alphaComponent, 1, accuracy: 0.01)
+    }
+
     func testNativeMarkPanelCompletesCleanupBeforeAccepting() throws {
         _ = NSApplication.shared
         let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1)))

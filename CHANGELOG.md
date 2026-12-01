@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m6 - 2026-12-01
+
+- Crop imported mark images by dragging on the original or entering pixel bounds. Deskew and adjust black and white levels with a live cleaned preview on white or paper backgrounds.
+
 ## 0.1.57-m5 - 2026-12-01
 
 - Fix clipped or incorrectly colored stamp appearances when exporting a high-bit-depth image. The exported PDF contains a complete 8-bit image stream with transparency.

@@ -3,7 +3,8 @@ import PDFKit
 
 final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private let image: CGImage
-    private var cleanedImage: CGImage?
+    private var adjustments: MarkImageAdjustments
+    private var prepared: CGImage?
     private let page: PDFPage
     private let kind = NSPopUpButton()
     private let width = NSTextField(string: "40")
@@ -17,6 +18,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     init(image: CGImage, page: PDFPage, saved: SavedMark? = nil) {
         self.image = image
+        adjustments = MarkImageAdjustments(image: image)
+        prepared = image
         self.page = page
         self.saved = saved
         let box = page.bounds(for: .cropBox)
@@ -45,7 +48,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
             opacity.stringValue = String(saved.opacity * 100)
         }
         let controls = NSStackView(views: [
-            kind, removePaper, row("Width (mm)", width), row("Opacity (%)", opacity),
+            kind, NSButton(title: "Crop & Clean…", target: self, action: #selector(openStudio)),
+            removePaper, row("Width (mm)", width), row("Opacity (%)", opacity),
             row("Center from left (%)", horizontal), row("Center from top (%)", vertical)
         ])
         controls.orientation = .vertical
@@ -75,8 +79,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
                 }
                 continue
             }
-            if removePaper.state == .on, cleanedImage == nil {
-                alert.informativeText = "Removing the white background. Wait for the preview or turn off background removal."
+            if prepared == nil {
+                alert.informativeText = "Wait for the cleaned preview."
                 continue
             }
             alert.informativeText = "Enter a width that fits, opacity from 1 to 100, and position percentages from 0 to 100."
@@ -88,22 +92,35 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func togglePaperRemoval() {
-        guard removePaper.state == .on, cleanedImage == nil else {
-            refreshPreview()
-            return
-        }
+        let previous = adjustments
+        let previousImage = prepared
+        adjustments.removeWhite = removePaper.state == .on
+        let settings = adjustments
+        prepared = nil
         removePaper.isEnabled = false
         let image = self.image
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = MarkImageCleanup.removeWhite(from: image)
+            let result = settings.render(image)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                cleanedImage = result
+                prepared = result ?? previousImage
                 removePaper.isEnabled = true
-                if result == nil { removePaper.state = .off }
+                if result == nil {
+                    adjustments = previous
+                    removePaper.state = previous.removeWhite ? .on : .off
+                }
                 refreshPreview()
             }
         }
+    }
+
+    @objc private func openStudio() {
+        guard removePaper.isEnabled,
+              let (settings, result) = MarkStudioPanel(image: image, settings: adjustments).run() else { return }
+        adjustments = settings
+        prepared = result
+        removePaper.state = settings.removeWhite ? .on : .off
+        refreshPreview()
     }
 
     private func row(_ title: String, _ field: NSTextField) -> NSStackView {
@@ -116,14 +133,14 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     private func currentMark() -> PDFMark? {
-        guard let workingImage = removePaper.state == .on ? cleanedImage : image else { return nil }
+        guard let prepared else { return nil }
         let numbers = [width, opacity, horizontal, vertical].compactMap { field in
             let text = field.stringValue.trimmingCharacters(in: .whitespaces)
             let separator = Locale.current.decimalSeparator ?? "."
             return Double(text.replacingOccurrences(of: separator, with: "."))
         }
         guard numbers.count == 4 else { return nil }
-        return PDFMark(image: workingImage, label: kind.titleOfSelectedItem ?? "Mark", widthMM: numbers[0],
+        return PDFMark(image: prepared, label: kind.titleOfSelectedItem ?? "Mark", widthMM: numbers[0],
                        opacity: numbers[1] / 100, center: CGPoint(x: numbers[2] / 100, y: 1 - numbers[3] / 100))
     }
 

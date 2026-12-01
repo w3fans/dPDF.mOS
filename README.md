@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.57-m5`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m6`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -43,6 +43,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   **Edit → Paste Signature or Stamp** for an image copied to the clipboard.
   Click the preview or enter a position, set the width in millimetres and set
   opacity. Use **Remove White Background** to make white paper transparent.
+  **Crop & Clean** lets you drag or enter pixel crop bounds, deskew up to 15° in
+  either direction, and adjust black and white levels while previewing the result.
   **Save Marked Copy** opens a separate PDF with a printable stamp
   annotation. Repeat from the marked copy to place another image.
   **Save to Library** keeps a named copy of the prepared image and its width and
