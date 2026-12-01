@@ -18,6 +18,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let tabStrip = TabStrip()
     private let canvas = NSView()
     private let sidebar = NSStackView()
+    private let pageActions = NSStackView()
     private let thumbnails = PDFThumbnailView()
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
@@ -169,6 +170,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         selector.selectedSegment = 0
         addRow(row([selector]), to: sidebar)
         separator(in: sidebar)
+        configureRow(pageActions, items: [button("Edit Pages…", action: #selector(editPages), needsDocument: true)])
+        addRow(pageActions, to: sidebar)
 
         thumbnails.thumbnailSize = NSSize(width: 114, height: 140)
         thumbnails.maximumNumberOfColumns = 1
@@ -599,7 +602,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc private func changeSidebar(_ selector: NSSegmentedControl) {
-        thumbnails.isHidden = selector.selectedSegment != 0
+        let showsPages = selector.selectedSegment == 0
+        pageActions.isHidden = !showsPages
+        thumbnails.isHidden = !showsPages
         outlineScroll.isHidden = selector.selectedSegment != 1
     }
 

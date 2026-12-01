@@ -1,11 +1,10 @@
 # dPDF for macOS engineering contract
 
-**Contract revision 1.** The upstream product version is **0.1.54** and the
+**Contract revision 2.** The upstream product version is **0.1.57** and the
 common rules and fixture below were synchronized from
-[primary dPDF commit `7971d0f8cfbd5116ce1de828c19f37a2dcc755ff`](https://github.com/w3fans/dPDF/tree/7971d0f8cfbd5116ce1de828c19f37a2dcc755ff).
-This pin identifies development contracts. The upstream `v0.1.54` distribution
-tag resolves to `e06b05b5f1e91e9e9e99b97967842bad4996bc67`. The Mac code,
-history and release tags live in the separate `w3fans/dPDF.mOS` repository.
+[primary dPDF commit `74a7a07af650b3d8315cbd7280c38196a919180a`](https://github.com/w3fans/dPDF/tree/74a7a07af650b3d8315cbd7280c38196a919180a),
+which is also the commit tagged `v0.1.57`. The Mac code, history and release
+tags live in the separate `w3fans/dPDF.mOS` repository.
 
 ## Common rules
 
@@ -106,3 +105,9 @@ the Mac preview lineage: `v0.1.54-m1` maps to native version `0.1.54` and build
 `1`. The approved release flow assigns subsequent versions; a documentation or
 governance update does not allocate a version. A new upstream contract sync
 does not automatically change either native bundle field.
+
+Before allocating a Mac prerelease, compare the pinned contract version with
+the latest available release tag in the primary public repository and verify
+its commit and fixture. If the versions differ, reconcile them and record the
+feature differences before tagging. For releases based on a new upstream
+version, derive the `m` suffix from the Mac tags for that version.

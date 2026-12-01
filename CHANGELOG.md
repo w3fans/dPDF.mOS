@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.57-m1 - 2026-12-01
+
+- Open Edit Pages directly from the Pages sidebar, with the current page selected.
+- Synchronize the macOS engineering contract with upstream dPDF 0.1.57 and verify that a search with exactly 10,000 hits reports a complete result.
+
 ## 0.1.54-m6 - 2026-12-01
 
 - Remove white paper from imported signatures and stamps in the placement preview. The cleanup runs in the background. The export test verifies colored ink and underlying PDF content through a JPEG import and a rendered copy.

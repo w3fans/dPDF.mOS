@@ -132,6 +132,13 @@ final class ReaderTests: XCTestCase {
     }
 
     func testSearchLimitAndInFlightCancellation() throws {
+        let exactDocument = try XCTUnwrap(PDFDocument(data: fixture(pages: 200, repeats: 50)))
+        let exactSearch = DocumentSearch(document: exactDocument)
+        exactSearch.submit("payment")
+        try finish(exactSearch)
+        XCTAssertEqual(exactSearch.status, "1 / 10000 matches")
+        XCTAssertFalse(exactSearch.truncated)
+
         let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 240, repeats: 48)))
         let search = DocumentSearch(document: document)
         search.submit("payment")
@@ -466,6 +473,49 @@ final class ReaderTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         XCTAssertNil(workspace.window.attachedSheet)
+    }
+
+    func testPagesSidebarOpensEditingForCurrentPage() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = try makeSharedPDF(in: directory, pages: 3)
+        let bytes = try Data(contentsOf: source)
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        workspace.openFiles([source])
+        workspace.window.setContentSize(workspace.window.contentMinSize)
+        workspace.active?.go(to: 2)
+        let content = try XCTUnwrap(workspace.window.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let button = try XCTUnwrap(views(in: content).compactMap { $0 as? NSButton }
+            .first { $0.title == "Edit Pages…" })
+        let selector = try XCTUnwrap(views(in: content).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.label(forSegment: 0) == "Pages" })
+        let actions = try XCTUnwrap(button.superview)
+        XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(actions.bounds.contains(button.frame))
+        XCTAssertTrue(button.isEnabled)
+
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            defer { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+            guard let dialog = NSApp.modalWindow?.contentView else { return XCTFail("Expected Edit Pages dialog") }
+            let fields = views(in: dialog).compactMap { $0 as? NSTextField }
+            let pageField = fields.first { $0.accessibilityLabel() == "Page numbers or order" }
+            XCTAssertEqual(pageField?.stringValue, "2")
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        button.performClick(nil)
+        XCTAssertFalse(timer.isValid)
+
+        selector.selectedSegment = 1
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(selector.action), to: selector.target, from: selector))
+        XCTAssertTrue(button.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
     func testNativePageEditsPreserveOriginalsAndUntouchedContent() throws {

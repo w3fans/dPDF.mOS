@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.54.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.54-m6`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m1`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -34,7 +34,7 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - With the reader focused, ⌘A selects the text on the current page.
 - Use ⌘P to choose pages, scaling, and a printer or PDF destination. Print to PDF
   writes a separate file. Actual Size supports standard PDF page units.
-- Choose **File → Edit Pages** to extract, remove, rotate, reorder, insert,
+- Choose **Edit Pages** in the Pages sidebar or the File menu to extract, remove, rotate, reorder, insert,
   replace, or append pages in a separate copy. Insert, replace and append accept
   PDF, PNG and JPEG. Page editing requires unencrypted PDFs without dPDF review revisions.
 - On the target page, choose **File → Marks** for a PNG or JPEG, or
