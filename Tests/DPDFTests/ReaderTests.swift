@@ -954,6 +954,78 @@ final class ReaderTests: XCTestCase {
         XCTAssertThrowsError(try prepare(denied))
     }
 
+    func testQuickPrintQuitReapsPreparationAndWaitsForAnInFlightSubmission() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("quit-print.pdf")
+        let original = fixture(pages: 3)
+        try original.write(to: input)
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+
+        func helper(_ name: String, _ body: String) throws -> URL {
+            let url = directory.file(name)
+            try Data(("#!/bin/sh\n" + body).utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url
+        }
+        func wait(_ mode: RunLoop.Mode = .default, until condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(6)
+            while !condition(), Date() < deadline {
+                RunLoop.main.run(mode: mode, before: Date().addingTimeInterval(0.03))
+            }
+            XCTAssertTrue(condition())
+        }
+        let qpdf = try helper("qpdf", """
+            printf '%s' "$$" > "$0.ready"
+            exec /bin/sleep 30
+            """)
+        let lp = try helper("lp", """
+            printf 'launch\n' >> "$0.ready"
+            while [ ! -e "$0.release" ]; do /bin/sleep 0.05; done
+            printf 'request id is DPDFLifecycle-42 (1 file(s))\n'
+            """)
+        let helperReady = directory.file("qpdf.ready")
+        let spoolerReady = directory.file("lp.ready")
+        let release = directory.file("lp.release")
+        defer { try? Data().write(to: release) }
+        let opened = try OpenedPDF(url: input, protectedPDFTool: qpdf)
+        let preparing = try QuickPrint(opened: opened, pages: .ranges("1,3"), fit: true, queue: "DPDFLifecycle")
+        workspace.submitQuickPrint(preparing, to: "DPDFLifecycle", among: [], spooler: lp)
+        wait { (try? String(contentsOf: helperReady, encoding: .utf8)).flatMap(Int32.init) != nil }
+        let pid = try XCTUnwrap(Int32(String(contentsOf: helperReady, encoding: .utf8)))
+        var reply: Bool?
+        XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
+        wait(.modalPanel) { reply != nil }
+        XCTAssertEqual(reply, true)
+        let processLookup = kill(pid, 0)
+        let lookupError = errno
+        XCTAssertEqual(processLookup, -1)
+        XCTAssertEqual(lookupError, ESRCH)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spoolerReady.path))
+
+        reply = nil
+        let submitting = try QuickPrint(opened: opened, pages: .all, fit: true, queue: "DPDFLifecycle")
+        workspace.submitQuickPrint(submitting, to: "DPDFLifecycle", among: [], spooler: lp)
+        wait { FileManager.default.fileExists(atPath: spoolerReady.path) }
+        XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
+        XCTAssertNil(reply)
+        try Data().write(to: release)
+        wait(.modalPanel) { reply != nil }
+        XCTAssertEqual(reply, true)
+        XCTAssertEqual(try String(contentsOf: spoolerReady, encoding: .utf8), "launch\n")
+
+        let silent = try helper("unconfirmed-lp", """
+            printf 'launch\n' >> "$0.count"
+            exit 0
+            """)
+        XCTAssertThrowsError(try submitting.submit(spooler: silent)) { error in
+            guard case PrintError.unconfirmed = error else { return XCTFail("Expected unconfirmed submission") }
+        }
+        XCTAssertEqual(try String(contentsOf: directory.file("unconfirmed-lp.count"), encoding: .utf8), "launch\n")
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
     func testPhysicalQuickPrintOnePage() throws {
         guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queue.isEmpty else {
             throw XCTSkip("Quick Print hardware verification requires an explicitly selected queue")

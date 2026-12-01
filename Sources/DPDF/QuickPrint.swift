@@ -50,16 +50,20 @@ struct QuickPrint {
         subset = nil
     }
 
-    func preparedForSubmission() -> QuickPrint {
+    func preparedForSubmission(execution: QuickPrintExecution? = nil) -> QuickPrint {
         guard let subset,
-              let compact = try? PageAssembly.printSubset(of: data, pages: subset.pages, tool: subset.tool) else {
+              let compact = try? PageAssembly.printSubset(of: data, pages: subset.pages, tool: subset.tool,
+                                                           execution: execution) else {
             return self
         }
         return QuickPrint(data: compact, options: options)
     }
 
-    func submit() throws -> String {
-        let spool = preparedForSubmission()
+    func submit(execution: QuickPrintExecution = QuickPrintExecution(),
+                spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) throws -> String {
+        try execution.checkPreparation()
+        let spool = preparedForSubmission(execution: execution)
+        try execution.checkPreparation()
         var name = Array(FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-spool-XXXXXX").path.utf8CString)
         let descriptor = mkstemp(&name)
         guard descriptor >= 0 else { throw PDFError.systemError() }
@@ -71,7 +75,7 @@ struct QuickPrint {
         try handle.seek(toOffset: 0)
 
         let command = Process()
-        command.executableURL = URL(fileURLWithPath: "/usr/bin/lp")
+        command.executableURL = spooler
         command.arguments = spool.arguments
         var environment = ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
@@ -80,9 +84,9 @@ struct QuickPrint {
         let response = Pipe()
         command.standardOutput = response
         command.standardError = response
-        try command.run()
+        try execution.launch(command, submitting: true)
         let timeout = DispatchWorkItem {
-            if command.isRunning { command.terminate() }
+            if command.isRunning { kill(command.processIdentifier, SIGKILL) }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30, execute: timeout)
         defer { timeout.cancel() }
@@ -93,5 +97,46 @@ struct QuickPrint {
             throw PrintError.unconfirmed(String(output.prefix(1000)).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return String(output[range].dropFirst("request id is ".count))
+    }
+}
+
+final class QuickPrintExecution: @unchecked Sendable {
+    private enum Phase { case preparing, cancelled, submitting }
+    private let lock = NSLock()
+    private var phase = Phase.preparing
+    private var helper: Process?
+
+    func cancelPreparation() {
+        lock.withLock {
+            guard phase == .preparing else { return }
+            phase = .cancelled
+            if let helper, helper.isRunning { kill(helper.processIdentifier, SIGKILL) }
+        }
+    }
+
+    func checkPreparation() throws {
+        try lock.withLock {
+            guard phase == .preparing else { throw PrintError.cancelled }
+        }
+    }
+
+    func launch(_ process: Process, submitting: Bool) throws {
+        try lock.withLock {
+            // Launch and the cancellation check are atomic. After lp starts,
+            // let it report the outcome because CUPS may already own the job.
+            guard phase == .preparing else { throw PrintError.cancelled }
+            try process.run()
+            if submitting {
+                phase = .submitting
+            } else {
+                helper = process
+            }
+        }
+    }
+
+    func finishedPreparing(with process: Process) {
+        lock.withLock {
+            if helper === process { helper = nil }
+        }
     }
 }

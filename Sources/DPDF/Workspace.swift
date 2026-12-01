@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import PDFKit
 import UniformTypeIdentifiers
 
@@ -73,6 +74,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var sidebarVisible = true
     private var modalInProgress = false
     private var activeSaves = 0
+    private var quickPrintExecution: QuickPrintExecution?
+    private var printQuitReply: ((Bool) -> Void)?
     private var pendingFiles: [URL] = []
     private var openingFiles = false
 
@@ -591,27 +594,46 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [String]) {
+    func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [String],
+                          spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) {
+        guard quickPrintExecution == nil else { return }
+        let execution = QuickPrintExecution()
+        quickPrintExecution = execution
         activeSaves += 1
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try job.submit() }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                activeSaves -= 1
-                refreshControls()
-                do {
-                    let id = try result.get()
-                    try RecentPrinter().submit(to: queue, among: queues) {}
-                    let alert = NSAlert()
-                    alert.messageText = "Print job submitted"
-                    alert.informativeText = "\(queue) accepted job \(id)."
-                    alert.beginSheetModal(for: window)
-                } catch {
-                    presentError("Quick Print could not confirm submission", error: error)
-                }
+            let result = Result { try job.submit(execution: execution, spooler: spooler) }
+            // AppKit runs the modal-panel mode while an application quit is deferred.
+            let runLoop = CFRunLoopGetMain()
+            let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+            CFRunLoopPerformBlock(runLoop, modes) { [weak self] in
+                self?.finishQuickPrint(result, to: queue, among: queues)
             }
+            CFRunLoopWakeUp(runLoop)
         }
+    }
+
+    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [String]) {
+        let quit = printQuitReply
+        printQuitReply = nil
+        quickPrintExecution = nil
+        activeSaves -= 1
+        refreshControls()
+        do {
+            let id = try result.get()
+            try RecentPrinter().submit(to: queue, among: queues) {}
+            if quit == nil {
+                let alert = NSAlert()
+                alert.messageText = "Print job submitted"
+                alert.informativeText = "\(queue) accepted job \(id)."
+                alert.beginSheetModal(for: window)
+            }
+        } catch PrintError.cancelled {
+            // The print command never started.
+        } catch {
+            presentError("Quick Print could not confirm submission", error: error)
+        }
+        if let quit { quit(confirmQuit()) }
     }
 
     @objc func editPages() {
@@ -1183,7 +1205,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         refreshControls()
     }
 
-    func confirmQuit() -> Bool {
+    func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard let execution = quickPrintExecution else {
+            return confirmQuit() ? .terminateNow : .terminateCancel
+        }
+        if printQuitReply == nil {
+            printQuitReply = reply
+            execution.cancelPreparation()
+        }
+        return .terminateLater
+    }
+
+    private func confirmQuit() -> Bool {
         guard tabs.contains(where: { !$0.marks.isEmpty || $0.hasReviewDraft }) else { return true }
         guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
         for tab in tabs { draftRecovery?.discard(tab.recoveryID) }

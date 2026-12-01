@@ -44,7 +44,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        workspace?.confirmQuit() == false ? .terminateCancel : .terminateNow
+        workspace?.requestQuit { sender.reply(toApplicationShouldTerminate: $0) } ?? .terminateNow
     }
 
     @objc private func showAbout() {

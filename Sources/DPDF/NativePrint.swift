@@ -9,6 +9,7 @@ enum PrintError: LocalizedError {
     case unavailable
     case unsupportedDestination
     case failed
+    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,7 @@ enum PrintError: LocalizedError {
         case .unavailable: return "macOS could not prepare the print job."
         case .unsupportedDestination: return "Choose a printer, Preview, or Save as PDF."
         case .failed: return "The print operation did not complete."
+        case .cancelled: return "Quick Print was cancelled before submission."
         }
     }
 }

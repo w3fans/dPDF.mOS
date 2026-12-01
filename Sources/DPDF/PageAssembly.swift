@@ -15,14 +15,14 @@ enum PageAssembly {
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
-    static func printSubset(of data: Data, pages: IndexSet, tool: URL) throws -> Data {
+    static func printSubset(of data: Data, pages: IndexSet, tool: URL, execution: QuickPrintExecution?) throws -> Data {
         try assemble(sources: [data], selections: [.init(source: 0, pages: Array(pages))],
-                     preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024)
+                     preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024, execution: execution)
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
                                  replacement: Int? = nil, preserveCatalog: Bool, tool: URL,
-                                 sizeLimit: Int? = nil) throws -> Data {
+                                 sizeLimit: Int? = nil, execution: QuickPrintExecution? = nil) throws -> Data {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -51,7 +51,7 @@ enum PageAssembly {
         if !rotations.isEmpty { job["rotate"] = ["+90:" + range(Array(rotations))] }
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
-        try run(tool, arguments: ["--job-json-file=" + jobURL.path])
+        try run(tool, arguments: ["--job-json-file=" + jobURL.path], execution: execution)
         if let replacement {
             result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
                                                 temporary: temporary, tool: tool)
@@ -60,7 +60,7 @@ enum PageAssembly {
             guard let size = try result.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   (1...sizeLimit).contains(size) else { throw PageEditError.assemblyFailed }
         }
-        try run(tool, arguments: ["--check", result.path])
+        try run(tool, arguments: ["--check", result.path], execution: execution)
         let data = try Data(contentsOf: result, options: .mappedIfSafe)
         let count = selections.reduce(0) { $0 + $1.pages.count }
         guard let document = PDFDocument(data: data), count > 0, document.pageCount == count, !document.isEncrypted else {
@@ -85,19 +85,27 @@ enum PageAssembly {
         return segments.joined(separator: ",")
     }
 
-    static func run(_ tool: URL, arguments: [String], stdout: FileHandle = .nullDevice) throws {
+    static func run(_ tool: URL, arguments: [String], stdout: FileHandle = .nullDevice,
+                    execution: QuickPrintExecution? = nil) throws {
         let task = Process()
         task.executableURL = tool
         task.arguments = arguments
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = stdout
         task.standardError = FileHandle.nullDevice
-        try task.run()
+        if let execution {
+            try execution.launch(task, submitting: false)
+        } else {
+            try task.run()
+        }
         let timeout = DispatchWorkItem {
             if task.isRunning { task.terminate() }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60, execute: timeout)
-        defer { timeout.cancel() }
+        defer {
+            timeout.cancel()
+            execution?.finishedPreparing(with: task)
+        }
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { throw PageEditError.assemblyFailed }
     }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m21 - 2026-12-01
+
+- On Quit, cancel Quick Print preparation before CUPS starts. If submission has already started, keep the app alive for its bounded result and report an unconfirmed outcome without resending the job.
+
 ## 0.1.59-m20 - 2026-12-01
 
 - Send only the selected pages for disjoint Quick Print ranges when qpdf is available. Preserve vector streams, page units, rotation and annotation print flags. If preparation fails, send the original opened snapshot with the selected ranges to CUPS.
