@@ -1,7 +1,7 @@
 import AppKit
 import PDFKit
 
-enum ReviewFilter: Equatable, Codable {
+enum ReviewFilter: Equatable, Codable, Sendable {
     case all
     case current
     case selected([Int])
@@ -33,7 +33,7 @@ enum ReviewFilter: Equatable, Codable {
     }
 }
 
-struct ReviewState: Equatable, Codable {
+struct ReviewState: Equatable, Codable, Sendable {
     var current: Int
     var visible: Bool
     var filter: ReviewFilter
@@ -198,7 +198,7 @@ final class ReviewRevisions {
     }
 
     init(document: PDFDocument, requireVerifiedThreads: Bool = false, newWorkspace: UUID? = nil,
-         presentationUnits: [CGFloat] = []) throws {
+         presentationUnits: [CGFloat] = [], checkCancellation: () throws -> Void = {}) throws {
         self.presentationUnits = presentationUnits
         guard let catalog = document.documentRef?.catalog, document.pageCount <= 100_000 else { throw ReviewError.invalid }
         let bytes: Data
@@ -231,6 +231,7 @@ final class ReviewRevisions {
         var nativeRectangles: [Int: CGRect] = [:]
         var owners: [String: Int] = [:]
         for index in 0..<document.pageCount {
+            try checkCancellation()
             guard let page = document.page(at: index) else { continue }
             for annotation in page.annotations {
                 if let name = Self.name(of: annotation), name.hasPrefix(prefix) {
@@ -246,7 +247,9 @@ final class ReviewRevisions {
             }
         }
         do {
-            let threads = try ReviewAnnotationGraph.owned(in: document) { owners[$0] != nil }
+            let threads = try ReviewAnnotationGraph.owned(in: document, checkCancellation: checkCancellation) {
+                owners[$0] != nil
+            }
             let roots = Set(items.map { ObjectIdentifier($0.annotation) })
             for item in threads {
                 if let remark = byName[item.owner], roots.contains(ObjectIdentifier(item.annotation)) {
@@ -492,13 +495,17 @@ final class ReviewRevisions {
         if checkpointChanges, changedState, hasDraft { didChangeDraft?() }
     }
 
-    static func prepareForPrint(_ document: PDFDocument, state: ReviewState) throws {
-        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
-        try setPrintVisibility(of: review.annotations, state: state)
+    static func prepareForPrint(_ document: PDFDocument, state: ReviewState,
+                                checkCancellation: () throws -> Void = {}) throws {
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
+                                         checkCancellation: checkCancellation)
+        try setPrintVisibility(of: review.annotations, state: state, checkCancellation: checkCancellation)
     }
 
-    private static func setPrintVisibility(of annotations: [Managed], state: ReviewState) throws {
+    private static func setPrintVisibility(of annotations: [Managed], state: ReviewState,
+                                           checkCancellation: () throws -> Void = {}) throws {
         for item in annotations {
+            try checkCancellation()
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
             guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {

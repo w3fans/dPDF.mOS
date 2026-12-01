@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m22 - 2026-12-01
+
+- Prepare password-protected and reviewed Quick Print PDFs in the background so the reader stays available. A print job keeps its original snapshot, page selection, permissions and review filter. Quit cancels preparation at page boundaries before submission.
+
 ## 0.1.59-m21 - 2026-12-01
 
 - On Quit, cancel Quick Print preparation before CUPS starts. If submission has already started, keep the app alive for its bounded result and report an unconfirmed outcome without resending the job.

@@ -557,15 +557,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             default: pages = .all
             }
             do {
-                let reviewState = active.hasReview ? try? active.review.get().state : nil
                 let fit = scaling.indexOfSelectedItem == 0
                 if quick, let name = queue.titleOfSelectedItem {
+                    let hasReview = active.hasReview
+                    let reviewState = hasReview && active.reviewWasOpened ? try? active.review.get().state : nil
                     let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: name,
-                                             reviewState: reviewState)
+                                             reviewState: reviewState,
+                                             useSavedReviewState: hasReview && !active.reviewWasOpened)
                     rememberPrintScaling(fit: fit)
                     submitQuickPrint(job, to: name, among: queues)
                     return
                 }
+                let reviewState = active.hasReview ? try? active.review.get().state : nil
                 let print = try NativePrint(opened: active.opened, pages: pages, fit: fit,
                                             recentPrinter: RecentPrinter(), reviewState: reviewState)
                 let sourcesAtDialog = tabs.map { $0.opened.source }

@@ -827,15 +827,14 @@ final class ReaderTests: XCTestCase {
         let replacement = fixture(pages: 1)
         try replacement.write(to: input, options: .atomic)
         let job = try QuickPrint(opened: opened, pages: .ranges("6,2–3,2"), fit: true, queue: "Test_Queue")
+            .preparedForSubmission()
         XCTAssertEqual(job.data, source)
         XCTAssertEqual(job.arguments, [
             "-d", "Test_Queue", "-t", "shared", "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=fit", "-o", "number-up=1", "-o", "job-sheets=none", "-P", "2-3,6", "-",
         ])
-        let fallback = job.preparedForSubmission()
-        XCTAssertEqual(fallback.data, source)
-        XCTAssertEqual(fallback.arguments, job.arguments)
         let full = try QuickPrint(opened: opened, pages: .all, fit: false, queue: "Test_Queue")
+            .preparedForSubmission()
         XCTAssertTrue(full.arguments.contains("print-scaling=none"))
         XCTAssertFalse(full.arguments.contains("-P"))
         XCTAssertThrowsError(try QuickPrint(opened: opened, pages: .current(7), fit: true, queue: "Test_Queue"))
@@ -848,7 +847,7 @@ final class ReaderTests: XCTestCase {
         let tool = try qpdfTool()
         let workspaceID = "f1cb8170-5440-4c21-a231-9f934506be75"
         let metadata = """
-            {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":true,"filter":"all",
+            {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":false,"filter":"all",
              "revisions":[{"id":1,"label":"Revision 1"}],"remarks":[{"id":1,"page":1,"revision":1,"kind":"note",
              "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review note"}]}
             """
@@ -862,7 +861,7 @@ final class ReaderTests: XCTestCase {
         try replacement.write(to: input, options: .atomic)
 
         let job = try QuickPrint(opened: opened, pages: .ranges("6,2–3,2"), fit: false, queue: "Test_Queue")
-        let spool = job.preparedForSubmission()
+        let spool = try job.preparedForSubmission()
         XCTAssertFalse(spool.arguments.contains("-P"))
         XCTAssertTrue(spool.arguments.contains("print-scaling=none"))
         XCTAssertEqual(spool.arguments.last, "-")
@@ -888,7 +887,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(document.page(at: 0)?.annotations.first?.contents, "Print this note")
         XCTAssertEqual(document.page(at: 0)?.annotations.first?.shouldPrint, true)
         let filtered = try QuickPrint(opened: opened, pages: .ranges("2–3,6"), fit: true, queue: "Test_Queue",
-                                      reviewState: ReviewState(current: 1, visible: false, filter: .all))
+                                      useSavedReviewState: true)
             .preparedForSubmission()
         XCTAssertFalse(filtered.arguments.contains("-P"))
         let filteredPDF = try XCTUnwrap(PDFDocument(data: filtered.data))
@@ -915,8 +914,9 @@ final class ReaderTests: XCTestCase {
             try encrypted.write(to: path)
             return (try OpenedPDF(url: path), encrypted)
         }
-        func prepare(_ source: OpenedPDF) throws -> QuickPrint {
+        func prepare(_ source: OpenedPDF) throws -> QuickPrint.Spool {
             try QuickPrint(opened: source, pages: .current(2), fit: true, queue: "Test_Queue")
+                .preparedForSubmission()
         }
 
         let (source, encrypted) = try openProtected("protected")
@@ -947,11 +947,88 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &images))
         XCTAssertEqual(CGPDFDictionaryGetCount(try XCTUnwrap(images)), 1)
         XCTAssertEqual(try Data(contentsOf: limited.url), limitedBytes)
+        let render = try limited.documentForPrinting()
+        var checks = 0
+        XCTAssertThrowsError(try NativePrint.printablePDF(render, selecting: IndexSet(integersIn: 0..<2)) {
+            checks += 1
+            if checks == 2 { throw PrintError.cancelled }
+        }) { error in
+            guard case PrintError.cancelled = error else { return XCTFail("Expected cancellation between pages") }
+        }
+        XCTAssertEqual(checks, 2)
 
         let (denied, _) = try openProtected("print-denied", permissions: .allowsContentAccessibility)
         XCTAssertTrue(denied.unlock(withPassword: "fixture reader"))
         XCTAssertFalse(denied.document.allowsPrinting)
         XCTAssertThrowsError(try prepare(denied))
+    }
+
+    func testQuickPrintRendersAnImmutableProtectedSnapshotWhileTheReaderNavigates() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("protected.pdf")
+        let fixtureDocument = try XCTUnwrap(PDFDocument(data: fixture(pages: 6, rotations: true, sizeDivisor: 3)))
+        let fourth = try XCTUnwrap(fixtureDocument.page(at: 3))
+        fourth.setBounds(CGRect(x: 12, y: 20, width: 140, height: 190), for: .cropBox)
+        let permissions: [PDFDocumentWriteOption: Any] = [
+            .ownerPasswordOption: "fixture owner", .userPasswordOption: "fixture reader",
+            .accessPermissionsOption: NSNumber(value: PDFAccessPermissions.allowsLowQualityPrinting.rawValue),
+        ]
+        let encrypted = try XCTUnwrap(fixtureDocument.dataRepresentation(options: permissions))
+        try encrypted.write(to: input)
+        let opened = try OpenedPDF(url: input)
+        XCTAssertTrue(opened.unlock(withPassword: "fixture reader"))
+        let workspace = Workspace()
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        let tab = try workspace.addTab(opened)
+        let job = try QuickPrint(opened: opened, pages: .ranges("4,2"), fit: false, queue: "PrintFixture")
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: input, options: .atomic)
+
+        let spooler = directory.file("capture-lp")
+        let spoolFile = directory.file("capture-lp.pdf")
+        let release = directory.file("capture-lp.release")
+        defer { try? Data().write(to: release) }
+        let script = """
+            #!/bin/sh
+            /bin/cat > "$0.tmp" || exit 1
+            /bin/mv "$0.tmp" "$0.pdf" || exit 1
+            while [ ! -e "$0.release" ]; do /bin/sleep 0.05; done
+            printf 'request id is PrintFixture-42 (1 file(s))\n'
+            """
+        try Data(script.utf8).write(to: spooler)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spooler.path)
+        workspace.submitQuickPrint(job, to: "PrintFixture", among: [], spooler: spooler)
+        tab.go(to: 6)
+        XCTAssertEqual(tab.pageNumber, 6)
+        let deadline = Date().addingTimeInterval(8)
+        while !FileManager.default.fileExists(atPath: spoolFile.path), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        let spool = try XCTUnwrap(PDFDocument(url: spoolFile))
+        XCTAssertEqual(spool.pageCount, 2)
+        XCTAssertFalse(spool.isEncrypted)
+        XCTAssertNotEqual(spool.page(at: 0)?.bounds(for: .mediaBox), spool.page(at: 1)?.bounds(for: .mediaBox))
+        for (index, selected) in [1, 3].enumerated() {
+            let page = try XCTUnwrap(spool.page(at: index))
+            let source = try XCTUnwrap(opened.document.page(at: selected))
+            XCTAssertTrue(page.string?.isEmpty ?? true)
+            let size = source.bounds(for: .cropBox).size
+            XCTAssertEqual(page.bounds(for: .mediaBox).width, size.height, accuracy: 0.01)
+            XCTAssertEqual(page.bounds(for: .mediaBox).height, size.width, accuracy: 0.01)
+        }
+        XCTAssertTrue(opened.document.isEncrypted)
+        XCTAssertFalse(opened.document.allowsCopying)
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
+        var quit: Bool?
+        XCTAssertEqual(workspace.requestQuit { quit = $0 }, .terminateLater)
+        try Data().write(to: release)
+        let replyDeadline = Date().addingTimeInterval(6)
+        while quit == nil, Date() < replyDeadline {
+            RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.03))
+        }
+        XCTAssertEqual(quit, true)
     }
 
     func testQuickPrintQuitReapsPreparationAndWaitsForAnInFlightSubmission() throws {

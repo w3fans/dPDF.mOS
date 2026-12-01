@@ -3,6 +3,18 @@ import Foundation
 import PDFKit
 
 final class OpenedPDF {
+    struct PrintSnapshot: Sendable {
+        let bytes: Data
+        let isEncrypted: Bool
+        fileprivate let password: String?
+
+        func documentForPrinting() throws -> PDFDocument {
+            let document = try OpenedPDF.unlockedDocument(from: bytes, password: password)
+            guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
+            return document
+        }
+    }
+
     let url: URL
     private(set) var document: PDFDocument
     private(set) var presentationUnits: [CGFloat] = []
@@ -51,6 +63,10 @@ final class OpenedPDF {
     }
 
     private func unlockedSnapshot() throws -> PDFDocument {
+        try Self.unlockedDocument(from: snapshot, password: password)
+    }
+
+    private static func unlockedDocument(from snapshot: Data, password: String?) throws -> PDFDocument {
         guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
         if copy.isLocked, let password {
             _ = copy.unlock(withPassword: password)
@@ -59,9 +75,12 @@ final class OpenedPDF {
     }
 
     func documentForPrinting() throws -> PDFDocument {
-        let copy = try unlockedSnapshot()
-        guard !copy.isLocked, copy.allowsPrinting else { throw PrintError.restricted }
-        return copy
+        try printSnapshot().documentForPrinting()
+    }
+
+    func printSnapshot() throws -> PrintSnapshot {
+        guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
+        return PrintSnapshot(bytes: snapshot, isEncrypted: document.isEncrypted, password: password)
     }
 
     func documentForAnnotationPreview() throws -> PDFDocument {

@@ -2,68 +2,85 @@ import AppKit
 import Darwin
 import PDFKit
 
-struct QuickPrint {
-    let data: Data
+struct QuickPrint: Sendable {
+    struct Spool {
+        let data: Data
+        let arguments: [String]
+    }
+
+    private let snapshot: OpenedPDF.PrintSnapshot
+    private let selected: IndexSet
+    private let pageCount: Int
+    private let reviewState: ReviewState?
+    private let useSavedReviewState: Bool
     private let options: [String]
     private let ranges: String?
-    private let subset: (pages: IndexSet, tool: URL)?
-
-    var arguments: [String] { options + (ranges.map { ["-P", $0] } ?? []) + ["-"] }
+    private let subsetTool: URL?
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String,
-         reviewState: ReviewState? = nil) throws {
-        let document = try opened.documentForPrinting()
-        let selected = try pages.indices(count: document.pageCount)
-        if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
-        if document.isEncrypted {
-            data = try NativePrint.printablePDF(document, selecting: selected)
-        } else if reviewState != nil {
-            guard let updated = document.dataRepresentation(),
-                  let reopened = PDFDocument(data: updated), reopened.pageCount == document.pageCount else {
-                throw PrintError.unavailable
-            }
-            data = updated
-        } else {
-            data = opened.snapshot
-        }
+         reviewState: ReviewState? = nil, useSavedReviewState: Bool = false) throws {
+        snapshot = try opened.printSnapshot()
+        pageCount = opened.document.pageCount
+        selected = try pages.indices(count: pageCount)
+        self.reviewState = reviewState
+        self.useSavedReviewState = useSavedReviewState
         options = [
             "-d", queue, "-t", opened.url.deletingPathExtension().lastPathComponent,
             "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=\(fit ? "fit" : "none")", "-o", "number-up=1", "-o", "job-sheets=none",
         ]
-        if !document.isEncrypted, selected.count != document.pageCount {
+        if !snapshot.isEncrypted, selected.count != pageCount {
             ranges = selected.rangeView.map { range in
                 let first = range.lowerBound + 1
                 return range.count == 1 ? String(first) : "\(first)-\(range.upperBound)"
             }.joined(separator: ",")
-            subset = selected.rangeView.count > 1 ? opened.assemblyTool.map { (selected, $0) } : nil
+            subsetTool = selected.rangeView.count > 1 ? opened.assemblyTool : nil
         } else {
             ranges = nil
-            subset = nil
+            subsetTool = nil
         }
     }
 
-    private init(data: Data, options: [String]) {
-        self.data = data
-        self.options = options
-        ranges = nil
-        subset = nil
-    }
-
-    func preparedForSubmission(execution: QuickPrintExecution? = nil) -> QuickPrint {
-        guard let subset,
-              let compact = try? PageAssembly.printSubset(of: data, pages: subset.pages, tool: subset.tool,
-                                                           execution: execution) else {
-            return self
+    func preparedForSubmission(execution: QuickPrintExecution = QuickPrintExecution()) throws -> Spool {
+        try execution.checkPreparation()
+        var data = snapshot.bytes
+        if snapshot.isEncrypted || reviewState != nil || useSavedReviewState {
+            let document = try snapshot.documentForPrinting()
+            guard document.pageCount == pageCount else { throw PrintError.unavailable }
+            let state = reviewState ?? (useSavedReviewState
+                ? try? ReviewRevisions(document: document, checkCancellation: execution.checkPreparation).state
+                : nil)
+            try execution.checkPreparation()
+            if let state {
+                try ReviewRevisions.prepareForPrint(document, state: state,
+                                                    checkCancellation: execution.checkPreparation)
+            }
+            try execution.checkPreparation()
+            if snapshot.isEncrypted {
+                data = try NativePrint.printablePDF(document, selecting: selected,
+                                                    checkCancellation: execution.checkPreparation)
+            } else if state != nil {
+                guard let updated = document.dataRepresentation(),
+                      let reopened = PDFDocument(data: updated), reopened.pageCount == pageCount else {
+                    throw PrintError.unavailable
+                }
+                data = updated
+            }
         }
-        return QuickPrint(data: compact, options: options)
+        var spoolRanges = ranges
+        if let subsetTool,
+           let compact = try? PageAssembly.printSubset(of: data, pages: selected, tool: subsetTool,
+                                                       execution: execution) {
+            data = compact
+            spoolRanges = nil
+        }
+        try execution.checkPreparation()
+        return Spool(data: data, arguments: options + (spoolRanges.map { ["-P", $0] } ?? []) + ["-"])
     }
 
     func submit(execution: QuickPrintExecution = QuickPrintExecution(),
                 spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) throws -> String {
-        try execution.checkPreparation()
-        let spool = preparedForSubmission(execution: execution)
-        try execution.checkPreparation()
+        let spool = try preparedForSubmission(execution: execution)
         var name = Array(FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-spool-XXXXXX").path.utf8CString)
         let descriptor = mkstemp(&name)
         guard descriptor >= 0 else { throw PDFError.systemError() }

@@ -15,12 +15,14 @@ enum ReviewAnnotationGraph {
         let nodes: [CGPDFDictionaryRef]
     }
 
-    static func owned(in document: PDFDocument, matching isOwner: (String) -> Bool) throws -> [Owned] {
+    static func owned(in document: PDFDocument, checkCancellation: () throws -> Void = {},
+                      matching isOwner: (String) -> Bool) throws -> [Owned] {
         var roots: [(CGPDFDictionaryRef, String)] = []
         var children: [CGPDFDictionaryRef: [CGPDFDictionaryRef]] = [:]
         var pages: [PageNodes] = []
         var names = Set<String>()
         for index in 0..<document.pageCount {
+            try checkCancellation()
             guard let page = document.page(at: index), let dictionary = page.pageRef?.dictionary else {
                 throw ReviewError.outputUnavailable
             }
@@ -54,6 +56,7 @@ enum ReviewAnnotationGraph {
         var owned: [CGPDFDictionaryRef: String] = [:]
         var queue = roots
         while let (node, owner) = queue.popLast() {
+            try checkCancellation()
             if let prior = owned[node] {
                 guard prior == owner else { throw ReviewError.invalid }
                 continue
@@ -65,6 +68,7 @@ enum ReviewAnnotationGraph {
         let nameKey = PDFAnnotationKey(rawValue: "/NM")
         var result: [Owned] = []
         for record in pages where record.nodes.contains(where: { owned[$0] != nil }) {
+            try checkCancellation()
             let native = record.page.annotations
             guard native.count == record.nodes.count else { throw ReviewError.outputUnavailable }
             for (node, annotation) in zip(record.nodes, native) {

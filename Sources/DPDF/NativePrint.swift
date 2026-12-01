@@ -118,7 +118,8 @@ final class NativePrint {
 
     // PDFKit's print operation measures PDF coordinates in 1/72-inch points.
     // Put the physical units into its page boxes before sending the job.
-    static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet) throws -> Data {
+    static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet,
+                             checkCancellation: () throws -> Void = {}) throws -> Data {
         guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
         let highQuality = !document.isEncrypted || (document.accessPermissions.rawValue
             & PDFAccessPermissions.allowsHighQualityPrinting.rawValue) != 0
@@ -128,6 +129,7 @@ final class NativePrint {
             throw PrintError.unavailable
         }
         for index in indices {
+            try checkCancellation()
             guard let page = document.page(at: index) else { throw PrintError.unavailable }
             let unit = userUnit(of: page)
             let crop = page.bounds(for: .cropBox)
@@ -149,7 +151,7 @@ final class NativePrint {
                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
                     throw PrintError.unavailable
                 }
-                image.setFillColor(NSColor.white.cgColor)
+                image.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
                 image.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
                 image.scaleBy(x: CGFloat(pixelsWide) / width * unit, y: CGFloat(pixelsHigh) / height * unit)
                 page.draw(with: .cropBox, to: image)
@@ -163,6 +165,7 @@ final class NativePrint {
             }
             context.endPDFPage()
         }
+        try checkCancellation()
         context.closePDF()
         guard let snapshot = PDFDocument(data: data as Data), snapshot.pageCount == indices.count,
               !snapshot.isEncrypted else {
