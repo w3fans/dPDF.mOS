@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.58.
 
-The current Mac preview is `v0.1.58-m15`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.58-m16`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -71,6 +71,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   **Automatically Back Up PDF Drafts** controls future checkpoints. The recovery
   picker can discard one checkpoint. **Delete All Recovery Drafts** removes
   the backup files and keeps the unsaved work in open tabs.
+  If a PDF requires a password, enter it again to recover its draft.
+  Unlocked PDFs that allow commenting support marks and review remarks.
+  Exporting those edits as an unencrypted copy requires qpdf and confirmation.
 - Use **View → New Review Revision** to create a revision. Choose **View →
   Add Review Remark** and click to place a note or drag to highlight or
   underline an area. Press Esc to cancel placement. **Undo Review Edit** and

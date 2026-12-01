@@ -36,6 +36,7 @@ final class DraftRecovery {
     private static let storeLimit = 512 * 1024 * 1024
 
     private let root: URL
+    private let protectedPDFTool: URL?
     private let lock: Int32
     private let worker = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)
     private var generations: [UUID: UUID] = [:]
@@ -47,8 +48,9 @@ final class DraftRecovery {
         return try DraftRecovery(root: support.appendingPathComponent("si.idz.dpdf.macos/Draft Recovery", isDirectory: true))
     }
 
-    init(root: URL) throws {
+    init(root: URL, protectedPDFTool: URL? = nil) throws {
         self.root = root
+        self.protectedPDFTool = protectedPDFTool
         let files = FileManager.default
         try files.createDirectory(at: root, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -156,14 +158,12 @@ final class DraftRecovery {
         try worker.sync {
             try readArchive(file(id)) { handle, header in
                 let pdf = try OpenedPDF(url: header.url, snapshot: read(handle, count: header.pdfLength),
-                                        source: header.source)
-                let editable = try pdf.documentForEditing(allowReviewMetadata: true)
-                guard editable.allowsCommenting else { throw DraftRecoveryError.invalid }
+                                        source: header.source, protectedPDFTool: protectedPDFTool)
                 var decodedBytes = 0
                 let marks = try header.marks.map { info in
-                    guard (0..<editable.pageCount).contains(info.pageIndex),
-                          SavedMark.kinds.contains(info.label),
-                          let page = editable.page(at: info.pageIndex) else { throw DraftRecoveryError.invalid }
+                    guard info.pageIndex >= 0, SavedMark.kinds.contains(info.label) else {
+                        throw DraftRecoveryError.invalid
+                    }
                     let data = try read(handle, count: info.imageLength)
                     let image = try ImagePageSource.decodePastedImage(data, maxPixels: 8192)
                     let cost = image.bytesPerRow * image.height
@@ -171,7 +171,6 @@ final class DraftRecovery {
                     decodedBytes += cost
                     let mark = PDFMark(image: image, label: info.label, widthMM: info.widthMM,
                                        heightMM: info.heightMM, opacity: info.opacity, center: info.center)
-                    _ = try mark.placement(on: page)
                     return (PlacedPDFMark(mark: mark, pageIndex: info.pageIndex), info.sources)
                 }
                 let review = try header.reviewLength.map { try read(handle, count: $0) }
@@ -286,12 +285,14 @@ enum DraftRecoveryError: LocalizedError {
     case unavailable
     case invalid
     case tooLarge
+    case cancelled
 
     var errorDescription: String? {
         switch self {
         case .unavailable: return "The private draft recovery library is unavailable."
         case .invalid: return "The saved draft is incomplete or invalid."
         case .tooLarge: return "This draft exceeds the local recovery storage limits."
+        case .cancelled: return "Draft recovery was cancelled."
         }
     }
 }

@@ -144,7 +144,7 @@ final class ReaderTab {
     }
 
     func restoreMarks(_ entries: [(PlacedPDFMark, [PDFSource])]) throws {
-        let document = try opened.documentForEditing()
+        let document = try opened.documentForAnnotationPreview()
         let drafts = try entries.map { placement, sources in
             guard let page = document.page(at: placement.pageIndex) else { throw PDFMarkError.invalidPlacement }
             return try makeDraft(placement.mark, pageIndex: placement.pageIndex, sourcePage: page, protecting: sources)

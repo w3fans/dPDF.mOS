@@ -65,10 +65,10 @@ struct PDFMark {
     }
 
     static func write(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
-                      protecting additional: [PDFSource]) throws {
+                      protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing()
+        let document = try source.documentForEditing(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let identifiers = try add(marks, to: document)
         guard let bytes = document.dataRepresentation(),

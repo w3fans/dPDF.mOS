@@ -100,12 +100,8 @@ final class ReaderTests: XCTestCase {
     }
 
     func testProtectedPageEditingUsesUnlockedSnapshotAndChecksPermissions() throws {
-        let locations = [ProcessInfo.processInfo.environment["DPDF_TEST_QPDF"], "/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
-        guard let executable = locations.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("Protected PDF editing tests require qpdf")
-        }
         let directory = try TestDirectory()
-        let tool = URL(fileURLWithPath: executable)
+        let tool = try qpdfTool()
         func protectedFile(_ name: String, permissions: PDFAccessPermissions? = nil) throws -> (OpenedPDF, Data) {
             let fixture = try XCTUnwrap(PDFDocument(data: fixture(pages: 2, pageAnnotations: [[],
                 ["<< /Type /Annot /Subtype /Text /Rect [45 430 69 454] /F 4 /Contents (Keep this remark) >>"]
@@ -145,6 +141,98 @@ final class ReaderTests: XCTestCase {
         XCTAssertThrowsError(try rotate.write(restricted, to: output, protecting: [], allowUnencryptedOutput: true))
         XCTAssertEqual(try Data(contentsOf: output), beforeRejection)
         XCTAssertEqual(try Data(contentsOf: restricted.url), original)
+    }
+
+    func testProtectedReviewAndMarkDraftRecoveryRequiresPasswordAndPreservesCiphertext() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("protected.pdf")
+        let storage = directory.file("Recovery")
+        let tool = try qpdfTool()
+        let password = "  fixture reader  "
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 2)))
+        let encrypted = try XCTUnwrap(document.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "fixture owner",
+            PDFDocumentWriteOption.userPasswordOption: password,
+            PDFDocumentWriteOption.accessPermissionsOption: NSNumber(value: PDFAccessPermissions.allowsCommenting.rawValue),
+        ]))
+        try encrypted.write(to: source)
+
+        let id: UUID
+        do {
+            let opened = try OpenedPDF(url: source, protectedPDFTool: tool)
+            XCTAssertTrue(opened.unlock(withPassword: password))
+            XCTAssertTrue(opened.document.allowsCommenting)
+            XCTAssertFalse(opened.document.allowsDocumentAssembly)
+            let preview = try opened.documentForAnnotationPreview()
+            let page = try XCTUnwrap(preview.page(at: 1))
+            let workspace = Workspace()
+            let recovery = try DraftRecovery(root: storage, protectedPDFTool: tool)
+            workspace.draftRecovery = recovery
+            defer { workspace.window.orderOut(nil) }
+            let tab = try workspace.addTab(opened)
+            id = tab.recoveryID
+            let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            canvas.setFillColor(NSColor.systemRed.cgColor)
+            canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+            let signature = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Signature", widthMM: 29,
+                                    heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+            try tab.addMark(signature, pageIndex: 1, sourcePage: page, protecting: [])
+            let marked = directory.file("protected-signature.pdf")
+            try PDFMark.write(tab.marks.map(\.placement), from: opened, to: marked, protecting: [],
+                              allowUnencryptedOutput: true)
+            let signed = try OpenedPDF(url: marked)
+            XCTAssertFalse(signed.document.isEncrypted)
+            XCTAssertEqual(signed.document.page(at: 1)?.annotations.map(\.type), ["Stamp"])
+            let review = try tab.review.get()
+            try review.addRevision(label: "Pending", to: tab.view)
+            try review.addRemark(kind: .note, text: "Recovered note", rectangle: CGRect(x: 125, y: 430, width: 24, height: 24),
+                                 on: try XCTUnwrap(opened.document.page(at: 1)), to: tab.view)
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline {
+                if let (_, marks, checkpoint) = try? recovery.load(id), marks.count == 1, checkpoint != nil { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            let archive = try Data(contentsOf: storage.appendingPathComponent(id.uuidString + ".draft"))
+            XCTAssertNotNil(archive.range(of: encrypted))
+            XCTAssertNil(archive.range(of: Data(password.utf8)))
+            XCTAssertEqual(try Data(contentsOf: source), encrypted)
+            workspace.draftRecovery = nil
+        }
+
+        let recovery = try DraftRecovery(root: storage, protectedPDFTool: tool)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        defer { workspace.window.orderOut(nil) }
+        XCTAssertThrowsError(try workspace.restoreDraft(id, from: recovery, unlockWith: { $0.unlock(withPassword: "wrong") }))
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        XCTAssertEqual(try recovery.entries().map(\.id), [id])
+        let restored = try workspace.restoreDraft(id, from: recovery, unlockWith: { $0.unlock(withPassword: password) })
+        let review = try restored.review.get()
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Recovered note"])
+        XCTAssertEqual(restored.marks.count, 1)
+        let output = directory.file("approved.pdf")
+        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output))
+        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state,
+                                                            to: source, allowUnencryptedOutput: true))
+        try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output,
+                                      allowUnencryptedOutput: true)
+        let result = try OpenedPDF(url: output)
+        XCTAssertFalse(result.document.isEncrypted)
+        XCTAssertEqual(result.document.page(at: 1)?.annotations.map(\.type), ["Text", "Stamp"])
+        XCTAssertEqual(try ReviewRevisions(document: result.document).visibleRemarks.map(\.text), ["Recovered note"])
+        XCTAssertEqual(try Data(contentsOf: source), encrypted)
+        XCTAssertTrue(try recovery.entries().isEmpty)
+    }
+
+    private func qpdfTool() throws -> URL {
+        let locations = [ProcessInfo.processInfo.environment["DPDF_TEST_QPDF"], "/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
+        guard let executable = locations.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("Protected PDF editing tests require qpdf")
+        }
+        return URL(fileURLWithPath: executable)
     }
 
     func testSearchOccurrencesGeometryWrappingAndReplacement() throws {

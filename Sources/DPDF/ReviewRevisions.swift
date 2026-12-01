@@ -272,6 +272,9 @@ final class ReviewRevisions {
     }
 
     func addRevision(label: String, to view: PDFView) throws {
+        guard let document = view.document, !document.isLocked, document.allowsCommenting else {
+            throw PDFMarkError.restricted
+        }
         let next = (revisions.map(\.id).max() ?? 0) + 1
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "Revision \(next)" : trimmed
@@ -285,7 +288,7 @@ final class ReviewRevisions {
     }
 
     func addRemark(kind: Kind, text: String, rectangle: CGRect, on page: PDFPage, to view: PDFView) throws {
-        guard let document = view.document, !document.isEncrypted, document.allowsDocumentAssembly,
+        guard let document = view.document, !document.isLocked,
               document.allowsCommenting else { throw PDFMarkError.restricted }
         let pageIndex = document.index(for: page)
         let identifiers = originalRemarkIDs.union(draft.placements.map(\.remark.id))
@@ -309,6 +312,9 @@ final class ReviewRevisions {
     }
 
     func editRemark(_ location: RemarkLocation, replacingText text: String?, in view: PDFView) throws {
+        guard let document = view.document, !document.isLocked, document.allowsCommenting else {
+            throw PDFMarkError.restricted
+        }
         guard visibleRemarks.contains(where: { $0.id == location.id }) else { throw ReviewError.invalidRemark }
         if let text {
             guard text.utf8.count <= 4096 else { throw ReviewError.invalidRemark }
@@ -365,8 +371,8 @@ final class ReviewRevisions {
 
     static func restoreCheckpoint(_ data: Data, in view: PDFView) throws -> ReviewRevisions {
         let saved = try JSONDecoder().decode(Checkpoint.self, from: data)
-        guard let document = view.document, saved.draft != Draft(), !document.isEncrypted,
-              document.allowsDocumentAssembly, document.allowsCommenting else { throw DraftRecoveryError.invalid }
+        guard let document = view.document, saved.draft != Draft(), !document.isLocked,
+              document.allowsCommenting else { throw DraftRecoveryError.invalid }
         let review = try ReviewRevisions(document: document, newWorkspace: saved.workspace)
         let rootIDs = Set(review.locations.map(\.id))
         guard review.workspaceID == saved.workspace, Set(saved.draft.edits.keys).isSubset(of: rootIDs),
@@ -489,10 +495,11 @@ final class ReviewRevisions {
 
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
                           protecting additional: [PDFSource], including authoring: ReviewRevisions? = nil,
-                          marks: [PlacedPDFMark] = []) throws {
+                          marks: [PlacedPDFMark] = [], allowUnencryptedOutput: Bool = false) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowReviewMetadata: true)
+        let document = try source.documentForEditing(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
+                                                     requiresAssembly: false)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let inserting = !hasMetadata(in: document)
         let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
@@ -540,18 +547,21 @@ final class ReviewRevisions {
     }
 
     static func writeCleanCopy(of source: OpenedPDF, to destination: URL,
-                               protecting additional: [PDFSource], marks: [PlacedPDFMark] = []) throws {
+                               protecting additional: [PDFSource], marks: [PlacedPDFMark] = [],
+                               allowUnencryptedOutput: Bool = false) throws {
         guard hasMetadata(in: source.document) else {
             if marks.isEmpty {
                 try source.saveAs(destination, protecting: additional)
             } else {
-                try PDFMark.write(marks, from: source, to: destination, protecting: additional)
+                try PDFMark.write(marks, from: source, to: destination, protecting: additional,
+                                  allowUnencryptedOutput: allowUnencryptedOutput)
             }
             return
         }
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowReviewMetadata: true)
+        let document = try source.documentForEditing(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
+                                                     requiresAssembly: false)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let review = try ReviewRevisions(document: document)
         let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }

@@ -37,21 +37,31 @@ final class OpenedPDF {
         return true
     }
 
-    func documentForPrinting() throws -> PDFDocument {
+    private func unlockedSnapshot() throws -> PDFDocument {
         guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
         if copy.isLocked, let password {
             _ = copy.unlock(withPassword: password)
         }
+        return copy
+    }
+
+    func documentForPrinting() throws -> PDFDocument {
+        let copy = try unlockedSnapshot()
         guard !copy.isLocked, copy.allowsPrinting else { throw PrintError.restricted }
         return copy
     }
 
-    func documentForEditing(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false) throws -> PDFDocument {
-        guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
-        if allowEncrypted, copy.isLocked, let password { _ = copy.unlock(withPassword: password) }
-        guard !copy.isLocked, copy.allowsDocumentAssembly, !copy.isEncrypted || allowEncrypted else {
-            throw PageEditError.restricted
-        }
+    func documentForAnnotationPreview() throws -> PDFDocument {
+        let copy = try unlockedSnapshot()
+        guard !copy.isLocked, copy.allowsCommenting else { throw PDFMarkError.restricted }
+        return copy
+    }
+
+    func documentForEditing(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false,
+                            requiresAssembly: Bool = true) throws -> PDFDocument {
+        let copy = try requiresAssembly ? unlockedSnapshot() : documentForAnnotationPreview()
+        guard !copy.isLocked, !copy.isEncrypted || allowEncrypted,
+              !requiresAssembly || copy.allowsDocumentAssembly else { throw PageEditError.restricted }
         var review: CGPDFObjectRef?
         if !allowReviewMetadata, let catalog = copy.documentRef?.catalog,
            CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {

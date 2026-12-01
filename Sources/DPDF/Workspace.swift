@@ -414,6 +414,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let suffix = active.marks.isEmpty ? " copy.pdf" : " marked.pdf"
         panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + suffix
         modalInProgress = true
+        if !active.marks.isEmpty, !confirmEditedCopy(of: active.opened) {
+            modalInProgress = false
+            return
+        }
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self else { return }
             modalInProgress = false
@@ -422,7 +426,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 writeCopy(of: active, to: url)
             } else {
                 do {
-                    try writeMarkedCopy(of: active, to: url)
+                    try writeMarkedCopy(of: active, to: url, allowUnencryptedOutput: active.opened.document.isEncrypted)
                 } catch {
                     presentError("Could not save marked copy", error: error)
                 }
@@ -721,8 +725,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let opened = active.opened
         let pageNumber = active.pageNumber
         do {
-            let document = try opened.documentForEditing(allowReviewMetadata: true)
-            guard document.allowsCommenting else { throw PDFMarkError.restricted }
+            let document = try opened.documentForAnnotationPreview()
             guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
             guard let input = try load() else { return }
             let queued = active.marks.filter { $0.placement.pageIndex == pageNumber - 1 }.map { $0.placement.mark }
@@ -742,13 +745,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 self.rebuildTabs()
                 self.refreshControls()
             }) else { return }
+            guard confirmEditedCopy(of: opened) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()
             panel.nameFieldStringValue = opened.url.deletingPathExtension().lastPathComponent + " marked.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let additional = PlacedPDFMark(mark: mark, pageIndex: pageNumber - 1)
-            try writeMarkedCopy(of: active, appending: additional, to: destination, protecting: input.sources)
+            try writeMarkedCopy(of: active, appending: additional, to: destination, protecting: input.sources,
+                                allowUnencryptedOutput: opened.document.isEncrypted)
             recordMarkUse(input.saved)
         } catch {
             presentError("Could not place mark", error: error)
@@ -756,17 +761,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func writeMarkedCopy(of tab: ReaderTab, appending mark: PlacedPDFMark? = nil,
-                         to destination: URL, protecting extraSources: [PDFSource] = []) throws {
+                         to destination: URL, protecting extraSources: [PDFSource] = [],
+                         allowUnencryptedOutput: Bool = false) throws {
         if tab.hasReview {
             let review = try tab.review.get()
             try writeReviewCopy(of: tab, review: review, state: review.state, to: destination,
-                                appending: mark, protecting: extraSources)
+                                appending: mark, protecting: extraSources, allowUnencryptedOutput: allowUnencryptedOutput)
             return
         }
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let pageNumber = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
-        try PDFMark.write(placements, from: tab.opened, to: destination, protecting: protected)
+        try PDFMark.write(placements, from: tab.opened, to: destination, protecting: protected,
+                          allowUnencryptedOutput: allowUnencryptedOutput)
         tab.savedCopy = destination
         tab.clearMarks()
         openFiles([destination])
@@ -886,6 +893,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             let clean = choices.indexOfSelectedItem == 2
+            let changesSource = !clean || ReviewRevisions.hasMetadata(in: tab.opened.document) || !tab.marks.isEmpty
+            guard !changesSource || confirmEditedCopy(of: tab.opened) else { return }
             var state = review.state
             if choices.indexOfSelectedItem == 1 {
                 state.visible = true
@@ -897,21 +906,24 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent
                 + (clean ? " clean.pdf" : " review.pdf")
             guard panel.runModal() == .OK, let destination = panel.url else { return }
-            try writeReviewCopy(of: tab, review: review, state: state, clean: clean, to: destination)
+            try writeReviewCopy(of: tab, review: review, state: state, clean: clean, to: destination,
+                                allowUnencryptedOutput: changesSource && tab.opened.document.isEncrypted)
         }
     }
 
     func writeReviewCopy(of tab: ReaderTab, review: ReviewRevisions, state: ReviewState, clean: Bool = false,
                          to destination: URL, appending mark: PlacedPDFMark? = nil,
-                         protecting extraSources: [PDFSource] = []) throws {
+                         protecting extraSources: [PDFSource] = [], allowUnencryptedOutput: Bool = false) throws {
         let currentPage = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         if clean {
-            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected, marks: placements)
+            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected, marks: placements,
+                                               allowUnencryptedOutput: allowUnencryptedOutput)
         } else {
             try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected,
-                                          including: review, marks: placements)
+                                          including: review, marks: placements,
+                                          allowUnencryptedOutput: allowUnencryptedOutput)
             try review.retireDraft(in: tab.view)
             tab.clearMarks()
         }
@@ -967,7 +979,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             tab.removeMark(at: index)
         } else {
             do {
-                let source = try tab.opened.documentForEditing(allowReviewMetadata: true)
+                let source = try tab.opened.documentForAnnotationPreview()
                 guard let page = source.page(at: selected.pageIndex) else { throw PDFMarkError.invalidPlacement }
                 let others = tab.marks.enumerated().compactMap { position, item in
                     position != index && item.placement.pageIndex == selected.pageIndex ? item.placement.mark : nil
@@ -1068,6 +1080,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                       confirmDiscardDrafts("Discard the saved draft for \(selected.name)?") {
                 draftRecovery.discard(selected.id)
             }
+        } catch DraftRecoveryError.cancelled {
+            return
         } catch {
             presentError("Could not recover draft", error: error)
         }
@@ -1092,8 +1106,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @discardableResult
-    func restoreDraft(_ id: UUID, from recovery: DraftRecovery) throws -> ReaderTab {
+    func restoreDraft(_ id: UUID, from recovery: DraftRecovery, unlockWith: ((OpenedPDF) -> Bool)? = nil) throws -> ReaderTab {
         let (opened, marks, review) = try recovery.load(id)
+        if opened.document.isLocked {
+            guard unlockWith?(opened) ?? unlock(opened) else { throw DraftRecoveryError.cancelled }
+        }
         let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks, recoveredReview: review)
         if let page = marks.last?.0.pageIndex { tab.go(to: page + 1) }
         return tab
@@ -1340,7 +1357,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             return !modalInProgress && activeSaves == 0 && active.map {
                 let document = $0.opened.document
                 return (menuItem.action != #selector(editReviewRemark) || $0.hasReview)
-                    && !document.isEncrypted && document.allowsDocumentAssembly && document.allowsCommenting
+                    && !document.isLocked && document.allowsCommenting
             } == true
         case #selector(undoReviewEdit), #selector(redoReviewEdit):
             guard !modalInProgress, activeSaves == 0, let tab = active, tab.reviewWasOpened,
