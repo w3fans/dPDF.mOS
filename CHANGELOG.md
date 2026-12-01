@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.54-m6 - 2026-12-01
+
+- Remove white paper from imported signatures and stamps in the placement preview. The cleanup runs in the background. The export test verifies colored ink and underlying PDF content through a JPEG import and a rendered copy.
+
 ## 0.1.54-m5 - 2026-12-01
 
 - Place a visual signature or stamp from a PNG, JPEG or clipboard image using the current-page preview, millimetre sizing and opacity controls. Export a separate PDF with a printable stamp annotation and an embedded appearance.

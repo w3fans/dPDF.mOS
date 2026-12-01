@@ -645,6 +645,85 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: png), pngBytes)
     }
 
+    func testRemovingWhitePaperPreservesInkAndUnderlyingPDF() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("original.pdf")
+        try fixture(pages: 1).write(to: input)
+        let original = try OpenedPDF(url: input)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 120, height: 40, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 120, height: 40))
+        canvas.setFillColor(red: 0.9, green: 0, blue: 0, alpha: 1)
+        canvas.fill(CGRect(x: 48, y: 10, width: 20, height: 20))
+        canvas.setFillColor(red: 0, green: 0, blue: 0.9, alpha: 1)
+        canvas.fill(CGRect(x: 88, y: 10, width: 20, height: 20))
+        let jpeg = directory.file("paper-mark.jpg")
+        let scan = NSBitmapImageRep(cgImage: try XCTUnwrap(canvas.makeImage()))
+        try XCTUnwrap(scan.representation(using: .jpeg, properties: [.compressionFactor: 0.95])).write(to: jpeg)
+        let image = try ImagePageSource(url: jpeg)
+        let cleaned = try XCTUnwrap(MarkImageCleanup.removeWhite(from: image.decodedImage()))
+        let mark = PDFMark(image: cleaned, label: "Stamp", widthMM: 63.5, opacity: 1,
+                           center: CGPoint(x: 0.24, y: 0.165))
+        let output = directory.file("cleaned-mark.pdf")
+        try mark.write(original, page: 0, to: output, protecting: [image.source])
+        let exported = try OpenedPDF(url: output)
+        let page = try XCTUnwrap(exported.document.page(at: 0))
+        let thumbnail = page.thumbnail(of: CGSize(width: 350, height: 350), for: .cropBox)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(thumbnail.tiffRepresentation)))
+        func pixel(_ x: Double) throws -> NSColor {
+            try XCTUnwrap(bitmap.colorAt(x: Int(x * Double(bitmap.pixelsWide)),
+                                         y: Int(0.835 * Double(bitmap.pixelsHigh)))?.usingColorSpace(.deviceRGB))
+        }
+        XCTAssertLessThan(try pixel(0.12).redComponent, 0.15)
+        let red = try pixel(0.235)
+        let blue = try pixel(0.34)
+        XCTAssertGreaterThan(red.redComponent - max(red.greenComponent, red.blueComponent), 0.55)
+        XCTAssertGreaterThan(blue.blueComponent - max(blue.redComponent, blue.greenComponent), 0.55)
+    }
+
+    func testNativeMarkPanelCompletesCleanupBeforeAccepting() throws {
+        _ = NSApplication.shared
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1)))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 20, height: 10, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        bitmap.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        let image = try XCTUnwrap(bitmap.makeImage())
+        let panel = MarkPlacementPanel(image: image, page: page)
+        func button(_ title: String, in view: NSView) -> NSButton? {
+            if let candidate = view as? NSButton, candidate.title == title { return candidate }
+            return view.subviews.lazy.compactMap { button(title, in: $0) }.first
+        }
+        let deadline = Date().addingTimeInterval(5)
+        let timer = Timer(timeInterval: 0.05, repeats: true) { timer in
+            if Date() > deadline {
+                XCTFail("The native Marks preview did not finish updating")
+                timer.invalidate()
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            guard let root = NSApp.modalWindow?.contentView,
+                  let toggle = button("Remove White Background", in: root),
+                  let save = button("Save Marked Copy…", in: root),
+                  toggle.isEnabled else { return }
+            if toggle.state == .off {
+                toggle.performClick(nil)
+            } else {
+                timer.invalidate()
+                save.performClick(nil)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let mark = try XCTUnwrap(panel.run(pageNumber: 1))
+        XCTAssertEqual(mark.image.alphaInfo, .premultipliedLast)
+    }
+
     func testMarkWidthUsesPDFUserUnit() throws {
         let directory = try TestDirectory()
         let input = directory.file("custom-unit.pdf")

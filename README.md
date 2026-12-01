@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.54.
 
-The current Mac preview is `v0.1.54-m5`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.54-m6`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -40,7 +40,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - On the target page, choose **File → Marks** for a PNG or JPEG, or
   **Edit → Paste Signature or Stamp** for an image copied to the clipboard.
   Click the preview or enter a position, set the width in millimetres and set
-  opacity. **Save Marked Copy** opens a separate PDF with a printable stamp
+  opacity. Use **Remove White Background** to make white paper transparent.
+  **Save Marked Copy** opens a separate PDF with a printable stamp
   annotation. Repeat from the marked copy to place another image.
 - **Show in Finder** and **Copy File Path** help attach the saved PDF in another app.
 - Use ⌘S or ⌘⇧S to write the exact bytes opened to a separate PDF, even after

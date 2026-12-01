@@ -3,12 +3,15 @@ import PDFKit
 
 final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private let image: CGImage
+    private var cleanedImage: CGImage?
     private let page: PDFPage
     private let kind = NSPopUpButton()
     private let width = NSTextField(string: "40")
     private let opacity = NSTextField(string: "100")
     private let horizontal = NSTextField(string: "50")
     private let vertical = NSTextField(string: "50")
+    private lazy var removePaper = NSButton(checkboxWithTitle: "Remove White Background",
+                                            target: self, action: #selector(togglePaperRemoval))
     private let preview: MarkPagePreview
 
     init(image: CGImage, page: PDFPage) {
@@ -35,7 +38,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         kind.addItems(withTitles: ["Signature", "Stamp"])
         kind.setAccessibilityLabel("Mark type")
         let controls = NSStackView(views: [
-            kind, row("Width (mm)", width), row("Opacity (%)", opacity),
+            kind, removePaper, row("Width (mm)", width), row("Opacity (%)", opacity),
             row("Center from left (%)", horizontal), row("Center from top (%)", vertical)
         ])
         controls.orientation = .vertical
@@ -52,6 +55,10 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
         while alert.runModal() == .alertFirstButtonReturn {
             if let mark = currentMark(), (try? mark.placement(on: page)) != nil { return mark }
+            if removePaper.state == .on, cleanedImage == nil {
+                alert.informativeText = "Removing the white background. Wait for the preview or turn off background removal."
+                continue
+            }
             alert.informativeText = "Enter a width that fits, opacity from 1 to 100, and position percentages from 0 to 100."
         }
         return nil
@@ -59,6 +66,25 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     func controlTextDidChange(_ notification: Notification) {
         refreshPreview()
+    }
+
+    @objc private func togglePaperRemoval() {
+        guard removePaper.state == .on, cleanedImage == nil else {
+            refreshPreview()
+            return
+        }
+        removePaper.isEnabled = false
+        let image = self.image
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = MarkImageCleanup.removeWhite(from: image)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                cleanedImage = result
+                removePaper.isEnabled = true
+                if result == nil { removePaper.state = .off }
+                refreshPreview()
+            }
+        }
     }
 
     private func row(_ title: String, _ field: NSTextField) -> NSStackView {
@@ -71,13 +97,14 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     private func currentMark() -> PDFMark? {
+        guard let workingImage = removePaper.state == .on ? cleanedImage : image else { return nil }
         let numbers = [width, opacity, horizontal, vertical].compactMap { field in
             let text = field.stringValue.trimmingCharacters(in: .whitespaces)
             let separator = Locale.current.decimalSeparator ?? "."
             return Double(text.replacingOccurrences(of: separator, with: "."))
         }
         guard numbers.count == 4 else { return nil }
-        return PDFMark(image: image, label: kind.titleOfSelectedItem ?? "Mark", widthMM: numbers[0],
+        return PDFMark(image: workingImage, label: kind.titleOfSelectedItem ?? "Mark", widthMM: numbers[0],
                        opacity: numbers[1] / 100, center: CGPoint(x: numbers[2] / 100, y: 1 - numbers[3] / 100))
     }
 
