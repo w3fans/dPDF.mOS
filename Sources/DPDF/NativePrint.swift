@@ -73,10 +73,11 @@ final class NativePrint {
     private let recentPrinter: RecentPrinter?
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
-         recentPrinter: RecentPrinter? = nil) throws {
+         recentPrinter: RecentPrinter? = nil, reviewState: ReviewState? = nil) throws {
         let document = try opened.documentForPrinting()
         let count = document.pageCount
         let selected = try pages.indices(count: count)
+        if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
         if !fit {
             for index in selected {
                 var unit: CGPDFReal = 1

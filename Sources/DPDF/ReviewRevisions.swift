@@ -469,6 +469,21 @@ final class ReviewRevisions {
         if checkpointChanges, changedState, hasDraft { didChangeDraft?() }
     }
 
+    static func prepareForPrint(_ document: PDFDocument, state: ReviewState) throws {
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
+        try setPrintVisibility(of: review.annotations, state: state)
+    }
+
+    private static func setPrintVisibility(of annotations: [Managed], state: ReviewState) throws {
+        for item in annotations {
+            let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+            let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
+            guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
+                throw ReviewError.outputUnavailable
+            }
+        }
+    }
+
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
                           protecting additional: [PDFSource], including authoring: ReviewRevisions? = nil,
                           marks: [PlacedPDFMark] = []) throws {
@@ -490,13 +505,7 @@ final class ReviewRevisions {
         let generated = try review.prepareAnnotations(for: draft, in: document)
         for item in generated { item.page.addAnnotation(item.annotation) }
         let identifiers = try PDFMark.add(marks, to: document)
-        for item in retained + generated {
-            let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
-            let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
-            guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
-                throw ReviewError.outputUnavailable
-            }
-        }
+        try setPrintVisibility(of: retained + generated, state: state)
         guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
         let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount)
         let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)

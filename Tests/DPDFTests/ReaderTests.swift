@@ -499,6 +499,57 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
     }
 
+    func testNativePrintUsesReviewFilterAndPreservesSourceAndForeignAnnotations() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("review.pdf")
+        let workspaceID = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let metadata = """
+            {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":true,"filter":"all",
+             "revisions":[{"id":1,"label":"Revision 1"}],
+             "remarks":[{"id":1,"page":0,"revision":1,"kind":"highlight",
+             "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review highlight"}]}
+            """
+        let bytes = fixture(pages: 1, reviewMetadata: metadata, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Highlight /Rect [65 580 205 640] /QuadPoints [65 640 205 640 65 580 205 580] /C [1 0 0] /F 4 /NM (dpdf-review:\(workspaceID):1) /Contents (Review highlight) >>",
+            "<< /Type /Annot /Subtype /Highlight /Rect [250 580 390 640] /QuadPoints [250 640 390 640 250 580 390 580] /C [0 0 1] /F 4 /NM (foreign) /Contents (Foreign highlight) >>",
+        ]])
+        try bytes.write(to: path)
+        let opened = try OpenedPDF(url: path)
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        func printColors(visible: Bool) throws -> (red: Int, blue: Int) {
+            let state = ReviewState(current: 1, visible: visible, filter: .all)
+            let job = try NativePrint(opened: opened, pages: .all, fit: true, info: info, reviewState: state)
+            let destination = directory.file(visible ? "shown.pdf" : "hidden.pdf")
+            try job.run(protecting: [opened.source]) { destination }
+            let printed = try XCTUnwrap(PDFDocument(url: destination))
+            let page = try XCTUnwrap(printed.page(at: 0))
+            XCTAssertTrue(page.string?.contains("clause 1") == true)
+            let rendered = page.thumbnail(of: CGSize(width: 260, height: 330), for: .mediaBox)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(rendered.tiffRepresentation)))
+            var red = 0
+            var blue = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) {
+                        if color.redComponent > color.blueComponent + 0.1 { red += 1 }
+                        if color.blueComponent > color.redComponent + 0.1 { blue += 1 }
+                    }
+                }
+            }
+            return (red, blue)
+        }
+        let shown = try printColors(visible: true)
+        let hidden = try printColors(visible: false)
+        XCTAssertGreaterThan(shown.red, 50)
+        XCTAssertEqual(hidden.red, 0)
+        XCTAssertGreaterThan(shown.blue, 50)
+        XCTAssertEqual(hidden.blue, shown.blue)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        XCTAssertTrue(try XCTUnwrap(opened.document.page(at: 0)?.annotations).allSatisfy(\.shouldPrint))
+    }
+
     func testNativePrintDialogCancelsWithoutDelivering() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

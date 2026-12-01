@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m8 - 2026-12-01
+
+- Honor the current review filter in native print output. Ask users to export unsaved review drafts before printing or editing pages.
+
 ## 0.1.58-m7 - 2026-12-01
 
 - Recover review-only drafts and drafts with signatures or stamps. Checkpoints retain the captured source and review visibility settings.

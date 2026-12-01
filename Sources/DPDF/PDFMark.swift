@@ -15,7 +15,7 @@ enum PDFMarkError: LocalizedError {
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
         case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 1 to 100 percent."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
-        case .draftsRequireExport: return "Save a marked copy before printing or editing pages."
+        case .draftsRequireExport: return "Export the PDF drafts before printing or editing pages."
         case .draftsTooLarge: return "The draft image limit is 64 MiB per document. Export the current draft or use a smaller image."
         }
     }

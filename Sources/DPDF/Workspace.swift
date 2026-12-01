@@ -399,8 +399,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func printDocument() {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
-        guard active.marks.isEmpty else {
-            presentError("Unsaved marks", error: PDFMarkError.draftsRequireExport)
+        guard active.marks.isEmpty, !active.hasReviewDraft else {
+            presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
             return
         }
         modalInProgress = true
@@ -434,8 +434,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             default: pages = .all
             }
             do {
+                let reviewState = active.hasReview ? try? active.review.get().state : nil
                 let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
-                                            recentPrinter: RecentPrinter())
+                                            recentPrinter: RecentPrinter(), reviewState: reviewState)
                 guard print.chooseDestination() else { return }
                 try print.run(protecting: tabs.map { $0.opened.source }) {
                     let panel = NSSavePanel()
@@ -461,8 +462,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func editPages() {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
-        guard active.marks.isEmpty else {
-            presentError("Unsaved marks", error: PDFMarkError.draftsRequireExport)
+        guard active.marks.isEmpty, !active.hasReviewDraft else {
+            presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
             return
         }
         let original = active.opened
