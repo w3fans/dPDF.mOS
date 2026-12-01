@@ -4,8 +4,9 @@ import PDFKit
 // A presentation PDF has physical points on every page. All document writes
 // still use the original snapshot, with the original page coordinate system.
 enum PhysicalPDF {
-    static func prepare(_ bytes: Data, document: PDFDocument, tool: URL) throws -> (PDFDocument, [CGFloat])? {
-        guard !document.isEncrypted, let original = document.documentRef else { return nil }
+    static func prepare(_ bytes: Data, document: PDFDocument, tool: URL, password: String?) throws
+        -> (PDFDocument, [CGFloat])? {
+        guard !document.isLocked, let original = document.documentRef else { return nil }
         let units = (0..<original.numberOfPages).map { unit(of: original.page(at: $0 + 1)) }
         guard let first = units.first, units.contains(where: { $0 != first }) else { return nil }
 
@@ -14,17 +15,23 @@ enum PhysicalPDF {
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: scratch) }
         let source = scratch.appendingPathComponent("source.pdf")
-        let structure = scratch.appendingPathComponent("structure.json")
-        try bytes.write(to: source)
-        guard fm.createFile(atPath: structure.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw PageEditError.assemblyFailed
+        let jsonLimit = 64 * 1024 * 1024
+        let inspect = ["--json", "--json-stream-data=none", "--json-key=pages", "--json-key=qpdf", source.path]
+        let jsonBytes: Data
+        try write(bytes, to: source)
+        if document.isEncrypted {
+            jsonBytes = try ProtectedPDF.run(tool, arguments: inspect, password: password ?? "", outputLimit: jsonLimit)
+        } else {
+            let structure = scratch.appendingPathComponent("structure.json")
+            try write(Data(), to: structure)
+            let handle = try FileHandle(forWritingTo: structure)
+            defer { try? handle.close() }
+            try PageAssembly.run(tool, arguments: inspect, stdout: handle)
+            let size = try structure.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...jsonLimit).contains(size) else { throw PageEditError.assemblyFailed }
+            jsonBytes = try Data(contentsOf: structure)
         }
-        let handle = try FileHandle(forWritingTo: structure)
-        defer { try? handle.close() }
-        try PageAssembly.run(tool, arguments: ["--json", "--json-stream-data=none", source.path], stdout: handle)
-        let size = try structure.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (1...64 * 1024 * 1024).contains(size),
-              let json = try JSONSerialization.jsonObject(with: Data(contentsOf: structure)) as? [String: Any],
+        guard let json = try JSONSerialization.jsonObject(with: jsonBytes) as? [String: Any],
               let pages = json["pages"] as? [[String: Any]], pages.count == units.count,
               let qpdf = json["qpdf"] as? [[String: Any]], qpdf.count == 2,
               let maxObject = qpdf[0]["maxobjectid"] as? Int, (1...10_000_000).contains(maxObject) else {
@@ -44,11 +51,22 @@ enum PhysicalPDF {
 
         let patch = scratch.appendingPathComponent("geometry.json")
         let result = scratch.appendingPathComponent("appearance.pdf")
-        try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], editor.changes]]).write(to: patch)
-        try PageAssembly.run(tool, arguments: [source.path, "--update-from-json=" + patch.path,
-                                               "--stream-data=preserve", "--object-streams=preserve", result.path])
-        guard let presentation = PDFDocument(data: try Data(contentsOf: result)), presentation.pageCount == units.count,
-              !presentation.isEncrypted else { throw PageEditError.assemblyFailed }
+        try write(JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], editor.changes]]), to: patch)
+        let update = [source.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
+                      "--object-streams=preserve", result.path]
+        if document.isEncrypted {
+            _ = try ProtectedPDF.run(tool, arguments: update, password: password ?? "", outputLimit: 0)
+        } else {
+            try PageAssembly.run(tool, arguments: update)
+        }
+        guard let presentation = PDFDocument(data: try Data(contentsOf: result)),
+              presentation.isEncrypted == document.isEncrypted else { throw PageEditError.assemblyFailed }
+        if presentation.isLocked {
+            guard presentation.unlock(withPassword: password ?? "") else { throw PageEditError.assemblyFailed }
+        }
+        guard !presentation.isLocked, presentation.pageCount == units.count,
+              presentation.permissionsStatus == document.permissionsStatus,
+              presentation.accessPermissions == document.accessPermissions else { throw PageEditError.assemblyFailed }
         for index in units.indices where units[index] != 1 {
             guard let page = presentation.page(at: index)?.pageRef,
                   let previous = original.page(at: index + 1),
@@ -60,6 +78,12 @@ enum PhysicalPDF {
             }
         }
         return (presentation, units)
+    }
+
+    private static func write(_ bytes: Data, to url: URL) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: bytes, attributes: [.posixPermissions: 0o600]) else {
+            throw PageEditError.assemblyFailed
+        }
     }
 
     static func unit(of page: CGPDFPage?) -> CGFloat {

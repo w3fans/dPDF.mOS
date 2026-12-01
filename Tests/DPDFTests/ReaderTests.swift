@@ -1049,6 +1049,53 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(spread.view.scaleFactor, 2, accuracy: 0.001)
     }
 
+    func testEncryptedMixedPhysicalPDFPreservesPasswordsPermissionsAndSavedBytes() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let input = directory.file("mixed.pdf")
+        let encrypted = directory.file("protected-mixed.pdf")
+        try fixture(pages: 3, rotations: true, physicalUnits: [0.5, 1, 2]).write(to: input)
+        try PageAssembly.run(tool, arguments: ["--encrypt", "fixture-reader", "fixture-owner", "256",
+                                              "--print=none", "--modify=none", "--extract=n", "--",
+                                              input.path, encrypted.path])
+        let bytes = try Data(contentsOf: encrypted)
+        for password in ["fixture-reader", "fixture-owner"] {
+            let opened = try OpenedPDF(url: encrypted, protectedPDFTool: tool)
+            XCTAssertTrue(opened.document.isLocked)
+            opened.prepareReaderPresentation()
+            XCTAssertTrue(opened.presentationUnits.isEmpty)
+            XCTAssertFalse(opened.unlock(withPassword: "wrong"))
+            XCTAssertTrue(opened.unlock(withPassword: password))
+            let expected = opened.document
+            let permissions = expected.accessPermissions
+            let status = expected.permissionsStatus
+            if password == "fixture-reader" {
+                XCTAssertFalse(expected.allowsPrinting)
+                XCTAssertFalse(expected.allowsCopying)
+                XCTAssertFalse(expected.allowsCommenting)
+            }
+            opened.prepareReaderPresentation()
+            XCTAssertFalse(opened.document === expected)
+            XCTAssertEqual(opened.presentationUnits, [0.5, 1, 2])
+            XCTAssertTrue(opened.document.isEncrypted)
+            XCTAssertFalse(opened.document.isLocked)
+            XCTAssertEqual(opened.document.permissionsStatus, status)
+            XCTAssertEqual(opened.document.accessPermissions, permissions)
+            XCTAssertEqual(try XCTUnwrap(opened.document.page(at: 0)).bounds(for: .cropBox).width,
+                           288, accuracy: 0.1)
+            XCTAssertEqual(opened.document.findString("clause 3").count, 1)
+            if password == "fixture-reader" {
+                XCTAssertThrowsError(try opened.documentForPrinting())
+                XCTAssertThrowsError(try opened.documentForAnnotationPreview())
+            }
+            let copy = directory.file(password + ".pdf")
+            try opened.saveAs(copy)
+            XCTAssertEqual(try Data(contentsOf: copy), bytes)
+            XCTAssertTrue(try XCTUnwrap(PDFDocument(url: copy)).isLocked)
+        }
+        XCTAssertEqual(try Data(contentsOf: encrypted), bytes)
+    }
+
     func testMixedPhysicalPDFKeepsNativeLayoutTextLinksAndOriginalEditCoordinates() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m12 - 2026-12-01
+
+- Apply physical page scaling to password-protected mixed-unit PDFs with qpdf installed. Preserve encryption, the reader’s access permissions, and the original bytes in Save As.
+
 ## 0.1.59-m11 - 2026-12-01
 
 - Display mixed-unit pages at their physical sizes in Continuous and Two Pages with qpdf installed. Keep text, internal links, and edit coordinates aligned.

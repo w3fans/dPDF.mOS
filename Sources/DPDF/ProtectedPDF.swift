@@ -32,7 +32,6 @@ enum ProtectedPDF {
 
     static func decrypt(_ encrypted: Data, password: String, tool: URL?) throws -> Data {
         guard encrypted.count <= limit else { throw ProtectedPDFError.sizeLimit }
-        guard canSendPassword(password) else { throw ProtectedPDFError.invalidPassword }
         let files = FileManager.default
         guard let executable = tool ?? installedTool else { throw ProtectedPDFError.toolUnavailable }
 
@@ -44,9 +43,17 @@ enum ProtectedPDF {
             throw ProtectedPDFError.decryptionFailed
         }
 
+        let result = try run(executable, arguments: ["--decrypt", "--stream-data=preserve", input.path, "-"],
+                             password: password, outputLimit: limit)
+        guard result.starts(with: Data("%PDF-".utf8)) else { throw ProtectedPDFError.decryptionFailed }
+        return result
+    }
+
+    static func run(_ tool: URL, arguments: [String], password: String, outputLimit: Int) throws -> Data {
+        guard canSendPassword(password) else { throw ProtectedPDFError.invalidPassword }
         let command = Process()
-        command.executableURL = executable
-        command.arguments = ["--password-file=-", "--decrypt", "--stream-data=preserve", input.path, "-"]
+        command.executableURL = tool
+        command.arguments = ["--password-file=-"] + arguments
         let secret = Pipe()
         let output = Pipe()
         let writer = secret.fileHandleForWriting
@@ -84,11 +91,11 @@ enum ProtectedPDF {
         var result = Data()
         let reader = output.fileHandleForReading
         while let block = try reader.read(upToCount: 64 * 1024), !block.isEmpty {
-            guard block.count <= limit - result.count else { throw ProtectedPDFError.sizeLimit }
+            guard block.count <= outputLimit - result.count else { throw ProtectedPDFError.sizeLimit }
             result.append(block)
         }
         command.waitUntilExit()
-        guard command.terminationStatus == 0, result.starts(with: Data("%PDF-".utf8)) else {
+        guard command.terminationStatus == 0 else {
             throw ProtectedPDFError.decryptionFailed
         }
         return result

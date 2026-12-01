@@ -40,9 +40,10 @@ final class OpenedPDF {
     }
 
     func prepareReaderPresentation() {
-        guard !attemptedPresentation else { return }
+        guard !attemptedPresentation, !document.isLocked else { return }
         attemptedPresentation = true
-        guard let tool = assemblyTool, let prepared = try? PhysicalPDF.prepare(snapshot, document: document, tool: tool) else {
+        guard let tool = assemblyTool,
+              let prepared = try? PhysicalPDF.prepare(snapshot, document: document, tool: tool, password: password) else {
             return
         }
         document = prepared.0
