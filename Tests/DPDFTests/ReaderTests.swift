@@ -1064,6 +1064,64 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    func testNativePageReorderPanelExportsPreviewedOrderAndKeepsSource() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("source.pdf")
+        let bytes = fixture(pages: 4, rotations: true)
+        try bytes.write(to: source)
+        let opened = try OpenedPDF(url: source)
+        let panel = PageReorderPanel(document: opened.document)
+        XCTAssertFalse(panel.applyTypedOrder("4,1,1,3"))
+        XCTAssertEqual(panel.order, [1, 2, 3, 4])
+        XCTAssertTrue(panel.applyTypedOrder("4, 1, 3, 2"))
+        XCTAssertTrue(panel.movePage(4, before: 4))
+        XCTAssertEqual(panel.order, [1, 3, 2, 4])
+        XCTAssertTrue(panel.movePage(3, before: 0))
+        XCTAssertEqual(panel.order, [3, 1, 2, 4])
+        XCTAssertFalse(panel.movePage(3, before: -1))
+        XCTAssertFalse(panel.movePage(3, before: 5))
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let accept = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let content = NSApp.modalWindow?.contentView else {
+                XCTFail("Expected the native page reorder panel")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            let controls = views(in: content)
+            let buttons = controls.compactMap { $0 as? NSButton }
+            guard let table = controls.compactMap({ $0 as? NSTableView }).first,
+                  let reset = buttons.first(where: { $0.title == "Reset Order" }),
+                  let move = buttons.first(where: { $0.title == "Move Up" }),
+                  let next = buttons.first(where: { $0.title == "Continue" }) else {
+                XCTFail("Expected reorder controls")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            XCTAssertEqual(table.numberOfRows, 4)
+            reset.performClick(nil)
+            XCTAssertEqual(panel.order, [1, 2, 3, 4])
+            table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+            move.performClick(nil)
+            XCTAssertEqual(panel.order, [1, 3, 2, 4])
+            next.performClick(nil)
+        }
+        RunLoop.main.add(accept, forMode: .modalPanel)
+        defer { accept.invalidate() }
+        let order = try XCTUnwrap(panel.run(currentPage: 3, typedOrder: nil))
+        let output = directory.file("reordered.pdf")
+        try PageEdit(mode: .reorder, pages: order, sourcePages: "", inputs: [])
+            .write(opened, to: output, protecting: [])
+        let result = try OpenedPDF(url: output)
+        for (index, original) in [1, 3, 2, 4].enumerated() {
+            let page = try XCTUnwrap(result.document.page(at: index))
+            XCTAssertTrue(page.string?.contains("clause \(original)") == true)
+            XCTAssertEqual(page.rotation, (original - 1) * 90)
+        }
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
     func testNativePageEditsPreserveOriginalsAndUntouchedContent() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 10, arguments: ["--crop"])

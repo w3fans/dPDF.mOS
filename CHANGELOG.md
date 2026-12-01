@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m17 - 2026-12-01
+
+- Preview page order by dragging numbered thumbnails, using move buttons, or typing the order before exporting a separate copy.
+
 ## 0.1.58-m16 - 2026-12-01
 
 - Add signatures, stamps, and review remarks to unlocked PDFs that allow commenting. Recover protected drafts by entering the PDF password again.

@@ -586,6 +586,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let mode = PageEditMode.allCases[action.indexOfSelectedItem]
+        var selectedPages = pages.stringValue
+        if mode == .reorder {
+            let typed = selectedPages == String(current) ? nil : selectedPages
+            guard let order = PageReorderPanel(document: original.document).run(currentPage: current, typedOrder: typed)
+            else { return }
+            selectedPages = order
+        }
         guard confirmEditedCopy(of: original) else { return }
         do {
             var inputs: [PageInput] = []
@@ -600,7 +607,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = original.url.deletingPathExtension().lastPathComponent + " edited.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
-            let edit = PageEdit(mode: mode, pages: pages.stringValue, sourcePages: incoming.stringValue, inputs: inputs)
+            let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: incoming.stringValue, inputs: inputs)
             try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source },
                            allowUnencryptedOutput: original.document.isEncrypted)
             active.savedCopy = destination

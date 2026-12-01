@@ -47,6 +47,16 @@ struct PageEdit {
     let sourcePages: String
     let inputs: [PageInput]
 
+    static func pageOrder(_ text: String, count: Int) throws -> [Int] {
+        guard count > 0 else { throw PageEditError.invalidOrder }
+        let fields = text.split(separator: ",", omittingEmptySubsequences: false)
+        let order = fields.compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard fields.count == count, order.count == count, Set(order) == Set(1...count) else {
+            throw PageEditError.invalidOrder
+        }
+        return order
+    }
+
     func write(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
                allowUnencryptedOutput: Bool = false) throws {
         let protected = [source.source] + inputs.map(\.source) + additional
@@ -68,11 +78,7 @@ struct PageEdit {
                 for index in removed.reversed() { document.removePage(at: index) }
             }
         case .reorder:
-            let fields = pages.split(separator: ",", omittingEmptySubsequences: false)
-            let order = fields.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-            guard fields.count == count, order.count == count, Set(order) == Set(1...count) else {
-                throw PageEditError.invalidOrder
-            }
+            let order = try Self.pageOrder(pages, count: count)
             var originals = Array(0..<count)
             var positions = originals
             for (output, page) in order.enumerated() {

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.58.
 
-The current Mac preview is `v0.1.58-m16`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.58-m17`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -51,6 +51,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   PDFs that allow page assembly when qpdf is installed (`brew install qpdf`).
   The editor asks before saving an unencrypted copy. Use an unencrypted PDF
   for inserted pages. Page editing requires a source without dPDF review revisions.
+  **Reorder Pages** previews the output order. Drag thumbnails between rows,
+  use the move buttons, or type an order and press Return. Reset restores
+  the original order and Cancel discards the preview.
 - On the target page, choose **File → Marks** for a PNG or JPEG, or
   **Edit → Paste Signature or Stamp** for an image copied to the clipboard.
   Click the preview, drag a mark, or enter its position. Drag its handle to resize,
