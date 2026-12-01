@@ -708,6 +708,52 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testReaderPreferencesReopenWithLayoutSidebarAppearanceAndPrintScaling() throws {
+        _ = NSApplication.shared
+        let suite = "dPDF-ReaderPreferences-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        try fixture(pages: 2).write(to: input)
+        let workspace = Workspace(preferences: defaults)
+        workspace.openFiles([input, input])
+        defer { workspace.window.orderOut(nil) }
+        let first = try XCTUnwrap(workspace.tabs.first)
+        let current = try XCTUnwrap(workspace.active)
+        workspace.setReadingLayout(.twoUp)
+        XCTAssertEqual(first.view.displayMode, .singlePageContinuous)
+        XCTAssertEqual(current.view.displayMode, .twoUp)
+        workspace.toggleSidebar()
+        workspace.rememberPrintScaling(fit: false)
+        let dark = NSMenuItem(title: "Dark", action: #selector(Workspace.changeAppearance(_:)), keyEquivalent: "")
+        dark.representedObject = ReaderAppearance.dark.rawValue
+        workspace.changeAppearance(dark)
+
+        let relaunched = Workspace(preferences: defaults)
+        relaunched.openFiles([input])
+        defer { relaunched.window.orderOut(nil) }
+        XCTAssertEqual(relaunched.active?.view.displayMode, .twoUp)
+        XCTAssertFalse(relaunched.preferredPrintFit)
+        XCTAssertEqual(relaunched.window.appearance?.name, .darkAqua)
+        XCTAssertTrue(relaunched.validateMenuItem(dark))
+        XCTAssertEqual(dark.state, .on)
+        let sidebar = NSMenuItem(title: "Sidebar", action: #selector(Workspace.toggleSidebar), keyEquivalent: "")
+        XCTAssertTrue(relaunched.validateMenuItem(sidebar))
+        XCTAssertEqual(sidebar.state, .off)
+        XCTAssertEqual(Set(defaults.persistentDomain(forName: suite)?.keys.map { $0 } ?? []),
+                       ["ReaderLayout", "ReaderSidebarVisible", "ReaderAppearance", "PrintFitsPaper"])
+        defaults.set(999, forKey: "ReaderLayout")
+        defaults.set("Future setting", forKey: "ReaderAppearance")
+        let future = Workspace(preferences: defaults)
+        future.openFiles([input])
+        defer { future.window.orderOut(nil) }
+        XCTAssertEqual(future.active?.view.displayMode, .singlePageContinuous)
+        XCTAssertNil(future.window.appearance)
+        XCTAssertEqual(defaults.integer(forKey: "ReaderLayout"), 999)
+        XCTAssertEqual(defaults.string(forKey: "ReaderAppearance"), "Future setting")
+    }
+
     func testNativeFileDialogsCanCancelWithoutChangingOpenDocument() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

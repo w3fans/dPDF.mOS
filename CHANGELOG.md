@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m14 - 2026-12-01
+
+- Remember the reader layout, sidebar visibility, appearance, and print scaling between launches.
+
 ## 0.1.58-m13 - 2026-12-01
 
 - Quick Print can send selected pages from an unlocked password-protected PDF when printing is allowed. Print preparation rasterizes copy-restricted or low-resolution pages.

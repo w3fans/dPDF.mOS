@@ -2,6 +2,20 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
+enum ReaderAppearance: String, CaseIterable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 private struct MarkPlacementInput {
     let prepared: CGImage
     let archived: CGImage?
@@ -11,6 +25,11 @@ private struct MarkPlacementInput {
 }
 
 final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    private static let layoutModes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp]
+    private let preferences: UserDefaults?
+    private var preferredLayout: PDFDisplayMode = .singlePageContinuous
+    private var readerAppearance: ReaderAppearance = .system
+    private(set) var preferredPrintFit = true
     let window = ReaderWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -55,11 +74,24 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var pendingFiles: [URL] = []
     private var openingFiles = false
 
-    override init() {
+    override convenience init() { self.init(preferences: nil) }
+
+    init(preferences: UserDefaults?) {
+        self.preferences = preferences
         super.init()
+        if let preferences {
+            sidebarVisible = preferences.object(forKey: "ReaderSidebarVisible") as? Bool ?? true
+            preferredPrintFit = preferences.object(forKey: "PrintFitsPaper") as? Bool ?? true
+            readerAppearance = preferences.string(forKey: "ReaderAppearance").flatMap(ReaderAppearance.init) ?? .system
+            if let stored = preferences.object(forKey: "ReaderLayout") as? NSNumber,
+               let layout = PDFDisplayMode(rawValue: stored.intValue), Self.layoutModes.contains(layout) {
+                preferredLayout = layout
+            }
+        }
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.title = "dPDF"
+        window.appearance = readerAppearance.appearance
         window.contentMinSize = NSSize(width: 700, height: 440)
         window.center()
         window.workspace = self
@@ -242,6 +274,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             throw PDFError.invalidDocument
         }
         let tab = ReaderTab(opened, recoveryID: recoveryID)
+        if tab.view.displayMode != preferredLayout { tab.setLayout(preferredLayout) }
         if !recoveredMarks.isEmpty { try tab.restoreMarks(recoveredMarks) }
         if let recoveredReview { try tab.restoreReview(recoveredReview) }
         tab.didChangeDraft = { [weak self, weak tab] in
@@ -418,6 +451,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         ranges.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
         let scaling = NSPopUpButton()
         scaling.addItems(withTitles: ["Fit to Paper", "Actual Size"])
+        scaling.selectItem(at: preferredPrintFit ? 0 : 1)
         let queues = quick ? NSPrinter.printerNames.sorted() : []
         let queue = NSPopUpButton()
         if quick {
@@ -454,15 +488,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             do {
                 let reviewState = active.hasReview ? try? active.review.get().state : nil
+                let fit = scaling.indexOfSelectedItem == 0
                 if quick, let name = queue.titleOfSelectedItem {
-                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
-                                             queue: name, reviewState: reviewState)
+                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: name,
+                                             reviewState: reviewState)
+                    rememberPrintScaling(fit: fit)
                     submitQuickPrint(job, to: name, among: queues)
                     return
                 }
-                let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
+                let print = try NativePrint(opened: active.opened, pages: pages, fit: fit,
                                             recentPrinter: RecentPrinter(), reviewState: reviewState)
                 guard print.chooseDestination() else { return }
+                rememberPrintScaling(fit: fit)
                 try print.run(protecting: tabs.map { $0.opened.source }) {
                     let panel = NSSavePanel()
                     panel.allowedContentTypes = [.pdf]
@@ -1197,13 +1234,34 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc private func changeLayout() {
-        let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp]
-        guard modes.indices.contains(layoutMenu.indexOfSelectedItem) else { return }
-        active?.setLayout(modes[layoutMenu.indexOfSelectedItem])
+        guard Self.layoutModes.indices.contains(layoutMenu.indexOfSelectedItem) else { return }
+        setReadingLayout(Self.layoutModes[layoutMenu.indexOfSelectedItem])
+    }
+
+    func setReadingLayout(_ layout: PDFDisplayMode) {
+        guard Self.layoutModes.contains(layout) else { return }
+        preferredLayout = layout
+        preferences?.set(layout.rawValue, forKey: "ReaderLayout")
+        active?.setLayout(layout)
+    }
+
+    @objc func changeAppearance(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? String, let appearance = ReaderAppearance(rawValue: choice) else {
+            return
+        }
+        readerAppearance = appearance
+        window.appearance = appearance.appearance
+        preferences?.set(appearance.rawValue, forKey: "ReaderAppearance")
+    }
+
+    func rememberPrintScaling(fit: Bool) {
+        preferredPrintFit = fit
+        preferences?.set(fit, forKey: "PrintFitsPaper")
     }
 
     @objc func toggleSidebar() {
         sidebarVisible.toggle()
+        preferences?.set(sidebarVisible, forKey: "ReaderSidebarVisible")
         refreshControls()
     }
 
@@ -1234,8 +1292,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tabStrip.isHidden = !hasDocument
         searchBar.isHidden = !hasDocument || !searchVisible
         if let active {
-            let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp]
-            layoutMenu.selectItem(at: modes.firstIndex(of: active.view.displayMode) ?? 1)
+            layoutMenu.selectItem(at: Self.layoutModes.firstIndex(of: active.view.displayMode) ?? 1)
         }
         refreshPageAndScale()
         refreshFind()
@@ -1259,6 +1316,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(changeAppearance(_:)):
+            menuItem.state = menuItem.representedObject as? String == readerAppearance.rawValue ? .on : .off
+            return true
+        case #selector(toggleSidebar):
+            menuItem.state = sidebarVisible ? .on : .off
+            return active != nil
         case #selector(reviewRevisions), #selector(goToReviewRemark), #selector(exportReviewCopy):
             return !modalInProgress && activeSaves == 0 && active?.hasReview == true
         case #selector(newReviewRevision), #selector(addReviewRemark), #selector(editReviewRemark):

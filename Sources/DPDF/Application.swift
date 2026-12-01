@@ -17,7 +17,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func prepareWorkspace() -> Workspace {
         if let workspace { return workspace }
-        let workspace = Workspace()
+        let workspace = Workspace(preferences: .standard)
         workspace.configureDraftRecovery()
         self.workspace = workspace
         NSApp.mainMenu = makeMenu(for: workspace)
@@ -118,6 +118,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Redo Review Edit", to: view, action: #selector(Workspace.redoReviewEdit), target: workspace)
         add("Toggle Sidebar", to: view, action: #selector(Workspace.toggleSidebar), key: "\u{F70C}",
             modifiers: [], target: workspace)
+        let appearance = submenu("Appearance", in: view)
+        for choice in ReaderAppearance.allCases {
+            let item = add(choice.rawValue, to: appearance, action: #selector(Workspace.changeAppearance(_:)), target: workspace)
+            item.representedObject = choice.rawValue
+        }
         add("Fit Width", to: view, action: #selector(Workspace.fitWidth), key: "0", target: workspace)
         add("Fit Page", to: view, action: #selector(Workspace.fitPage), target: workspace)
         add("Actual Size", to: view, action: #selector(Workspace.actualSize), key: "1", target: workspace)
