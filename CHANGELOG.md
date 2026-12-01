@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m7 - 2026-12-01
+
+- Keep the original JPEG data when a scan fits without rotation or resampling. Calculate the resampling limit from the image’s fitted physical size.
+
 ## 0.1.59-m6 - 2026-12-01
 
 - Assemble edited PDFs in the background and recheck open source files before publishing the copy.

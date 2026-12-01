@@ -1418,6 +1418,63 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: prior), bytes)
     }
 
+    func testQPDFScanReplacementRetainsEligibleJPEGAndResamplesForFittedWidth() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let original = directory.file("source.pdf")
+        try fixture(pages: 3).write(to: original)
+        let opened = try OpenedPDF(url: original, protectedPDFTool: tool)
+
+        func jpeg(width: Int, height: Int, name: String) throws -> (URL, Data) {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.setFillColor(red: 0.8, green: 0.2, blue: 0.15, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let encoded = NSMutableData()
+            let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(encoder, try XCTUnwrap(context.makeImage()),
+                                       [kCGImageDestinationLossyCompressionQuality: 0.31] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(encoder))
+            let path = directory.file(name + ".jpg")
+            try (encoded as Data).write(to: path)
+            return (path, encoded as Data)
+        }
+
+        let (small, smallBytes) = try jpeg(width: 80, height: 50, name: "eligible")
+        let output = directory.file("replacement.pdf")
+        try PageEdit(mode: .replace, pages: "3", sourcePages: "1", inputs: [try PageInput(url: small)])
+            .write(opened, to: output, protecting: [])
+        XCTAssertNotNil(try Data(contentsOf: output).range(of: smallBytes))
+        let replaced = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(replaced.pageCount, 3)
+        XCTAssertEqual(replaced.outlineRoot?.child(at: 0)?.destination?.page, replaced.page(at: 2))
+        XCTAssertEqual(try Data(contentsOf: small), smallBytes)
+
+        let (large, largeBytes) = try jpeg(width: 4096, height: 48, name: "wide")
+        let appended = directory.file("append.pdf")
+        try PageEdit(mode: .append, pages: "", sourcePages: "", inputs: [try PageInput(url: large)])
+            .write(opened, to: appended, protecting: [])
+        XCTAssertNil(try Data(contentsOf: appended).range(of: largeBytes))
+        let result = try XCTUnwrap(PDFDocument(url: appended))
+        let page = try XCTUnwrap(result.page(at: 3)?.pageRef?.dictionary)
+        var resources: CGPDFDictionaryRef?
+        var images: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(page, "Resources", &resources))
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &images))
+        var width = 0
+        CGPDFDictionaryApplyBlock(try XCTUnwrap(images), { _, value, _ in
+            var stream: CGPDFStreamRef?
+            if CGPDFObjectGetValue(value, .stream, &stream), let stream, let dictionary = CGPDFStreamGetDictionary(stream) {
+                var pixels: CGPDFInteger = 0
+                if CGPDFDictionaryGetInteger(dictionary, "Width", &pixels) { width = pixels }
+            }
+            return true
+        }, nil)
+        XCTAssertEqual(Double(width), ceil(595.28 * 300 / 72), accuracy: 1)
+        XCTAssertEqual(try Data(contentsOf: large), largeBytes)
+    }
+
     func testNativeScanReplacementFitsCroppedPageAndProtectsImage() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 2, arguments: ["--crop", "--rotate", "90"])

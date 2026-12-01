@@ -208,6 +208,14 @@ enum PageInput {
 
 struct ImagePageSource {
     private static let byteLimit = 64 * 1024 * 1024
+    private struct ImageInfo {
+        let source: CGImageSource
+        let type: String
+        let width: Int
+        let height: Int
+        let orientation: Int
+    }
+
     let source: PDFSource
     let bytes: Data
 
@@ -222,9 +230,25 @@ struct ImagePageSource {
     }
 
     func editingSnapshot(size: CGSize) throws -> (document: PDFDocument, bytes: Data) {
-        let side = max(size.width, size.height)
-        guard size.width > 0, size.height > 0, side.isFinite else { throw PageEditError.invalidImage }
-        let image = try decodedImage(maxPixels: max(1, Int(min(4096, ceil(side * 300 / 72)))))
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else {
+            throw PageEditError.invalidImage
+        }
+        let info = try Self.inspect(bytes, types: [.png, .jpeg])
+        let sideways = (5...8).contains(info.orientation)
+        let imageWidth = CGFloat(sideways ? info.height : info.width)
+        let imageHeight = CGFloat(sideways ? info.width : info.height)
+        let fit = min(size.width / imageWidth, size.height / imageHeight)
+        let longestSide = max(imageWidth, imageHeight)
+        let pixelLimit = max(1, Int(min(4096, ceil(longestSide * fit * 300 / 72))))
+        let image: CGImage
+        if info.type == UTType.jpeg.identifier, info.orientation == 1, longestSide <= CGFloat(pixelLimit),
+           let provider = CGDataProvider(data: bytes as CFData),
+           let original = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true,
+                                  intent: .defaultIntent) {
+            image = original
+        } else {
+            image = try Self.thumbnail(of: info.source, maxPixels: pixelLimit)
+        }
         var media = CGRect(origin: .zero, size: size)
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
@@ -256,6 +280,10 @@ struct ImagePageSource {
     }
 
     private static func decode(_ bytes: Data, types: [UTType], maxPixels: Int) throws -> CGImage {
+        try thumbnail(of: inspect(bytes, types: types).source, maxPixels: maxPixels)
+    }
+
+    private static func inspect(_ bytes: Data, types: [UTType]) throws -> ImageInfo {
         guard bytes.count <= byteLimit,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
@@ -266,6 +294,11 @@ struct ImagePageSource {
               width > 0, height > 0, width <= 32_000_000 / height else {
             throw PageEditError.invalidImage
         }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return ImageInfo(source: source, type: type, width: width, height: height, orientation: orientation)
+    }
+
+    private static func thumbnail(of source: CGImageSource, maxPixels: Int) throws -> CGImage {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

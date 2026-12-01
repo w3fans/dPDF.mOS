@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.59.
 
-The current Mac preview is `v0.1.59-m6`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.59-m7`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -54,6 +54,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   When qpdf 12 or later is installed, rotation, reorder, extraction, removal,
   insertion, replacement, and append use qpdf to keep the original page
   streams. Bookmarks to a replaced page follow the replacement.
+  JPEG scans carry their original image bytes when they need no rotation or
+  resampling. Large scans are resized for the fitted print area.
   **Reorder Pages** previews the output order. Drag thumbnails between rows,
   use the move buttons, or type an order and press Return. Reset restores
   the original order and Cancel discards the preview.
