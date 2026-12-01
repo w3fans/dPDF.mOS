@@ -33,7 +33,9 @@ SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 
 Native tests cover the 0.1.57 Pages sidebar and saved-mark shortcuts, the
 0.1.56 search-limit boundary and printer choice, and the 0.1.55 page and zoom
-field cancellation on document switches. Review reply isolation and draft
+field cancellation on document switches. High-bit-depth mark exports are
+checked for complete PDF image streams and test-rendered in Poppler.
+Review reply isolation and draft
 recovery retries remain upstream behaviors.
 The primary repository also changed its PDFium pin and Linux and Windows
 publication tooling. The native Mac build uses system PDFKit and its own

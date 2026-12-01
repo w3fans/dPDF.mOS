@@ -872,6 +872,54 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])
+        let original = try OpenedPDF(url: input)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 16,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                                 CGBitmapInfo.byteOrder16Little.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 0.8)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let image = try XCTUnwrap(canvas.makeImage())
+        XCTAssertEqual(image.bitsPerComponent, 16)
+        let mark = PDFMark(image: image, label: "Stamp", widthMM: 37.5, opacity: 0.65,
+                           center: CGPoint(x: 0.5, y: 0.5))
+        let output = directory.file("high-depth-stamp.pdf")
+        try mark.write(original, page: 0, to: output, protecting: [])
+        let exported = try OpenedPDF(url: output)
+        let page = try XCTUnwrap(exported.document.page(at: 0)?.pageRef?.dictionary)
+        var annotations: CGPDFArrayRef?
+        XCTAssertTrue(CGPDFDictionaryGetArray(page, "Annots", &annotations))
+        var annotation: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(try XCTUnwrap(annotations), 0, &annotation))
+        var appearance: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(annotation), "AP", &appearance))
+        var form: CGPDFStreamRef?
+        XCTAssertTrue(CGPDFDictionaryGetStream(try XCTUnwrap(appearance), "N", &form))
+        var resources: CGPDFDictionaryRef?
+        let formDictionary = try XCTUnwrap(CGPDFStreamGetDictionary(try XCTUnwrap(form)))
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(formDictionary, "Resources", &resources))
+        var graphics: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &graphics))
+        var embedded: CGPDFStreamRef?
+        let objects = try XCTUnwrap(graphics)
+        CGPDFDictionaryApplyBlock(objects, { _, value, info in
+            let result = info!.assumingMemoryBound(to: CGPDFStreamRef?.self)
+            CGPDFObjectGetValue(value, .stream, result)
+            return result.pointee == nil
+        }, &embedded)
+        let stream = try XCTUnwrap(embedded)
+        var bits = 0
+        let streamDictionary = try XCTUnwrap(CGPDFStreamGetDictionary(stream))
+        XCTAssertTrue(CGPDFDictionaryGetInteger(streamDictionary, "BitsPerComponent", &bits))
+        XCTAssertEqual(bits, 8)
+        var format = CGPDFDataFormat.raw
+        let bytes = try XCTUnwrap(CGPDFStreamCopyData(stream, &format))
+        XCTAssertEqual(CFDataGetLength(bytes), 40 * 20 * 3)
+    }
+
     func testNativeMarkPanelCompletesCleanupBeforeAccepting() throws {
         _ = NSApplication.shared
         let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1)))

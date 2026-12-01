@@ -69,8 +69,12 @@ struct PDFMark {
         let bounds = CGRect(x: crop.minX + origin.x * crop.width, y: crop.minY + origin.y * crop.height,
                             width: (sideways ? normalized.height : normalized.width) * crop.width,
                             height: (sideways ? normalized.width : normalized.height) * crop.height)
+        // Quartz can emit an incorrectly sized sample stream for 16-bit stamp images.
+        guard let appearance = MarkImageCleanup.pdfCompatibleImage(image) else {
+            throw PDFMarkError.outputUnavailable
+        }
         let identifier = UUID().uuidString
-        let annotation = ImageStamp(mark: self, bounds: bounds, rotation: rotation)
+        let annotation = ImageStamp(image: appearance, mark: self, bounds: bounds, rotation: rotation)
         guard annotation.setValue(identifier, forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) else {
             throw PDFMarkError.outputUnavailable
         }
@@ -88,11 +92,13 @@ struct PDFMark {
 }
 
 private final class ImageStamp: PDFAnnotation {
-    private let mark: PDFMark
+    private let image: CGImage
+    private let opacity: CGFloat
     private let rotation: Int
 
-    init(mark: PDFMark, bounds: CGRect, rotation: Int) {
-        self.mark = mark
+    init(image: CGImage, mark: PDFMark, bounds: CGRect, rotation: Int) {
+        self.image = image
+        self.opacity = mark.opacity
         self.rotation = rotation
         super.init(bounds: bounds, forType: .stamp, withProperties: nil)
         contents = mark.label
@@ -110,8 +116,8 @@ private final class ImageStamp: PDFAnnotation {
         context.saveGState()
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: CGFloat(rotation) * .pi / 180)
-        context.setAlpha(mark.opacity)
-        context.draw(mark.image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
+        context.setAlpha(opacity)
+        context.draw(image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
         context.restoreGState()
     }
 }

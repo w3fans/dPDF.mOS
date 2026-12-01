@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m5 - 2026-12-01
+
+- Fix clipped or incorrectly colored stamp appearances when exporting a high-bit-depth image. The exported PDF contains a complete 8-bit image stream with transparency.
+
 ## 0.1.57-m4 - 2026-12-01
 
 - Discard uncommitted page and zoom text when switching documents, and return keyboard focus to the selected PDF if one of those fields was active.
