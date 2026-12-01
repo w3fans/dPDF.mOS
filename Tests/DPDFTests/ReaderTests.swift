@@ -1811,6 +1811,79 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testReviewRecoveryRestoresReviewOnlyAndMixedDraftsAgainstCapturedSource() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let storage = directory.file("Recovery")
+        let input = directory.file("source.pdf")
+        let source = fixture(pages: 2, rotations: true)
+        try source.write(to: input)
+        let id: UUID
+        do {
+            let recovery = try DraftRecovery(root: storage)
+            let workspace = Workspace()
+            workspace.draftRecovery = recovery
+            workspace.openFiles([input])
+            defer { workspace.window.orderOut(nil) }
+            let tab = try XCTUnwrap(workspace.active)
+            id = tab.recoveryID
+            let review = try tab.review.get()
+            let page = try XCTUnwrap(tab.opened.document.page(at: 1))
+            try review.addRevision(label: "Pending", to: tab.view)
+            try review.addRemark(kind: .note, text: "Recovered note", rectangle: CGRect(x: 125, y: 430, width: 24, height: 24),
+                                 on: page, to: tab.view)
+            review.apply(ReviewState(current: 2, visible: true, filter: .selected([2])), to: tab.view)
+            func wait(forMarkCount count: Int) throws {
+                let deadline = Date().addingTimeInterval(6)
+                while Date() < deadline {
+                    if let (_, marks, review) = try? recovery.load(id), marks.count == count, review != nil { return }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                }
+                XCTFail(recovery.status() ?? "The PDF draft never reached the private checkpoint")
+            }
+            try wait(forMarkCount: 0)
+            let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            canvas.setFillColor(NSColor.systemRed.cgColor)
+            canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+            let stamp = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29,
+                                heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+            try tab.addMark(stamp, pageIndex: 1, sourcePage: page, protecting: [])
+            try wait(forMarkCount: 1)
+            tab.undoMark()
+            try wait(forMarkCount: 0)
+            tab.redoMark()
+            try wait(forMarkCount: 1)
+            workspace.draftRecovery = nil
+        }
+
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: input, options: .atomic)
+        let recovery = try DraftRecovery(root: storage)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        let restored = try workspace.restoreDraft(id, from: recovery)
+        let review = try restored.review.get()
+        XCTAssertEqual(restored.opened.snapshot, source)
+        XCTAssertEqual(restored.marks.count, 1)
+        XCTAssertEqual(review.revisions.map(\.label), ["Revision 1", "Pending"])
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Recovered note"])
+        XCTAssertEqual(review.state.filter, .selected([2]))
+        XCTAssertFalse(review.canUndo)
+        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: input))
+        XCTAssertEqual(try recovery.entries().map(\.id), [id])
+        let output = directory.file("recovered.pdf")
+        try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output)
+        XCTAssertTrue(try recovery.entries().isEmpty)
+        let opened = try OpenedPDF(url: output)
+        XCTAssertEqual(opened.document.page(at: 1)?.annotations.map(\.type), ["Text", "Stamp"])
+        XCTAssertEqual(try ReviewRevisions(document: opened.document).visibleRemarks.map(\.text), ["Recovered note"])
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
+    }
+
     func testNativeReviewAuthoringExportsRemarksAndRevisionsWithoutChangingSources() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -1831,7 +1904,6 @@ final class ReaderTests: XCTestCase {
         workspace.window.displayIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let page = try XCTUnwrap(tab.opened.document.page(at: 1))
-        tab.reviewWasOpened = true
         let review = try tab.review.get()
         try review.addRevision(label: "Révision de contrôle", to: tab.view)
         XCTAssertEqual(review.state.current, 2)

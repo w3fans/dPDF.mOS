@@ -1,7 +1,7 @@
 import AppKit
 import PDFKit
 
-enum ReviewFilter: Equatable, Decodable {
+enum ReviewFilter: Equatable, Codable {
     case all
     case current
     case selected([Int])
@@ -20,9 +20,20 @@ enum ReviewFilter: Equatable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey { case selected }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .all, .current:
+            var value = encoder.singleValueContainer()
+            try value.encode(self == .all ? "all" : "current")
+        case .selected(let revisions):
+            var value = encoder.container(keyedBy: CodingKeys.self)
+            try value.encode(revisions, forKey: .selected)
+        }
+    }
 }
 
-struct ReviewState: Equatable {
+struct ReviewState: Equatable, Codable {
     var current: Int
     var visible: Bool
     var filter: ReviewFilter
@@ -122,20 +133,26 @@ final class ReviewRevisions {
         let isRoot: Bool
     }
 
-    private struct Placement: Equatable {
+    private struct Placement: Equatable, Codable {
         var remark: Metadata.Remark
         let rectangle: CGRect
     }
 
-    private struct Draft: Equatable {
+    private struct Draft: Equatable, Codable {
         var revisions: [Revision] = []
         var placements: [Placement] = []
         var edits: [Int: Edit] = [:]
     }
 
-    private enum Edit: Equatable {
+    private enum Edit: Equatable, Codable {
         case text(String)
         case remove
+    }
+
+    private struct Checkpoint: Codable {
+        let workspace: UUID
+        let state: ReviewState
+        let draft: Draft
     }
 
     private static let key = "dPDFReview"
@@ -155,6 +172,7 @@ final class ReviewRevisions {
     private var draftLocations: [RemarkLocation] = []
     private var undo: [Draft] = []
     private var redo: [Draft] = []
+    var didChangeDraft: (() -> Void)?
     var hasDraft: Bool { draft != Draft() }
     var canUndo: Bool { !undo.isEmpty }
     var canRedo: Bool { !redo.isEmpty }
@@ -337,6 +355,34 @@ final class ReviewRevisions {
         redo.removeAll()
     }
 
+    func checkpoint() throws -> Data? {
+        guard hasDraft, let workspace = workspaceID else { return nil }
+        return try JSONEncoder().encode(Checkpoint(workspace: workspace, state: state, draft: draft))
+    }
+
+    static func restoreCheckpoint(_ data: Data, in view: PDFView) throws -> ReviewRevisions {
+        let saved = try JSONDecoder().decode(Checkpoint.self, from: data)
+        guard let document = view.document, saved.draft != Draft(), !document.isEncrypted,
+              document.allowsDocumentAssembly, document.allowsCommenting else { throw DraftRecoveryError.invalid }
+        let review = try ReviewRevisions(document: document, newWorkspace: saved.workspace)
+        let rootIDs = Set(review.locations.map(\.id))
+        guard review.workspaceID == saved.workspace, Set(saved.draft.edits.keys).isSubset(of: rootIDs),
+              saved.draft.placements.allSatisfy({ placement in
+                  guard !review.sourceRemarkIDs.contains(placement.remark.id),
+                        let page = document.page(at: placement.remark.page) else { return false }
+                  let rect = placement.rectangle
+                  guard !rect.isEmpty, [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite),
+                        page.bounds(for: .cropBox).contains(rect) else { return false }
+                  let normalized = ReviewGeometry(rectangle: rect, on: page).normalized
+                  let bounds = placement.remark.bounds
+                  return abs(bounds.x - normalized.minX) < 0.00001 && abs(bounds.y - normalized.minY) < 0.00001
+                      && abs(bounds.width - normalized.width) < 0.00001
+                      && abs(bounds.height - normalized.height) < 0.00001
+              }) else { throw DraftRecoveryError.invalid }
+        try review.replaceDraft(saved.draft, state: saved.state, in: view)
+        return review
+    }
+
     private func compatibleState(for draft: Draft) -> ReviewState {
         var adjusted = state
         let revisions = originalRevisions + draft.revisions
@@ -371,14 +417,16 @@ final class ReviewRevisions {
             }
             changed.insert(item.page)
         }
+        let changedDraft = draft != next
         draft = next
         draftAnnotations = newAnnotations
         draftLocations = zip(next.placements, newAnnotations).map { placed, item in
             RemarkLocation(id: placed.remark.id, page: item.page, pageNumber: placed.remark.page + 1, revision: item.revision,
                            kind: placed.remark.kind.annotationType, bounds: item.annotation.bounds, text: placed.remark.text)
         }
-        apply(state, to: view)
+        apply(state, to: view, checkpointChanges: false)
         for page in changed { view.annotationsChanged(on: page) }
+        if changedDraft { didChangeDraft?() }
     }
 
     private func prepareAnnotations(for draft: Draft, in document: PDFDocument) throws -> [Managed] {
@@ -405,7 +453,8 @@ final class ReviewRevisions {
         }
     }
 
-    func apply(_ state: ReviewState, to view: PDFView) {
+    func apply(_ state: ReviewState, to view: PDFView, checkpointChanges: Bool = true) {
+        let changedState = self.state != state
         self.state = state
         var changed = Set<PDFPage>()
         for item in annotations + draftAnnotations {
@@ -417,6 +466,7 @@ final class ReviewRevisions {
             }
         }
         for page in changed { view.annotationsChanged(on: page) }
+        if checkpointChanges, changedState, hasDraft { didChangeDraft?() }
     }
 
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,

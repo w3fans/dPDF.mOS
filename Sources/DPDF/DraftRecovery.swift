@@ -14,6 +14,7 @@ private struct DraftArchiveHeader: Codable {
     let source: PDFSource
     let pdfLength: Int
     let marks: [Mark]
+    let reviewLength: Int?
 
     struct Mark: Codable {
         let pageIndex: Int
@@ -31,6 +32,7 @@ final class DraftRecovery {
     private static let pdfLimit = 128 * 1024 * 1024
     private static let imageLimit = 64 * 1024 * 1024
     private static let headerLimit = 256 * 1024
+    private static let reviewLimit = 2 * 1024 * 1024
     private static let storeLimit = 512 * 1024 * 1024
 
     private let root: URL
@@ -72,36 +74,38 @@ final class DraftRecovery {
 
     deinit { close(lock) }
 
-    func checkpoint(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark]) {
-        if marks.isEmpty { discard(id); return }
+    func checkpoint(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark], review: Data?) {
+        if marks.isEmpty, review == nil { discard(id); return }
         worker.async { [weak self] in
             guard let self else { return }
             let generation = UUID()
             generations[id] = generation
             schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
-                     marks: marks, delay: 0.8)
+                     marks: marks, review: review, delay: 0.8)
         }
     }
 
     private func schedule(id: UUID, generation: UUID, url: URL, snapshot: Data, source: PDFSource,
-                          marks: [DraftMark], delay: TimeInterval) {
+                          marks: [DraftMark], review: Data?, delay: TimeInterval) {
         worker.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, generations[id] == generation else { return }
             do {
-                try write(id: id, url: url, snapshot: snapshot, source: source, marks: marks)
+                try write(id: id, url: url, snapshot: snapshot, source: source, marks: marks, review: review)
                 generations.removeValue(forKey: id)
                 failure = nil
             } catch {
                 failure = error.localizedDescription
                 if !(error is DraftRecoveryError) {
                     schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
-                             marks: marks, delay: 5)
+                             marks: marks, review: review, delay: 5)
                 }
             }
         }
     }
 
     func status() -> String? { worker.sync { failure } }
+
+    func reportFailure(_ error: Error) { worker.sync { failure = error.localizedDescription } }
 
     func suspendWrites() { worker.sync { generations.removeAll() } }
 
@@ -148,12 +152,12 @@ final class DraftRecovery {
         }
     }
 
-    func load(_ id: UUID) throws -> (OpenedPDF, [(PlacedPDFMark, [PDFSource])]) {
+    func load(_ id: UUID) throws -> (OpenedPDF, [(PlacedPDFMark, [PDFSource])], Data?) {
         try worker.sync {
             try readArchive(file(id)) { handle, header in
                 let pdf = try OpenedPDF(url: header.url, snapshot: read(handle, count: header.pdfLength),
                                         source: header.source)
-                let editable = try pdf.documentForEditing()
+                let editable = try pdf.documentForEditing(allowReviewMetadata: true)
                 guard editable.allowsCommenting else { throw DraftRecoveryError.invalid }
                 var decodedBytes = 0
                 let marks = try header.marks.map { info in
@@ -170,14 +174,17 @@ final class DraftRecovery {
                     _ = try mark.placement(on: page)
                     return (PlacedPDFMark(mark: mark, pageIndex: info.pageIndex), info.sources)
                 }
-                return (pdf, marks)
+                let review = try header.reviewLength.map { try read(handle, count: $0) }
+                return (pdf, marks, review)
             }
         }
     }
 
     // Synchronous entry point for writing a captured snapshot on the recovery worker.
-    func write(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark]) throws {
-        guard !snapshot.isEmpty, snapshot.count <= Self.pdfLimit, !marks.isEmpty else { throw DraftRecoveryError.tooLarge }
+    func write(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark], review: Data?) throws {
+        let reviewBytes = review?.count ?? 0
+        guard !snapshot.isEmpty, snapshot.count <= Self.pdfLimit, reviewBytes <= Self.reviewLimit,
+              !marks.isEmpty || reviewBytes > 0 else { throw DraftRecoveryError.tooLarge }
         var images = Data()
         var records: [DraftArchiveHeader.Mark] = []
         for draft in marks {
@@ -197,7 +204,8 @@ final class DraftRecovery {
                                  heightMM: mark.heightMM, opacity: mark.opacity, center: mark.center,
                                  sources: draft.sources, imageLength: data.length))
         }
-        let header = DraftArchiveHeader(version: 1, url: url, source: source, pdfLength: snapshot.count, marks: records)
+        let header = DraftArchiveHeader(version: review == nil ? 1 : 2, url: url, source: source,
+                                        pdfLength: snapshot.count, marks: records, reviewLength: review?.count)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let metadata = try encoder.encode(header)
@@ -206,7 +214,7 @@ final class DraftRecovery {
         let used = try archives().filter { $0 != target }.reduce(0) { total, file in
             total + (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
-        let size = 4 + metadata.count + snapshot.count + images.count
+        let size = 4 + metadata.count + snapshot.count + images.count + reviewBytes
         guard size <= Self.storeLimit - used else { throw DraftRecoveryError.tooLarge }
         var length = UInt32(metadata.count).bigEndian
         var archive = Data(capacity: size)
@@ -214,6 +222,7 @@ final class DraftRecovery {
         archive.append(metadata)
         archive.append(snapshot)
         archive.append(images)
+        if let review { archive.append(review) }
         try PDFSource.write(archive, to: target, protecting: [source] + marks.flatMap(\.sources))
     }
 
@@ -227,14 +236,19 @@ final class DraftRecovery {
         let length = try read(handle, count: 4).reduce(0) { $0 * 256 + Int($1) }
         guard (1...Self.headerLimit).contains(length) else { throw DraftRecoveryError.invalid }
         let header = try PropertyListDecoder().decode(DraftArchiveHeader.self, from: read(handle, count: length))
-        guard header.version == 1, header.url.isFileURL,
-              (1...Self.pdfLimit).contains(header.pdfLength), !header.marks.isEmpty else { throw DraftRecoveryError.invalid }
+        let versionValid = (header.version == 1 && header.reviewLength == nil && !header.marks.isEmpty)
+            || (header.version == 2 && (1...Self.reviewLimit).contains(header.reviewLength ?? 0))
+        guard versionValid, header.url.isFileURL, (1...Self.pdfLimit).contains(header.pdfLength) else {
+            throw DraftRecoveryError.invalid
+        }
         var imageBytes = 0
         for mark in header.marks {
             guard mark.imageLength > 0, mark.imageLength <= Self.imageLimit - imageBytes else { throw DraftRecoveryError.invalid }
             imageBytes += mark.imageLength
         }
-        guard info.st_size == 4 + length + header.pdfLength + imageBytes else { throw DraftRecoveryError.invalid }
+        guard info.st_size == 4 + length + header.pdfLength + imageBytes + (header.reviewLength ?? 0) else {
+            throw DraftRecoveryError.invalid
+        }
         return try body(handle, header)
     }
 

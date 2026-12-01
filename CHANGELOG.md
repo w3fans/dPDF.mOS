@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m7 - 2026-12-01
+
+- Recover review-only drafts and drafts with signatures or stamps. Checkpoints retain the captured source and review visibility settings.
+
 ## 0.1.58-m6 - 2026-12-01
 
 - Export review remarks together with signatures and stamps. Clean copies keep the marks while leaving both kinds of drafts available in the source tab.

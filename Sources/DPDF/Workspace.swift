@@ -237,20 +237,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @discardableResult
     func addTab(_ opened: OpenedPDF, recoveryID: UUID = UUID(),
-                recoveredMarks: [(PlacedPDFMark, [PDFSource])] = []) throws -> ReaderTab {
+                recoveredMarks: [(PlacedPDFMark, [PDFSource])] = [], recoveredReview: Data? = nil) throws -> ReaderTab {
         guard !opened.document.isLocked, opened.document.pageCount > 0 else {
             throw PDFError.invalidDocument
         }
         let tab = ReaderTab(opened, recoveryID: recoveryID)
         if !recoveredMarks.isEmpty { try tab.restoreMarks(recoveredMarks) }
-        tab.didChangeMarks = { [weak self, weak tab] marks in
+        if let recoveredReview { try tab.restoreReview(recoveredReview) }
+        tab.didChangeDraft = { [weak self, weak tab] in
             guard let self, let tab else { return }
-            if marks.isEmpty {
-                self.draftRecovery?.discard(tab.recoveryID)
-            } else if self.recoveryEnabled {
-                self.draftRecovery?.checkpoint(id: tab.recoveryID, url: opened.url, snapshot: opened.snapshot,
-                                               source: opened.source, marks: marks)
-            }
+            self.checkpoint(tab)
         }
         tab.search.didUpdate = { [weak self, weak tab] selection in
             guard let self, let tab, active === tab else { return }
@@ -828,7 +824,6 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             refreshControls()
         }
         do {
-            tab.reviewWasOpened = true
             let review = try tab.review.get()
             try action(tab, review)
         } catch {
@@ -903,15 +898,28 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         draftRecovery = try? DraftRecovery.local()
     }
 
+    private func checkpoint(_ tab: ReaderTab) {
+        if tab.marks.isEmpty, !tab.hasReviewDraft {
+            draftRecovery?.discard(tab.recoveryID)
+        } else if let recovery = draftRecovery, recoveryEnabled {
+            do {
+                let review = try tab.hasReviewDraft ? tab.review.get().checkpoint() : nil
+                recovery.checkpoint(id: tab.recoveryID, url: tab.opened.url, snapshot: tab.opened.snapshot,
+                                    source: tab.opened.source, marks: tab.marks, review: review)
+            } catch {
+                recovery.reportFailure(error)
+            }
+        }
+    }
+
     @objc func toggleDraftRecovery() {
         guard !modalInProgress else { return }
         recoveryEnabled.toggle()
         UserDefaults.standard.set(recoveryEnabled, forKey: recoveryPreferenceKey)
         if recoveryEnabled {
             if draftRecovery == nil { draftRecovery = try? DraftRecovery.local() }
-            for tab in tabs where !tab.marks.isEmpty {
-                draftRecovery?.checkpoint(id: tab.recoveryID, url: tab.opened.url, snapshot: tab.opened.snapshot,
-                                          source: tab.opened.source, marks: tab.marks)
+            for tab in tabs where !tab.marks.isEmpty || tab.hasReviewDraft {
+                checkpoint(tab)
             }
         } else {
             draftRecovery?.suspendWrites()
@@ -929,7 +937,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 !tabs.contains(where: { $0.recoveryID == entry.id })
             }
             let alert = NSAlert()
-            alert.messageText = "Recover Draft Marks"
+            alert.messageText = "Recover PDF Draft"
             if entries.isEmpty {
                 alert.informativeText = draftRecovery.status() ?? "There are no saved drafts to reopen."
                 alert.runModal()
@@ -964,7 +972,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         defer { modalInProgress = false }
         let alert = NSAlert()
         alert.messageText = "Delete all recovery drafts?"
-        alert.informativeText = "This deletes local PDF checkpoints and their signature and stamp images. You can still save the work in your open tabs."
+        alert.informativeText = "This deletes local PDF checkpoints, including review drafts and signature and stamp images. You can still save the work in your open tabs."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete Recovery Drafts")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -978,8 +986,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @discardableResult
     func restoreDraft(_ id: UUID, from recovery: DraftRecovery) throws -> ReaderTab {
-        let (opened, marks) = try recovery.load(id)
-        let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks)
+        let (opened, marks, review) = try recovery.load(id)
+        let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks, recoveredReview: review)
         if let page = marks.last?.0.pageIndex { tab.go(to: page + 1) }
         return tab
     }

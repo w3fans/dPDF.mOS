@@ -70,7 +70,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Recover Draft…", to: file, action: #selector(Workspace.recoverDraft), target: workspace)
         add("Export Review Copy…", to: file, action: #selector(Workspace.exportReviewCopy), target: workspace)
         add("Share PDF…", to: file, action: #selector(Workspace.sharePDF), target: workspace)
-        add("Automatically Back Up Draft Marks", to: file, action: #selector(Workspace.toggleDraftRecovery), target: workspace)
+        add("Automatically Back Up PDF Drafts", to: file, action: #selector(Workspace.toggleDraftRecovery), target: workspace)
         add("Delete All Recovery Drafts…", to: file, action: #selector(Workspace.deleteRecoveryDrafts), target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s", target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",

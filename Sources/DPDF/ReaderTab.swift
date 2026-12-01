@@ -25,8 +25,12 @@ final class ReaderTab {
     let view = ReaderPageView()
     let search: DocumentSearch
     var savedCopy: URL?
-    private(set) lazy var review = Result { try ReviewRevisions(document: opened.document, newWorkspace: UUID()) }
-    var reviewWasOpened = false
+    private(set) lazy var review = Result {
+        let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID())
+        observeReview(review)
+        return review
+    }
+    private(set) var reviewWasOpened = false
     var hasReviewDraft: Bool { reviewWasOpened && (try? review.get().hasDraft) == true }
     var hasReview: Bool { ReviewRevisions.hasMetadata(in: opened.document) || hasReviewDraft }
     private(set) var zoomMode: ZoomMode = .width
@@ -34,12 +38,23 @@ final class ReaderTab {
     private weak var styledFirstMatch: PDFSelection?
     private(set) var marks: [DraftMark] = []
     let recoveryID: UUID
-    var didChangeMarks: (([DraftMark]) -> Void)?
+    var didChangeDraft: (() -> Void)?
     private var markUndo: [[DraftMark]] = []
     private var markRedo: [[DraftMark]] = []
 
     var canUndoMark: Bool { !markUndo.isEmpty }
     var canRedoMark: Bool { !markRedo.isEmpty }
+
+    private func observeReview(_ review: ReviewRevisions) {
+        reviewWasOpened = true
+        review.didChangeDraft = { [weak self] in self?.didChangeDraft?() }
+    }
+
+    func restoreReview(_ checkpoint: Data) throws {
+        let restored = try ReviewRevisions.restoreCheckpoint(checkpoint, in: view)
+        observeReview(restored)
+        review = .success(restored)
+    }
 
     func addMark(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage, protecting sources: [PDFSource]) throws {
         let draft = try makeDraft(mark, pageIndex: pageIndex, sourcePage: sourcePage, protecting: sources)
@@ -125,7 +140,7 @@ final class ReaderTab {
     private func showMarks(_ next: [DraftMark]) {
         marks = next
         view.updateDrafts(next)
-        didChangeMarks?(next)
+        didChangeDraft?()
     }
 
     func restoreMarks(_ entries: [(PlacedPDFMark, [PDFSource])]) throws {
