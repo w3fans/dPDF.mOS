@@ -44,6 +44,7 @@ final class ReviewRevisions {
     }
 
     struct RemarkLocation {
+        let id: Int
         let page: PDFPage
         let pageNumber: Int
         let revision: Int
@@ -72,7 +73,7 @@ final class ReviewRevisions {
             let revision: Int
             let kind: Kind
             let bounds: Bounds
-            let text: String
+            var text: String
         }
 
         struct Bounds: Codable, Equatable {
@@ -117,16 +118,24 @@ final class ReviewRevisions {
         let annotation: PDFAnnotation
         let page: PDFPage
         let revision: Int
+        let id: Int
+        let isRoot: Bool
     }
 
     private struct Placement: Equatable {
-        let remark: Metadata.Remark
+        var remark: Metadata.Remark
         let rectangle: CGRect
     }
 
     private struct Draft: Equatable {
         var revisions: [Revision] = []
         var placements: [Placement] = []
+        var edits: [Int: Edit] = [:]
+    }
+
+    private enum Edit: Equatable {
+        case text(String)
+        case remove
     }
 
     private static let key = "dPDFReview"
@@ -150,7 +159,17 @@ final class ReviewRevisions {
     var canUndo: Bool { !undo.isEmpty }
     var canRedo: Bool { !redo.isEmpty }
     var count: Int { annotations.count + draftAnnotations.count }
-    var visibleRemarks: [RemarkLocation] { (locations + draftLocations).filter { state.shows($0.revision) } }
+    var visibleRemarks: [RemarkLocation] {
+        return (locations + draftLocations).compactMap { location in
+            guard state.shows(location.revision), draft.edits[location.id] != .remove else { return nil }
+            if case .text(let text) = draft.edits[location.id] {
+                return RemarkLocation(id: location.id, page: location.page, pageNumber: location.pageNumber,
+                                      revision: location.revision, kind: location.kind, bounds: location.bounds,
+                                      text: text)
+            }
+            return location
+        }
+    }
 
     static func hasMetadata(in document: PDFDocument) -> Bool {
         guard let catalog = document.documentRef?.catalog else { return false }
@@ -194,8 +213,9 @@ final class ReviewRevisions {
                 if let name = Self.name(of: annotation), name.hasPrefix(prefix) {
                     guard seen.insert(name).inserted else { throw ReviewError.invalid }
                     guard let remark = byName[name], annotation.type == remark.kind.annotationType else { continue }
-                    items.append(Managed(annotation: annotation, page: page, revision: remark.revision))
-                    locations.append(RemarkLocation(page: page, pageNumber: index + 1, revision: remark.revision,
+                    items.append(Managed(annotation: annotation, page: page, revision: remark.revision,
+                                         id: remark.id, isRoot: true))
+                    locations.append(RemarkLocation(id: remark.id, page: page, pageNumber: index + 1, revision: remark.revision,
                                                     kind: remark.kind.annotationType, bounds: annotation.bounds,
                                                     text: annotation.contents ?? remark.text))
                     owners[name] = remark.revision
@@ -206,8 +226,9 @@ final class ReviewRevisions {
             let threads = try ReviewAnnotationGraph.owned(in: document) { owners[$0] != nil }
             let roots = Set(items.map { ObjectIdentifier($0.annotation) })
             for item in threads where !roots.contains(ObjectIdentifier(item.annotation)) {
-                if let revision = owners[item.owner] {
-                    items.append(Managed(annotation: item.annotation, page: item.page, revision: revision))
+                if let remark = byName[item.owner] {
+                    items.append(Managed(annotation: item.annotation, page: item.page, revision: remark.revision,
+                                         id: remark.id, isRoot: false))
                 }
             }
         } catch {
@@ -264,6 +285,30 @@ final class ReviewRevisions {
         try commit(updated, state: state, to: view)
     }
 
+    func editRemark(_ location: RemarkLocation, replacingText text: String?, in view: PDFView) throws {
+        guard visibleRemarks.contains(where: { $0.id == location.id }) else { throw ReviewError.invalidRemark }
+        if let text {
+            guard text.utf8.count <= 4096,
+                  location.kind != Kind.note.annotationType || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { throw ReviewError.invalidRemark }
+            if text == location.text { return }
+        }
+        var updated = draft
+        if let index = updated.placements.firstIndex(where: { $0.remark.id == location.id }) {
+            if let text {
+                updated.placements[index].remark.text = text
+            } else {
+                updated.placements.remove(at: index)
+            }
+        } else if let text {
+            updated.edits[location.id] = locations.first(where: { $0.id == location.id })?.text == text
+                ? nil : .text(text)
+        } else {
+            updated.edits[location.id] = .remove
+        }
+        try commit(updated, state: state, to: view)
+    }
+
     private func commit(_ updated: Draft, state: ReviewState, to view: PDFView) throws {
         let previous = draft
         try replaceDraft(updated, state: state, in: view)
@@ -317,10 +362,19 @@ final class ReviewRevisions {
             item.page.addAnnotation(item.annotation)
             changed.insert(item.page)
         }
+        let originals = Dictionary(uniqueKeysWithValues: locations.map { ($0.id, $0.text) })
+        for item in annotations where item.isRoot && next.edits[item.id] != draft.edits[item.id] {
+            if case .text(let text) = next.edits[item.id] {
+                item.annotation.contents = text
+            } else {
+                item.annotation.contents = originals[item.id]
+            }
+            changed.insert(item.page)
+        }
         draft = next
         draftAnnotations = newAnnotations
         draftLocations = zip(next.placements, newAnnotations).map { placed, item in
-            RemarkLocation(page: item.page, pageNumber: placed.remark.page + 1, revision: item.revision,
+            RemarkLocation(id: placed.remark.id, page: item.page, pageNumber: placed.remark.page + 1, revision: item.revision,
                            kind: placed.remark.kind.annotationType, bounds: item.annotation.bounds, text: placed.remark.text)
         }
         apply(state, to: view)
@@ -347,7 +401,7 @@ final class ReviewRevisions {
             if remark.kind != .note {
                 annotation.quadrilateralPoints = ReviewGeometry(rectangle: placement.rectangle, on: page).quad
             }
-            return Managed(annotation: annotation, page: page, revision: remark.revision)
+            return Managed(annotation: annotation, page: page, revision: remark.revision, id: remark.id, isRoot: true)
         }
     }
 
@@ -356,7 +410,7 @@ final class ReviewRevisions {
         var changed = Set<PDFPage>()
         for item in annotations + draftAnnotations {
             let flags = (item.annotation.value(forAnnotationKey: Self.flagsKey) as? NSNumber)?.intValue ?? 0
-            let visible = state.shows(item.revision)
+            let visible = state.shows(item.revision) && draft.edits[item.id] != .remove
             let result = visible ? flags & ~(2 | 32) : flags | 2 | 32
             if result != flags, item.annotation.setValue(result, forAnnotationKey: Self.flagsKey) {
                 changed.insert(item.page)
@@ -376,9 +430,15 @@ final class ReviewRevisions {
                                          newWorkspace: authoring?.workspaceID)
         let draft = authoring?.draft ?? Draft()
         if let authoring, review.workspacePrefix != authoring.workspacePrefix { throw ReviewError.invalid }
+        let removed = review.annotations.filter { draft.edits[$0.id] == .remove }
+        remove(removed.map { ($0.page, $0.annotation) })
+        let retained = review.annotations.filter { draft.edits[$0.id] != .remove }
+        for item in retained where item.isRoot {
+            if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
+        }
         let generated = try review.prepareAnnotations(for: draft, in: document)
         for item in generated { item.page.addAnnotation(item.annotation) }
-        for item in review.annotations + generated {
+        for item in retained + generated {
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
             guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
@@ -393,11 +453,18 @@ final class ReviewRevisions {
         }
         let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true)
         guard check.state == state, check.revisions == review.originalRevisions + draft.revisions,
-              check.count == review.count + generated.count,
+              check.count == retained.count + generated.count,
               draft.placements.allSatisfy({ placement in
                   check.locations.contains { location in
-                      location.pageNumber == placement.remark.page + 1 && location.kind == placement.remark.kind.annotationType
+                      location.id == placement.remark.id && location.pageNumber == placement.remark.page + 1
+                          && location.kind == placement.remark.kind.annotationType
                           && location.text == placement.remark.text && location.revision == placement.remark.revision
+                  }
+              }),
+              draft.edits.allSatisfy({ id, edit in
+                  switch edit {
+                  case .remove: return !check.locations.contains { $0.id == id }
+                  case .text(let text): return check.locations.contains { $0.id == id && $0.text == text }
                   }
               }),
               check.annotations.allSatisfy({ item in
@@ -415,9 +482,7 @@ final class ReviewRevisions {
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let review = try ReviewRevisions(document: document)
         let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }
-        // Removing the note first can leave its popup in PDFKit's saved page.
-        for item in owned where item.annotation.type == "Popup" { item.page.removeAnnotation(item.annotation) }
-        for item in owned where item.annotation.type != "Popup" { item.page.removeAnnotation(item.annotation) }
+        remove(owned.map { ($0.page, $0.annotation) })
         let expected = (0..<document.pageCount).map { annotationSignatures(on: document.page(at: $0)) }
         guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
         let output = try ReviewCatalog.removingMetadata(in: serialized)
@@ -437,6 +502,12 @@ final class ReviewRevisions {
         let flags: Int
     }
 
+    private static func remove(_ items: [(page: PDFPage, annotation: PDFAnnotation)]) {
+        // Removing the note first can leave its popup in PDFKit's saved page.
+        for item in items where item.annotation.type == "Popup" { item.page.removeAnnotation(item.annotation) }
+        for item in items where item.annotation.type != "Popup" { item.page.removeAnnotation(item.annotation) }
+    }
+
     private static func annotationSignatures(on page: PDFPage?) -> [AnnotationSignature] {
         (page?.annotations ?? []).map {
             AnnotationSignature(name: name(of: $0), kind: $0.type, content: $0.contents,
@@ -454,6 +525,19 @@ final class ReviewRevisions {
         }
         metadata["current"] = state.current
         metadata["visible"] = state.visible
+        if !draft.edits.isEmpty {
+            guard let remarks = metadata["remarks"] as? [[String: Any]] else { throw ReviewError.invalid }
+            metadata["remarks"] = remarks.compactMap { remark -> [String: Any]? in
+                guard let id = remark["id"] as? Int, let edit = draft.edits[id] else { return remark }
+                switch edit {
+                case .remove: return nil
+                case .text(let text):
+                    var edited = remark
+                    edited["text"] = text
+                    return edited
+                }
+            }
+        }
         if !draft.revisions.isEmpty {
             try Self.append(draft.revisions, to: "revisions", in: &metadata)
         }

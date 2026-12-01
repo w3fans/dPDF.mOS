@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.58.
 
-The current Mac preview is `v0.1.58-m4`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.58-m5`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -62,7 +62,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - Use **View → New Review Revision** to create a revision. Choose **View →
   Add Review Remark** and click to place a note or drag to highlight or
   underline an area. Press Esc to cancel placement. **Undo Review Edit** and
-  **Redo Review Edit** work within the current tab.
+  **Redo Review Edit** work within the current tab. Choose **Edit Review
+  Remark** to update its text or remove it together with its replies.
 - Use **View → Review Revisions** in a PDF with dPDF review metadata or a review draft to show
   all revisions, the active revision, or a selection. The filter applies to
   the current tab and follows each remark’s thread. **View → Go to Review Remark** lists visible remarks and

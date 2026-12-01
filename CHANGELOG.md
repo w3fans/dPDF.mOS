@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m5 - 2026-12-01
+
+- Update or remove a visible review remark. Reopen exported edits with their popup and replies intact, or export a removal that also deletes the owned thread.
+
 ## 0.1.58-m4 - 2026-12-01
 
 - Create review revisions and place native PDF notes, area highlights, and area underlines. Undo and redo review drafts, then export them as a separate review PDF.

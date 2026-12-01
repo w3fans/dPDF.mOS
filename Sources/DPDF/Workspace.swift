@@ -744,6 +744,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
+    @objc func editReviewRemark() {
+        withReview { tab, review in
+            guard let remark = ReviewPanel.chooseRemark(in: review, editing: true) else { return }
+            tab.go(to: remark.pageNumber)
+            tab.view.go(to: remark.bounds, on: remark.page)
+            if let edit = ReviewPanel.editRemark(remark) {
+                switch edit {
+                case .text(let text): try review.editRemark(remark, replacingText: text, in: tab.view)
+                case .remove: try review.editRemark(remark, replacingText: nil, in: tab.view)
+                }
+            }
+        }
+    }
+
     @objc func exportReviewCopy() {
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
@@ -1163,10 +1177,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         switch menuItem.action {
         case #selector(reviewRevisions), #selector(goToReviewRemark), #selector(exportReviewCopy):
             return !modalInProgress && activeSaves == 0 && active?.hasReview == true
-        case #selector(newReviewRevision), #selector(addReviewRemark):
+        case #selector(newReviewRevision), #selector(addReviewRemark), #selector(editReviewRemark):
             return !modalInProgress && activeSaves == 0 && active.map {
                 let document = $0.opened.document
-                return !document.isEncrypted && document.allowsDocumentAssembly && document.allowsCommenting
+                return (menuItem.action != #selector(editReviewRemark) || $0.hasReview)
+                    && !document.isEncrypted && document.allowsDocumentAssembly && document.allowsCommenting
             } == true
         case #selector(undoReviewEdit), #selector(redoReviewEdit):
             guard !modalInProgress, activeSaves == 0, let tab = active, tab.reviewWasOpened,

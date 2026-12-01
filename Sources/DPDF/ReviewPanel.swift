@@ -1,6 +1,11 @@
 import AppKit
 
 enum ReviewPanel {
+    enum RemarkEdit {
+        case text(String)
+        case remove
+    }
+
     static func newRevisionLabel() -> String? {
         let label = NSTextField(frame: CGRect(x: 0, y: 0, width: 330, height: 24))
         label.placeholderString = "Optional label"
@@ -39,10 +44,10 @@ enum ReviewPanel {
         return (ReviewRevisions.Kind.allCases[kinds.indexOfSelectedItem], text.stringValue)
     }
 
-    static func chooseRemark(in review: ReviewRevisions) -> ReviewRevisions.RemarkLocation? {
+    static func chooseRemark(in review: ReviewRevisions, editing: Bool = false) -> ReviewRevisions.RemarkLocation? {
         let remarks = review.visibleRemarks
         let alert = NSAlert()
-        alert.messageText = "Go to Review Remark"
+        alert.messageText = editing ? "Edit Review Remark" : "Go to Review Remark"
         guard !remarks.isEmpty else {
             alert.informativeText = "The current review filter shows no remarks."
             alert.runModal()
@@ -60,12 +65,40 @@ enum ReviewPanel {
         picker.frame.size = picker.fittingSize
         picker.frame.size.width = min(435, picker.frame.width)
         alert.accessoryView = picker
-        alert.addButton(withTitle: "Go to Remark")
+        alert.addButton(withTitle: editing ? "Edit Remark" : "Go to Remark")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn, remarks.indices.contains(picker.indexOfSelectedItem) else {
             return nil
         }
         return remarks[picker.indexOfSelectedItem]
+    }
+
+    static func editRemark(_ remark: ReviewRevisions.RemarkLocation) -> RemarkEdit? {
+        let frame = CGRect(x: 0, y: 0, width: 360, height: 110)
+        let scroll = NSScrollView(frame: frame)
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: frame)
+        text.isRichText = false
+        text.autoresizingMask = .width
+        text.string = remark.text
+        text.font = .systemFont(ofSize: NSFont.systemFontSize)
+        text.setAccessibilityLabel("Remark text")
+        scroll.documentView = text
+
+        let alert = NSAlert()
+        alert.messageText = "Edit Review Remark"
+        alert.informativeText = "Page \(remark.pageNumber)"
+        alert.accessoryView = scroll
+        alert.window.initialFirstResponder = text
+        alert.addButton(withTitle: "Update Text")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove Remark").hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .text(text.string)
+        case .alertThirdButtonReturn: return .remove
+        default: return nil
+        }
     }
 
     static func run(_ review: ReviewRevisions) -> ReviewState? {
