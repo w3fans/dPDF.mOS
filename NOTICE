@@ -10,5 +10,5 @@ no Slint, Winit, PDFium, qpdf or MuPDF code. The separate Fedora and Windows
 distributions retain their applicable licenses and notices.
 
 Tests/Fixtures/make-sample.py is the upstream dPDF generated fixture utility
-from GitHub commit 9c6487f9fa366ffe622f184180aa14c5daf71570. It is included
+from GitHub commit b9afaad0f084be9985cf21c4541498585b183518. It is included
 under Apache License, Version 2.0.

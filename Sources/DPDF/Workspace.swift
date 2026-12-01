@@ -502,9 +502,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
                 let print = try NativePrint(opened: active.opened, pages: pages, fit: fit,
                                             recentPrinter: RecentPrinter(), reviewState: reviewState)
+                let sourcesAtDialog = tabs.map { $0.opened.source }
                 guard print.chooseDestination() else { return }
                 rememberPrintScaling(fit: fit)
-                try print.run(protecting: tabs.map { $0.opened.source }) {
+                try print.run(protecting: sourcesAtDialog,
+                              checkingNewSources: { tabs.map { $0.opened.source } }) {
                     let panel = NSSavePanel()
                     panel.allowedContentTypes = [.pdf]
                     panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + " print.pdf"

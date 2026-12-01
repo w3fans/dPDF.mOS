@@ -636,6 +636,44 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
     }
 
+    func testNativePrintProtectsPDFsOpenedWhileChoosingAndRenderingOutput() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let neighbor = directory.file("neighbor.pdf")
+        let bytes = fixture(pages: 2)
+        let neighborBytes = fixture(pages: 3)
+        try bytes.write(to: input)
+        try neighborBytes.write(to: neighbor)
+        let alias = directory.file("alias.pdf")
+        try FileManager.default.linkItem(at: neighbor, to: alias)
+        let opened = try OpenedPDF(url: input)
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+
+        let choosing = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
+        XCTAssertThrowsError(try choosing.run(protecting: [opened.source], checkingNewSources: {
+            workspace.tabs.map { $0.opened.source }
+        }) {
+            workspace.openFiles([neighbor])
+            return alias
+        })
+        let render = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
+        var sourceChecks = 0
+        XCTAssertThrowsError(try render.run(protecting: [opened.source], checkingNewSources: {
+            sourceChecks += 1
+            return sourceChecks == 1 ? [] : workspace.tabs.map { $0.opened.source }
+        }) { neighbor })
+        XCTAssertEqual(sourceChecks, 2)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: neighbor), neighborBytes)
+        XCTAssertEqual(try Data(contentsOf: alias), neighborBytes)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: input.deletingLastPathComponent().path)
+            .contains { $0.hasPrefix(".dpdf-") })
+    }
+
     func testNativePrintActualSizeUsesCustomUnitsOnRotatedCroppedPages() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2162,6 +2200,46 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(stamp.bounds.width * unit, 72, accuracy: 0.01)
         XCTAssertEqual(stamp.bounds.minX, crop.minX, accuracy: 0.01)
         XCTAssertEqual(stamp.bounds.maxY, crop.maxY, accuracy: 0.01)
+    }
+
+    func testLongRevisionLabelKeepsNativeReviewPanelsWithinReaderWidth() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        let originalWidth = workspace.window.frame.width
+        let label = String(repeating: "W", count: 128)
+        let model = """
+            {"schema_version":2,"workspace":"d790ba9d-5414-4a2e-a004-55c338baabf1","current":1,
+             "visible":true,"filter":"current","revisions":[{"id":1,"label":"\(label)"}],"remarks":[]}
+            """
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1, reviewMetadata: model)))
+        let review = try ReviewRevisions(document: document)
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        func checkDialog(_ check: @escaping ([NSView]) -> Void, action: () -> Void) {
+            let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                guard let window = NSApp.modalWindow, let contents = window.contentView else {
+                    XCTFail("Expected the native review dialog")
+                    NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                    return
+                }
+                XCTAssertLessThan(window.frame.width, 580)
+                check(views(in: contents))
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            defer { timer.invalidate() }
+            action()
+        }
+        checkDialog({ controls in
+            let picker = controls.compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Active review revision" }
+            XCTAssertEqual(picker?.titleOfSelectedItem, label)
+            XCTAssertLessThanOrEqual(picker?.frame.width ?? 999, 360)
+        }) { _ = ReviewPanel.run(review) }
+        checkDialog({ controls in
+            XCTAssertTrue(controls.compactMap { $0 as? NSTextField }.contains { $0.toolTip == label })
+        }) { _ = ReviewPanel.newRemark(revision: label) }
+        XCTAssertEqual(workspace.window.frame.width, originalWidth)
     }
 
     func testFedoraReviewRevisionsFilterOnlyOwnedRemarksAndPreserveSourceBytes() throws {

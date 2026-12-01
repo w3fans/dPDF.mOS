@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.59-m1 - 2026-12-01
+
+- Keep long revision labels inside the native review dialogs.
+- Protect PDFs already open or opened during Print to PDF before replacing the output.
+
 ## 0.1.58-m17 - 2026-12-01
 
 - Preview page order by dragging numbered thumbnails, using move buttons, or typing the order before exporting a separate copy.

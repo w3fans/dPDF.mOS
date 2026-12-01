@@ -28,14 +28,17 @@ enum ReviewPanel {
         text.placeholderString = "Remark text"
         text.setAccessibilityLabel("Remark text")
         text.widthAnchor.constraint(equalToConstant: 330).isActive = true
-        let controls = NSStackView(views: [kinds, text])
+        let revisionLabel = NSTextField(labelWithString: "Active revision: \(revision)")
+        revisionLabel.lineBreakMode = .byTruncatingTail
+        revisionLabel.toolTip = revision
+        revisionLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 330).isActive = true
+        let controls = NSStackView(views: [revisionLabel, kinds, text])
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.spacing = 8
         controls.frame.size = controls.fittingSize
         let alert = NSAlert()
         alert.messageText = "Add Review Remark"
-        alert.informativeText = "Active revision: \(revision)"
         alert.accessoryView = controls
         alert.window.initialFirstResponder = text
         alert.addButton(withTitle: "Place on Page")
@@ -145,6 +148,11 @@ enum ReviewPanel {
         scroll.setAccessibilityLabel("Revisions for the selected filter")
         for control in [active, scope] {
             control.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
+        }
+        active.cell?.lineBreakMode = .byTruncatingTail
+        for check in checks {
+            check.widthAnchor.constraint(lessThanOrEqualToConstant: 328).isActive = true
+            check.toolTip = check.title
         }
         let controls = NSStackView(views: [visible,
                                           NSTextField(labelWithString: "Active revision"), active,

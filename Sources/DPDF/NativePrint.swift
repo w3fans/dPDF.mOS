@@ -178,7 +178,8 @@ final class NativePrint {
         return panel.runModal(with: operation.printInfo) == NSApplication.ModalResponse.OK.rawValue
     }
 
-    func run(protecting sources: [PDFSource], pdfDestination: () -> URL?) throws {
+    func run(protecting sources: [PDFSource], checkingNewSources: () -> [PDFSource] = { [] },
+             pdfDestination: () -> URL?) throws {
         let info = operation.printInfo
         switch info.jobDisposition {
         case .spool:
@@ -192,7 +193,8 @@ final class NativePrint {
         case .save:
             let key = NSPrintInfo.AttributeKey.jobSavingURL
             guard let output = info.dictionary()[key] as? URL ?? pdfDestination() else { return }
-            try PDFSource.check(output, against: sources)
+            let protected = sources + checkingNewSources()
+            try PDFSource.check(output, against: protected)
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-print-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
@@ -200,7 +202,8 @@ final class NativePrint {
             let temporary = directory.appendingPathComponent("print.pdf")
             info.dictionary()[key] = temporary
             try deliver()
-            try PDFSource.write(Data(contentsOf: temporary), to: output, protecting: sources)
+            let staged = try PDFSource.stage(Data(contentsOf: temporary), to: output, protecting: protected)
+            try staged.publish(protecting: checkingNewSources())
         case .cancel:
             return
         default:
