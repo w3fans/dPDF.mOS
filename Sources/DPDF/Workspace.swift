@@ -28,6 +28,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     let pageField = NSTextField()
     private let pageTotal = NSTextField(labelWithString: "")
     let zoomField = NSTextField()
+    var markLibrary: MarkLibrary?
     private let layoutMenu = NSPopUpButton()
     private weak var saveButton: NSButton?
     private var documentControls: [NSControl] = []
@@ -83,7 +84,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         pageTotal.textColor = .secondaryLabelColor
 
         let print = button("Print…", action: #selector(printDocument), needsDocument: true)
-        let firstRow = row([open, save, print, sidebarButton, find, spacer(),
+        let savedMarks = button("Saved Marks…", action: #selector(placeSavedMark), needsDocument: true)
+        let firstRow = row([open, save, print, sidebarButton, find, savedMarks, spacer(),
                             previous, pageField, pageTotal, next])
         addRow(firstRow, to: root)
         separator(in: root)
@@ -444,14 +446,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func placeMark() {
-        runMarkPlacement {
-            let input = NSOpenPanel()
-            input.title = "Choose a Signature or Stamp Image"
-            input.allowedContentTypes = [.png, .jpeg]
-            guard input.runModal() == .OK, let imageURL = input.url else { return nil }
-            let image = try ImagePageSource(url: imageURL)
-            return (try image.decodedImage(), [image.source])
-        }
+        runMarkPlacement(load: importMarkImage)
     }
 
     @objc func pasteMark() {
@@ -460,14 +455,73 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
                 if let data = clipboard.data(forType: type),
                    let image = try? ImagePageSource.decodePastedImage(data) {
-                    return (image, [])
+                    return (image, [], nil)
                 }
             }
             throw PDFMarkError.invalidClipboard
         }
     }
 
-    private func runMarkPlacement(load: () throws -> (CGImage, [PDFSource])?) {
+    @objc func placeSavedMark() {
+        runMarkPlacement {
+            let library = try markLibrary ?? MarkLibrary.local()
+            let entries = try library.entries()
+            let alert = NSAlert()
+            alert.messageText = "Saved Signatures and Stamps"
+            alert.addButton(withTitle: entries.isEmpty ? "Import Image…" : "Place on PDF…")
+            alert.addButton(withTitle: "Cancel")
+            if entries.isEmpty {
+                alert.informativeText = "Import an image to add your first saved mark."
+                return alert.runModal() == .alertFirstButtonReturn ? try importMarkImage() : nil
+            }
+            alert.informativeText = "Choose a saved mark to place at its preferred size."
+            let picker = NSPopUpButton()
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for entry in entries {
+                let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
+                menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
+            }
+            picker.menu = menu
+            picker.selectItem(at: 0)
+            picker.setAccessibilityLabel("Saved mark")
+            picker.frame.size = picker.fittingSize
+            picker.frame.size.width = min(picker.frame.width, 360)
+            alert.accessoryView = picker
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  entries.indices.contains(picker.indexOfSelectedItem) else { return nil }
+            let saved = entries[picker.indexOfSelectedItem]
+            let image = try library.image(for: saved)
+            return (try image.decodedImage(), [image.source], saved)
+        }
+    }
+
+    private func importMarkImage() throws -> (CGImage, [PDFSource], SavedMark?)? {
+        let input = NSOpenPanel()
+        input.title = "Choose a Signature or Stamp Image"
+        input.allowedContentTypes = [.png, .jpeg]
+        guard input.runModal() == .OK, let imageURL = input.url else { return nil }
+        let image = try ImagePageSource(url: imageURL)
+        return (try image.decodedImage(), [image.source], nil)
+    }
+
+    private func saveMarkToLibrary(_ mark: PDFMark) throws -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Save Mark to Library"
+        alert.informativeText = "Enter a name for this \(mark.label.lowercased())."
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
+        name.setAccessibilityLabel("Mark name")
+        alert.accessoryView = name
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        let library = try markLibrary ?? MarkLibrary.local()
+        try library.save(mark, name: name.stringValue)
+        return true
+    }
+
+    private func runMarkPlacement(load: () throws -> (CGImage, [PDFSource], SavedMark?)?) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         modalInProgress = true
         defer { modalInProgress = false }
@@ -477,9 +531,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let document = try opened.documentForEditing()
             guard document.allowsCommenting else { throw PDFMarkError.restricted }
             guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
-            guard let (image, imageSources) = try load() else { return }
-            let placement = MarkPlacementPanel(image: image, page: page)
-            guard let mark = placement.run(pageNumber: pageNumber) else { return }
+            guard let (image, imageSources, saved) = try load() else { return }
+            let placement = MarkPlacementPanel(image: image, page: page, saved: saved)
+            guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: saveMarkToLibrary) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()
@@ -649,7 +703,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(openPanel), #selector(closeDocument): return true
-        case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark), #selector(pasteMark):
+        case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark),
+             #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil
         }

@@ -13,10 +13,12 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private lazy var removePaper = NSButton(checkboxWithTitle: "Remove White Background",
                                             target: self, action: #selector(togglePaperRemoval))
     private let preview: MarkPagePreview
+    private let saved: SavedMark?
 
-    init(image: CGImage, page: PDFPage) {
+    init(image: CGImage, page: PDFPage, saved: SavedMark? = nil) {
         self.image = image
         self.page = page
+        self.saved = saved
         let box = page.bounds(for: .cropBox)
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         let scale = min(390 / size.width, 340 / size.height)
@@ -31,12 +33,17 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func run(pageNumber: Int) -> PDFMark? {
+    func run(pageNumber: Int, saveToLibrary: ((PDFMark) throws -> Bool)? = nil) -> PDFMark? {
         let alert = NSAlert()
         alert.messageText = "Place a Signature or Stamp"
         alert.informativeText = "Click the preview or enter a position on page \(pageNumber). Editing a PDF can invalidate its existing digital signatures."
         kind.addItems(withTitles: ["Signature", "Stamp"])
         kind.setAccessibilityLabel("Mark type")
+        if let saved {
+            kind.selectItem(withTitle: saved.kind)
+            width.stringValue = String(saved.widthMM)
+            opacity.stringValue = String(saved.opacity * 100)
+        }
         let controls = NSStackView(views: [
             kind, removePaper, row("Width (mm)", width), row("Opacity (%)", opacity),
             row("Center from left (%)", horizontal), row("Center from top (%)", vertical)
@@ -51,17 +58,29 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         alert.accessoryView = layout
         alert.addButton(withTitle: "Save Marked Copy…")
         alert.addButton(withTitle: "Cancel")
+        if saveToLibrary != nil { alert.addButton(withTitle: "Save to Library…") }
         refreshPreview()
 
-        while alert.runModal() == .alertFirstButtonReturn {
-            if let mark = currentMark(), (try? mark.placement(on: page)) != nil { return mark }
+        while true {
+            let response = alert.runModal()
+            guard response == .alertFirstButtonReturn || response == .alertThirdButtonReturn else { return nil }
+            if let mark = currentMark(), (try? mark.placement(on: page)) != nil {
+                if response == .alertFirstButtonReturn { return mark }
+                do {
+                    if try saveToLibrary?(mark) == true {
+                        alert.informativeText = "Saved to the marks library. Choose a position to save a marked PDF."
+                    }
+                } catch {
+                    alert.informativeText = error.localizedDescription
+                }
+                continue
+            }
             if removePaper.state == .on, cleanedImage == nil {
                 alert.informativeText = "Removing the white background. Wait for the preview or turn off background removal."
                 continue
             }
             alert.informativeText = "Enter a width that fits, opacity from 1 to 100, and position percentages from 0 to 100."
         }
-        return nil
     }
 
     func controlTextDidChange(_ notification: Notification) {

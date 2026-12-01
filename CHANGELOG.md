@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m3 - 2026-12-01
+
+- Save named signatures and stamps locally, then choose one from the reader toolbar to place at its saved millimetre width and opacity.
+
 ## 0.1.57-m2 - 2026-12-01
 
 - Preselect the last successfully used printer when it remains available. Failed submissions, cancelled jobs and PDF output preserve the saved choice.

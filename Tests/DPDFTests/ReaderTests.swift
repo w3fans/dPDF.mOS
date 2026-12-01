@@ -749,6 +749,82 @@ final class ReaderTests: XCTestCase {
         XCTAssertGreaterThan(blue.blueComponent - max(blue.redComponent, blue.greenComponent), 0.55)
     }
 
+    func testSavedMarkReopensAtItsPreferredSizeAndExportsARealPDF() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let storage = directory.file("Marks")
+        let library = MarkLibrary(root: storage)
+        XCTAssertTrue(try library.entries().isEmpty)
+        let input = try makeSharedPDF(in: directory, pages: 2, arguments: ["--crop", "--rotate", "90"])
+        let original = try OpenedPDF(url: input)
+        let bytes = try Data(contentsOf: input)
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let mark = PDFMark(image: try XCTUnwrap(bitmap.makeImage()), label: "Stamp", widthMM: 37.5,
+                           opacity: 0.65, center: CGPoint(x: 0.5, y: 0.5))
+        let saved = try library.save(mark, name: "  QA stamp  ")
+        XCTAssertEqual(saved.name, "QA stamp")
+        let attributes = try FileManager.default.attributesOfItem(atPath: storage.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        let reopened = MarkLibrary(root: storage)
+        let entry = try XCTUnwrap(reopened.entries().first)
+        XCTAssertEqual(entry.id, saved.id)
+        let storedImage = try reopened.image(for: entry)
+        let page = try XCTUnwrap(original.document.page(at: 1))
+        let panel = MarkPlacementPanel(image: try storedImage.decodedImage(), page: page, saved: entry)
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let workspace = Workspace()
+        workspace.markLibrary = reopened
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let toolbar = try XCTUnwrap(views(in: content).compactMap { $0 as? NSButton }
+            .first { $0.title == "Saved Marks…" })
+        let pickerTimer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            defer { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+            guard let root = NSApp.modalWindow?.contentView else { return XCTFail("Expected saved marks picker") }
+            let picker = views(in: root).compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Saved mark" }
+            XCTAssertEqual(picker?.numberOfItems, 1)
+            XCTAssertTrue(picker?.titleOfSelectedItem?.contains("QA stamp") == true)
+        }
+        RunLoop.main.add(pickerTimer, forMode: .modalPanel)
+        defer { pickerTimer.invalidate() }
+        toolbar.performClick(nil)
+        XCTAssertFalse(pickerTimer.isValid)
+
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView,
+                  let button = views(in: root).compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Save Marked Copy…" }) else {
+                XCTFail("Expected the mark placement dialog")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            button.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let loaded = try XCTUnwrap(panel.run(pageNumber: 2))
+        XCTAssertEqual(loaded.widthMM, 37.5)
+        XCTAssertEqual(loaded.opacity, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(loaded.label, "Stamp")
+        let output = directory.file("placed.pdf")
+        try loaded.write(original, page: 1, to: output, protecting: [storedImage.source])
+        let result = try OpenedPDF(url: output)
+        XCTAssertTrue(result.document.page(at: 0)?.annotations.isEmpty == true)
+        let annotation = try XCTUnwrap(result.document.page(at: 1)?.annotations.first)
+        XCTAssertTrue(annotation.hasAppearanceStream)
+        XCTAssertEqual(annotation.bounds.height, 37.5 * 72 / 25.4, accuracy: 0.01)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testNativeMarkPanelCompletesCleanupBeforeAccepting() throws {
         _ = NSApplication.shared
         let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1)))
