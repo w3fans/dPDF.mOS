@@ -1622,6 +1622,79 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(stamp.bounds.maxY, crop.maxY, accuracy: 0.01)
     }
 
+    func testFedoraReviewRevisionsFilterOnlyOwnedRemarksAndPreserveSourceBytes() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("review.pdf")
+        let workspaceID = "58a7f023-3805-486d-bdb3-fcfd80e9c2ca"
+        let metadata = """
+        {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":true,"filter":"current",
+         "revisions":[{"id":1,"label":"First pass"},{"id":2,"label":"Révision 2"}],
+         "remarks":[
+           {"id":1,"page":0,"revision":1,"kind":"note","bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"First"},
+           {"id":2,"page":0,"revision":2,"kind":"highlight","bounds":{"x":0.1,"y":0.3,"width":0.3,"height":0.05},"text":"Second"}]}
+        """
+        let bytes = fixture(pages: 2, reviewMetadata: metadata, pageAnnotations: [
+            [
+                "<< /Type /Annot /Subtype /Text /Rect [60 500 85 525] /F 4 /NM (dpdf-review:\(workspaceID):1) /Contents (First) >>",
+                "<< /Type /Annot /Subtype /Text /Rect [90 500 115 525] /F 4 /NM (external-note) /Contents (Foreign) >>",
+            ],
+            [
+                "<< /Type /Annot /Subtype /Highlight /Rect [50 665 130 685] /QuadPoints [50 685 130 685 50 665 130 665] /F 34 /NM (dpdf-review:\(workspaceID):2) /C [1 0.8 0] >>"
+            ],
+        ])
+        try bytes.write(to: path)
+        let workspace = Workspace()
+        workspace.openFiles([path])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let review = try tab.review.get()
+        XCTAssertEqual(review.revisions.map(\.label), ["First pass", "Révision 2"])
+        XCTAssertEqual(review.count, 2)
+        let first = try XCTUnwrap(tab.opened.document.page(at: 0)?.annotations.first)
+        let foreign = try XCTUnwrap(tab.opened.document.page(at: 0)?.annotations.last)
+        let second = try XCTUnwrap(tab.opened.document.page(at: 1)?.annotations.first)
+        let flags = PDFAnnotationKey(rawValue: "/F")
+        let foreignFlags = foreign.value(forAnnotationKey: flags) as? NSNumber
+
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView else {
+                XCTFail("Expected review revision controls")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            let controls = views(in: root)
+            let active = controls.compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Active review revision" }
+            XCTAssertEqual(active?.titleOfSelectedItem, "First pass")
+            active?.selectItem(at: 1)
+            let button = controls.compactMap { $0 as? NSButton }.first { $0.title == "Apply" }
+            if let button { button.performClick(nil) } else { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        workspace.reviewRevisions()
+        XCTAssertEqual(review.state, ReviewState(current: 2, visible: true, filter: .current))
+        XCTAssertEqual((first.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 38)
+        XCTAssertEqual((second.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 0)
+        XCTAssertFalse(first.shouldDisplay)
+        XCTAssertTrue(second.shouldDisplay)
+        XCTAssertEqual(foreign.value(forAnnotationKey: flags) as? NSNumber, foreignFlags)
+
+        review.apply(ReviewState(current: 2, visible: false, filter: .all), to: tab.view)
+        XCTAssertEqual((second.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 34)
+        review.apply(ReviewState(current: 2, visible: true, filter: .selected([1])), to: tab.view)
+        XCTAssertEqual((first.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 4)
+        XCTAssertEqual((second.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 34)
+        let copy = directory.file("copy.pdf")
+        try tab.opened.saveAs(copy)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+    }
+
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
         let directory = try TestDirectory()
         let input = directory.file("review.pdf")
@@ -1682,21 +1755,32 @@ private final class TestDirectory {
 // Small uncompressed, original fixtures. Object 3 is the shared font;
 // each page then adds a page dictionary and its content stream.
 private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
-                     userUnit: Int = 1) -> Data {
+                     userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = []) -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
-    let reviewEntry = review ? " /dPDFReview ({})" : ""
+    let reviewEntry: String
+    if let reviewMetadata {
+        let hex = reviewMetadata.data(using: .utf16BigEndian)!.map { String(format: "%02X", $0) }.joined()
+        reviewEntry = " /dPDFReview <FEFF\(hex)>"
+    } else {
+        reviewEntry = review ? " /dPDFReview ({})" : ""
+    }
     var objects = [
         "<< /Type /Catalog /Pages 2 0 R /Outlines \(outline) 0 R\(reviewEntry) >>",
         "<< /Type /Pages /Count \(pages) /Kids [\(pageRefs)] >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     ]
+    var nextAnnotation = outline + 2
     for index in 0..<pages {
         let rotation = rotations ? (index % 4) * 90 : 0
         let content = 5 + index * 2
+        let annotations = pageAnnotations.indices.contains(index) ? pageAnnotations[index] : []
+        let refs = (nextAnnotation..<(nextAnnotation + annotations.count)).map { "\($0) 0 R" }.joined(separator: " ")
+        nextAnnotation += annotations.count
+        let entry = annotations.isEmpty ? "" : " /Annots [\(refs)]"
         objects.append("""
             << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [18 22 594 770]
-            /Rotate \(rotation) /UserUnit \(userUnit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+            /Rotate \(rotation) /UserUnit \(userUnit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >>\(entry) >>
             """)
         var line = "BT /F1 14 Tf 52 680 Td 18 TL "
         for start in stride(from: 0, to: repeats, by: 7) {
@@ -1709,6 +1793,7 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
     }
     objects.append("<< /Type /Outlines /Count 1 /First \(outline + 1) 0 R /Last \(outline + 1) 0 R >>")
     objects.append("<< /Title (Last clause) /Parent \(outline) 0 R /Dest [\(2 + pages * 2) 0 R /Fit] >>")
+    objects.append(contentsOf: pageAnnotations.prefix(pages).flatMap { $0 })
 
     var result = Data("%PDF-1.4\n% dPDF reader fixture\n".utf8)
     var offsets = [0]

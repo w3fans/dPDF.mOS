@@ -1,0 +1,75 @@
+import AppKit
+
+enum ReviewPanel {
+    static func run(_ review: ReviewRevisions) -> ReviewState? {
+        let saved = review.state
+        let visible = NSButton(checkboxWithTitle: "Show Review Remarks", target: nil, action: nil)
+        visible.state = saved.visible ? .on : .off
+        let active = NSPopUpButton()
+        active.addItems(withTitles: review.revisions.map(\.label))
+        active.selectItem(at: review.revisions.firstIndex { $0.id == saved.current } ?? 0)
+        active.setAccessibilityLabel("Active review revision")
+        let scope = NSPopUpButton()
+        scope.addItems(withTitles: ["All Revisions", "Active Revision", "Selected Revisions"])
+        scope.setAccessibilityLabel("Review revision filter")
+        let selected: Set<Int>
+        switch saved.filter {
+        case .all:
+            scope.selectItem(at: 0)
+            selected = [saved.current]
+        case .current:
+            scope.selectItem(at: 1)
+            selected = [saved.current]
+        case .selected(let revisions):
+            scope.selectItem(at: 2)
+            selected = Set(revisions)
+        }
+
+        let checks = review.revisions.map { revision in
+            let check = NSButton(checkboxWithTitle: revision.label, target: nil, action: nil)
+            check.state = selected.contains(revision.id) ? .on : .off
+            check.lineBreakMode = .byTruncatingTail
+            return check
+        }
+        let list = NSStackView(views: checks)
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 4
+        list.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        list.frame.size = CGSize(width: 350, height: list.fittingSize.height)
+        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 360, height: min(154, list.frame.height + 2)))
+        scroll.hasVerticalScroller = list.frame.height > 154
+        scroll.borderType = .bezelBorder
+        scroll.documentView = list
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, list.frame.height - scroll.contentSize.height)))
+        scroll.setAccessibilityLabel("Revisions for the selected filter")
+        for control in [active, scope] {
+            control.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
+        }
+        let controls = NSStackView(views: [visible,
+                                          NSTextField(labelWithString: "Active revision"), active,
+                                          NSTextField(labelWithString: "Show remarks from"), scope, scroll])
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 7
+        controls.frame.size = controls.fittingSize
+
+        let alert = NSAlert()
+        alert.messageText = "Review Revisions"
+        alert.informativeText = "Choose which review remarks to show in this tab."
+        alert.accessoryView = controls
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              review.revisions.indices.contains(active.indexOfSelectedItem) else { return nil }
+
+        let filter: ReviewFilter
+        switch scope.indexOfSelectedItem {
+        case 1: filter = .current
+        case 2: filter = .selected(zip(review.revisions, checks).filter { $0.1.state == .on }.map { $0.0.id })
+        default: filter = .all
+        }
+        return ReviewState(current: review.revisions[active.indexOfSelectedItem].id,
+                           visible: visible.state == .on, filter: filter)
+    }
+}

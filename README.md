@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.57-m14`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m15`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -59,6 +59,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   **Automatically Back Up Draft Marks** controls future checkpoints. The recovery
   picker can discard one checkpoint. **Delete All Recovery Drafts** removes
   the backup files and keeps the unsaved work in open tabs.
+- Use **View → Review Revisions** in a PDF with dPDF review metadata to show
+  all revisions, the active revision, or a selection. The filter applies to
+  the current tab.
   **Save to Library** keeps the original and prepared images, cleanup settings,
   width, opacity, and optional notes on this Mac. Choose **Saved Marks** in the
   toolbar to reuse it or reopen the original in **Crop & Clean**.

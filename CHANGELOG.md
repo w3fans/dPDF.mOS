@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m15 - 2026-12-01
+
+- Read Fedora-authored dPDF review metadata and show or hide owned remarks by active or selected revisions in the reader, preserving foreign annotations and source bytes.
+
 ## 0.1.57-m14 - 2026-12-01
 
 - Add a privacy command to delete all saved recovery drafts while preserving open work. Clean up incomplete staging files when recovery starts after an interrupted write.
