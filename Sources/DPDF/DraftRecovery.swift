@@ -1,0 +1,245 @@
+import AppKit
+import Darwin
+import ImageIO
+import UniformTypeIdentifiers
+
+struct DraftRecoveryEntry {
+    let id: UUID
+    let name: String
+}
+
+private struct DraftArchiveHeader: Codable {
+    let version: Int
+    let url: URL
+    let source: PDFSource
+    let pdfLength: Int
+    let marks: [Mark]
+
+    struct Mark: Codable {
+        let pageIndex: Int
+        let label: String
+        let widthMM: Double
+        let heightMM: Double?
+        let opacity: Double
+        let center: CGPoint
+        let sources: [PDFSource]
+        let imageLength: Int
+    }
+}
+
+final class DraftRecovery {
+    private static let pdfLimit = 128 * 1024 * 1024
+    private static let imageLimit = 64 * 1024 * 1024
+    private static let headerLimit = 256 * 1024
+    private static let storeLimit = 512 * 1024 * 1024
+
+    private let root: URL
+    private let lock: Int32
+    private let worker = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)
+    private var generations: [UUID: UUID] = [:]
+    private var failure: String?
+
+    static func local() throws -> DraftRecovery {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: false)
+        return try DraftRecovery(root: support.appendingPathComponent("si.idz.dpdf.macos/Draft Recovery", isDirectory: true))
+    }
+
+    init(root: URL) throws {
+        self.root = root
+        let files = FileManager.default
+        try files.createDirectory(at: root, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+        let attrs = try files.attributesOfItem(atPath: root.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory,
+              let permissions = attrs[.posixPermissions] as? NSNumber, permissions.intValue & 0o077 == 0 else {
+            throw DraftRecoveryError.unavailable
+        }
+        let descriptor = open(root.appendingPathComponent(".session-lock").path,
+                              O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw DraftRecoveryError.unavailable }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            throw DraftRecoveryError.unavailable
+        }
+        lock = descriptor
+    }
+
+    deinit { close(lock) }
+
+    func checkpoint(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark]) {
+        if marks.isEmpty { discard(id); return }
+        worker.async { [weak self] in
+            guard let self else { return }
+            let generation = UUID()
+            generations[id] = generation
+            schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
+                     marks: marks, delay: 0.8)
+        }
+    }
+
+    private func schedule(id: UUID, generation: UUID, url: URL, snapshot: Data, source: PDFSource,
+                          marks: [DraftMark], delay: TimeInterval) {
+        worker.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, generations[id] == generation else { return }
+            do {
+                try write(id: id, url: url, snapshot: snapshot, source: source, marks: marks)
+                generations.removeValue(forKey: id)
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+                if !(error is DraftRecoveryError) {
+                    schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
+                             marks: marks, delay: 5)
+                }
+            }
+        }
+    }
+
+    func status() -> String? { worker.sync { failure } }
+
+    func suspendWrites() { worker.sync { generations.removeAll() } }
+
+    func discard(_ id: UUID) {
+        worker.sync {
+            generations.removeValue(forKey: id)
+            do {
+                try FileManager.default.removeItem(at: file(id))
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // An unsaved tab may never have produced a checkpoint.
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    func entries() throws -> [DraftRecoveryEntry] {
+        try worker.sync {
+            try archives().compactMap { url in
+                guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                      let header = try? readArchive(url, body: { _, header in header }) else { return nil }
+                return DraftRecoveryEntry(id: id, name: header.url.lastPathComponent)
+            }
+        }
+    }
+
+    func load(_ id: UUID) throws -> (OpenedPDF, [(PlacedPDFMark, [PDFSource])]) {
+        try worker.sync {
+            try readArchive(file(id)) { handle, header in
+                let pdf = try OpenedPDF(url: header.url, snapshot: read(handle, count: header.pdfLength),
+                                        source: header.source)
+                let editable = try pdf.documentForEditing()
+                guard editable.allowsCommenting else { throw DraftRecoveryError.invalid }
+                var decodedBytes = 0
+                let marks = try header.marks.map { info in
+                    guard (0..<editable.pageCount).contains(info.pageIndex),
+                          SavedMark.kinds.contains(info.label),
+                          let page = editable.page(at: info.pageIndex) else { throw DraftRecoveryError.invalid }
+                    let data = try read(handle, count: info.imageLength)
+                    let image = try ImagePageSource.decodePastedImage(data, maxPixels: 8192)
+                    let cost = image.bytesPerRow * image.height
+                    guard cost <= Self.imageLimit - decodedBytes else { throw DraftRecoveryError.tooLarge }
+                    decodedBytes += cost
+                    let mark = PDFMark(image: image, label: info.label, widthMM: info.widthMM,
+                                       heightMM: info.heightMM, opacity: info.opacity, center: info.center)
+                    _ = try mark.placement(on: page)
+                    return (PlacedPDFMark(mark: mark, pageIndex: info.pageIndex), info.sources)
+                }
+                return (pdf, marks)
+            }
+        }
+    }
+
+    // Synchronous entry point for writing a captured snapshot on the recovery worker.
+    func write(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark]) throws {
+        guard !snapshot.isEmpty, snapshot.count <= Self.pdfLimit, !marks.isEmpty else { throw DraftRecoveryError.tooLarge }
+        var images = Data()
+        var records: [DraftArchiveHeader.Mark] = []
+        for draft in marks {
+            let item = draft.placement
+            let mark = item.mark
+            guard let image = MarkImageCleanup.pdfCompatibleImage(mark.image) else { throw DraftRecoveryError.invalid }
+            let data = NSMutableData()
+            guard let encoder = CGImageDestinationCreateWithData(data as CFMutableData,
+                                                                 UTType.png.identifier as CFString, 1, nil) else {
+                throw DraftRecoveryError.invalid
+            }
+            CGImageDestinationAddImage(encoder, image, nil)
+            guard CGImageDestinationFinalize(encoder) else { throw DraftRecoveryError.invalid }
+            guard data.length > 0, data.length <= Self.imageLimit - images.count else { throw DraftRecoveryError.tooLarge }
+            images.append(data as Data)
+            records.append(.init(pageIndex: item.pageIndex, label: mark.label, widthMM: mark.widthMM,
+                                 heightMM: mark.heightMM, opacity: mark.opacity, center: mark.center,
+                                 sources: draft.sources, imageLength: data.length))
+        }
+        let header = DraftArchiveHeader(version: 1, url: url, source: source, pdfLength: snapshot.count, marks: records)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let metadata = try encoder.encode(header)
+        guard metadata.count <= Self.headerLimit else { throw DraftRecoveryError.tooLarge }
+        let target = file(id)
+        let used = try archives().filter { $0 != target }.reduce(0) { total, file in
+            total + (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        }
+        let size = 4 + metadata.count + snapshot.count + images.count
+        guard size <= Self.storeLimit - used else { throw DraftRecoveryError.tooLarge }
+        var length = UInt32(metadata.count).bigEndian
+        var archive = Data(capacity: size)
+        withUnsafeBytes(of: &length) { archive.append(contentsOf: $0) }
+        archive.append(metadata)
+        archive.append(snapshot)
+        archive.append(images)
+        try PDFSource.write(archive, to: target, protecting: [source] + marks.flatMap(\.sources))
+    }
+
+    private func readArchive<T>(_ url: URL, body: (FileHandle, DraftArchiveHeader) throws -> T) throws -> T {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw DraftRecoveryError.invalid }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw DraftRecoveryError.invalid }
+        let length = try read(handle, count: 4).reduce(0) { $0 * 256 + Int($1) }
+        guard (1...Self.headerLimit).contains(length) else { throw DraftRecoveryError.invalid }
+        let header = try PropertyListDecoder().decode(DraftArchiveHeader.self, from: read(handle, count: length))
+        guard header.version == 1, header.url.isFileURL,
+              (1...Self.pdfLimit).contains(header.pdfLength), !header.marks.isEmpty else { throw DraftRecoveryError.invalid }
+        var imageBytes = 0
+        for mark in header.marks {
+            guard mark.imageLength > 0, mark.imageLength <= Self.imageLimit - imageBytes else { throw DraftRecoveryError.invalid }
+            imageBytes += mark.imageLength
+        }
+        guard info.st_size == 4 + length + header.pdfLength + imageBytes else { throw DraftRecoveryError.invalid }
+        return try body(handle, header)
+    }
+
+    private func read(_ handle: FileHandle, count: Int) throws -> Data {
+        guard let data = try handle.read(upToCount: count), data.count == count else { throw DraftRecoveryError.invalid }
+        return data
+    }
+
+    private func file(_ id: UUID) -> URL {
+        root.appendingPathComponent(id.uuidString).appendingPathExtension("draft")
+    }
+
+    private func archives() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                    options: [.skipsHiddenFiles]).filter {
+            $0.pathExtension == "draft" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+    }
+}
+
+enum DraftRecoveryError: LocalizedError {
+    case unavailable
+    case invalid
+    case tooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "The private draft recovery library is unavailable."
+        case .invalid: return "The saved draft is incomplete or invalid."
+        case .tooLarge: return "This draft exceeds the local recovery storage limits."
+        }
+    }
+}

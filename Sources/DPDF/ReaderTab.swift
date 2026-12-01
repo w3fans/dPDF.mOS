@@ -28,6 +28,8 @@ final class ReaderTab {
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
     private(set) var marks: [DraftMark] = []
+    let recoveryID: UUID
+    var didChangeMarks: (([DraftMark]) -> Void)?
     private var markUndo: [[DraftMark]] = []
     private var markRedo: [[DraftMark]] = []
 
@@ -118,6 +120,17 @@ final class ReaderTab {
     private func showMarks(_ next: [DraftMark]) {
         marks = next
         view.updateDrafts(next)
+        didChangeMarks?(next)
+    }
+
+    func restoreMarks(_ entries: [(PlacedPDFMark, [PDFSource])]) throws {
+        let document = try opened.documentForEditing()
+        let drafts = try entries.map { placement, sources in
+            guard let page = document.page(at: placement.pageIndex) else { throw PDFMarkError.invalidPlacement }
+            return try makeDraft(placement.mark, pageIndex: placement.pageIndex, sourcePage: page, protecting: sources)
+        }
+        guard Self.draftBytes(drafts) <= 64 * 1024 * 1024 else { throw PDFMarkError.draftsTooLarge }
+        showMarks(drafts)
     }
 
     var pageNumber: Int {
@@ -125,8 +138,9 @@ final class ReaderTab {
         return opened.document.index(for: page) + 1
     }
 
-    init(_ opened: OpenedPDF) {
+    init(_ opened: OpenedPDF, recoveryID: UUID = UUID()) {
         self.opened = opened
+        self.recoveryID = recoveryID
         self.search = DocumentSearch(document: opened.document)
         view.backgroundColor = .underPageBackgroundColor
         view.displayBox = .cropBox

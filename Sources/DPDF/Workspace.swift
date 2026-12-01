@@ -37,6 +37,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let pageTotal = NSTextField(labelWithString: "")
     let zoomField = NSTextField()
     var markLibrary: MarkLibrary?
+    var draftRecovery: DraftRecovery?
+    private let recoveryPreferenceKey = "AutomaticallyBackUpDraftMarks"
+    private var recoveryEnabled = true
     private let layoutMenu = NSPopUpButton()
     private weak var saveButton: NSButton?
     private var documentControls: [NSControl] = []
@@ -223,11 +226,22 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @discardableResult
-    func addTab(_ opened: OpenedPDF) throws -> ReaderTab {
+    func addTab(_ opened: OpenedPDF, recoveryID: UUID = UUID(),
+                recoveredMarks: [(PlacedPDFMark, [PDFSource])] = []) throws -> ReaderTab {
         guard !opened.document.isLocked, opened.document.pageCount > 0 else {
             throw PDFError.invalidDocument
         }
-        let tab = ReaderTab(opened)
+        let tab = ReaderTab(opened, recoveryID: recoveryID)
+        if !recoveredMarks.isEmpty { try tab.restoreMarks(recoveredMarks) }
+        tab.didChangeMarks = { [weak self, weak tab] marks in
+            guard let self, let tab else { return }
+            if marks.isEmpty {
+                self.draftRecovery?.discard(tab.recoveryID)
+            } else if self.recoveryEnabled {
+                self.draftRecovery?.checkpoint(id: tab.recoveryID, url: opened.url, snapshot: opened.snapshot,
+                                               source: opened.source, marks: marks)
+            }
+        }
         tab.search.didUpdate = { [weak self, weak tab] selection in
             guard let self, let tab, active === tab else { return }
             tab.highlightMatches()
@@ -282,6 +296,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard !modalInProgress, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         if !tab.marks.isEmpty,
            !confirmDiscardMarks("Close \(tab.opened.url.lastPathComponent) and discard its marks?") { return }
+        draftRecovery?.discard(tab.recoveryID)
         tab.search.cancel()
         tabs.remove(at: index)
         if active === tab {
@@ -702,7 +717,77 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func confirmQuit() -> Bool {
         guard tabs.contains(where: { !$0.marks.isEmpty }) else { return true }
-        return !modalInProgress && confirmDiscardMarks("Quit and discard all unsaved marks?")
+        guard !modalInProgress, confirmDiscardMarks("Quit and discard all unsaved marks?") else { return false }
+        for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
+        return true
+    }
+
+    func configureDraftRecovery() {
+        recoveryEnabled = UserDefaults.standard.object(forKey: recoveryPreferenceKey) as? Bool ?? true
+        draftRecovery = try? DraftRecovery.local()
+    }
+
+    @objc func toggleDraftRecovery() {
+        guard !modalInProgress else { return }
+        recoveryEnabled.toggle()
+        UserDefaults.standard.set(recoveryEnabled, forKey: recoveryPreferenceKey)
+        if recoveryEnabled {
+            if draftRecovery == nil { draftRecovery = try? DraftRecovery.local() }
+            for tab in tabs where !tab.marks.isEmpty {
+                draftRecovery?.checkpoint(id: tab.recoveryID, url: tab.opened.url, snapshot: tab.opened.snapshot,
+                                          source: tab.opened.source, marks: tab.marks)
+            }
+        } else {
+            draftRecovery?.suspendWrites()
+        }
+    }
+
+    @objc func recoverDraft() {
+        guard !modalInProgress else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+        do {
+            if draftRecovery == nil { draftRecovery = try DraftRecovery.local() }
+            guard let draftRecovery else { throw DraftRecoveryError.unavailable }
+            let entries = try draftRecovery.entries().filter { entry in
+                !tabs.contains(where: { $0.recoveryID == entry.id })
+            }
+            let alert = NSAlert()
+            alert.messageText = "Recover Draft Marks"
+            if entries.isEmpty {
+                alert.informativeText = draftRecovery.status() ?? "There are no saved drafts to reopen."
+                alert.runModal()
+                return
+            }
+            let picker = NSPopUpButton()
+            picker.addItems(withTitles: entries.enumerated().map { "\($0.offset + 1). \($0.element.name)" })
+            picker.setAccessibilityLabel("Saved PDF draft")
+            picker.frame.size = picker.fittingSize
+            picker.frame.size.width = min(390, picker.frame.width)
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Recover")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Discard Saved Draft…")
+            let result = alert.runModal()
+            guard entries.indices.contains(picker.indexOfSelectedItem) else { return }
+            let selected = entries[picker.indexOfSelectedItem]
+            if result == .alertFirstButtonReturn {
+                _ = try restoreDraft(selected.id, from: draftRecovery)
+            } else if result == .alertThirdButtonReturn,
+                      confirmDiscardMarks("Discard the saved draft for \(selected.name)?") {
+                draftRecovery.discard(selected.id)
+            }
+        } catch {
+            presentError("Could not recover draft", error: error)
+        }
+    }
+
+    @discardableResult
+    func restoreDraft(_ id: UUID, from recovery: DraftRecovery) throws -> ReaderTab {
+        let (opened, marks) = try recovery.load(id)
+        let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks)
+        if let page = marks.last?.0.pageIndex { tab.go(to: page + 1) }
+        return tab
     }
 
     private func confirmDiscardMarks(_ title: String) -> Bool {
@@ -869,6 +954,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(toggleDraftRecovery):
+            menuItem.state = recoveryEnabled ? .on : .off
+            return !modalInProgress
+        case #selector(recoverDraft): return !modalInProgress
         case #selector(openPanel): return true
         case #selector(closeDocument): return !modalInProgress
         case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true

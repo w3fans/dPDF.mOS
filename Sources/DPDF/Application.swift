@@ -18,6 +18,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func prepareWorkspace() -> Workspace {
         if let workspace { return workspace }
         let workspace = Workspace()
+        workspace.configureDraftRecovery()
         self.workspace = workspace
         NSApp.mainMenu = makeMenu(for: workspace)
         return workspace
@@ -66,6 +67,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let file = submenu("File", in: menu)
         add("Open…", to: file, action: #selector(Workspace.openPanel), key: "o", target: workspace)
+        add("Recover Draft…", to: file, action: #selector(Workspace.recoverDraft), target: workspace)
+        add("Automatically Back Up Draft Marks", to: file, action: #selector(Workspace.toggleDraftRecovery), target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s", target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",
             modifiers: [.command, .shift], target: workspace).isAlternate = true

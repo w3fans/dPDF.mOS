@@ -204,8 +204,8 @@ struct ImagePageSource {
         try Self.decode(bytes, types: [.png, .jpeg], maxPixels: maxPixels)
     }
 
-    static func decodePastedImage(_ bytes: Data) throws -> CGImage {
-        try decode(bytes, types: [.png, .jpeg, .tiff], maxPixels: 4096)
+    static func decodePastedImage(_ bytes: Data, maxPixels: Int = 4096) throws -> CGImage {
+        try decode(bytes, types: [.png, .jpeg, .tiff], maxPixels: maxPixels)
     }
 
     private static func decode(_ bytes: Data, types: [UTType], maxPixels: Int) throws -> CGImage {

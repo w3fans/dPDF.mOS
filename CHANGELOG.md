@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m13 - 2026-12-01
+
+- Back up mark drafts locally and reopen them after restarting, using the original PDF snapshot and saved mark images. An exported or deliberately discarded draft clears its checkpoint. The File menu can disable automatic backups or discard a saved draft.
+
 ## 0.1.57-m12 - 2026-12-01
 
 - Select, move, resize, or delete a draft mark directly in the PDF reader. Each completed drag is a single undo action, and Escape cancels an active drag.

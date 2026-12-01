@@ -5,15 +5,18 @@ import PDFKit
 final class OpenedPDF {
     let url: URL
     let document: PDFDocument
-    private let snapshot: Data
+    let snapshot: Data
     let source: PDFSource
     private var password: String?
 
-    init(url: URL) throws {
+    convenience init(url: URL) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let source = try PDFSource(url: url, descriptor: file.fileDescriptor)
-        let bytes = try file.readToEnd() ?? Data()
+        try self.init(url: url, snapshot: file.readToEnd() ?? Data(), source: source)
+    }
+
+    init(url: URL, snapshot bytes: Data, source: PDFSource) throws {
         guard let document = PDFDocument(data: bytes),
               document.isLocked || document.pageCount > 0 else {
             throw PDFError.invalidDocument
@@ -56,7 +59,7 @@ final class OpenedPDF {
     }
 }
 
-struct PDFSource: Sendable {
+struct PDFSource: Codable, Sendable {
     private let url: URL
     private let openedURL: URL
     private let identity: FileIdentity
@@ -110,7 +113,7 @@ struct PDFSource: Sendable {
     }
 }
 
-private struct FileIdentity: Equatable, Sendable {
+private struct FileIdentity: Codable, Equatable, Sendable {
     let device: dev_t
     let inode: ino_t
 

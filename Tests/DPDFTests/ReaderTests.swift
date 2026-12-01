@@ -1282,6 +1282,83 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(annotation.bounds.width * 2 * 25.4 / 72, 30, accuracy: 0.1)
     }
 
+    func testDraftRecoveryReopensCapturedPDFWhenOriginalChanges() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let storage = directory.file("Recovery")
+        let original = directory.file("original.pdf")
+        let bytes = fixture(pages: 2, rotations: true)
+        try bytes.write(to: original)
+        let id: UUID
+        do {
+            let recovery = try DraftRecovery(root: storage)
+            XCTAssertThrowsError(try DraftRecovery(root: storage))
+            let workspace = Workspace()
+            workspace.draftRecovery = recovery
+            workspace.openFiles([original])
+            defer { workspace.window.orderOut(nil) }
+            let tab = try XCTUnwrap(workspace.active)
+            id = tab.recoveryID
+            let source = try tab.opened.documentForEditing()
+            let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+            canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+            let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29,
+                               heightMM: 24, opacity: 0.7, center: CGPoint(x: 0.65, y: 0.4))
+            try tab.addMark(mark, pageIndex: 1, sourcePage: try XCTUnwrap(source.page(at: 1)), protecting: [])
+            let deadline = Date().addingTimeInterval(8)
+            while try recovery.entries().isEmpty, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            XCTAssertEqual(try recovery.entries().map(\.id), [id])
+            XCTAssertEqual(try recovery.entries().first?.name, "original.pdf")
+            workspace.draftRecovery = nil
+        }
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: original, options: .atomic)
+
+        let workspace = Workspace()
+        let recovery = try DraftRecovery(root: storage)
+        workspace.draftRecovery = recovery
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView,
+                  let button = views(in: root).compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Recover" }) else {
+                XCTFail("Expected the recovery picker")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            button.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        workspace.recoverDraft()
+        let tab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(tab.recoveryID, id)
+        XCTAssertEqual(tab.opened.snapshot, bytes)
+        XCTAssertEqual(tab.opened.document.pageCount, 2)
+        XCTAssertFalse(tab.canUndoMark)
+        let mark = try XCTUnwrap(tab.marks.first?.placement.mark)
+        XCTAssertEqual(mark.heightMM, 24)
+        XCTAssertEqual(mark.center.x, 0.65)
+        XCTAssertThrowsError(try workspace.writeMarkedCopy(of: tab, to: original))
+        XCTAssertEqual(try recovery.entries().map(\.id), [id])
+        let output = directory.file("recovered-export.pdf")
+        try workspace.writeMarkedCopy(of: tab, to: output)
+        XCTAssertTrue(try recovery.entries().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: original), replacement)
+        let exported = try OpenedPDF(url: output)
+        XCTAssertEqual(exported.document.pageCount, 2)
+        XCTAssertTrue(exported.document.page(at: 1)?.annotations.first?.hasAppearanceStream == true)
+    }
+
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])
