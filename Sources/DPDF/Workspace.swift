@@ -1196,16 +1196,30 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func checkpoint(_ tab: ReaderTab) {
-        if tab.marks.isEmpty, !tab.hasReviewDraft {
+        let attempt = UUID()
+        tab.recoveryAttempt = attempt
+        tab.checkpointState = nil
+        guard !tab.marks.isEmpty || tab.hasReviewDraft else {
             draftRecovery?.discard(tab.recoveryID)
-        } else if let recovery = draftRecovery, recoveryEnabled {
-            do {
-                let review = try tab.hasReviewDraft ? tab.review.get().checkpoint() : nil
-                recovery.checkpoint(id: tab.recoveryID, url: tab.opened.url, snapshot: tab.opened.snapshot,
-                                    source: tab.opened.source, marks: tab.marks, review: review)
-            } catch {
-                recovery.reportFailure(error)
+            return
+        }
+        guard recoveryEnabled else { return }
+        guard let recovery = draftRecovery else {
+            tab.checkpointState = .failed(DraftRecoveryError.unavailable.localizedDescription)
+            return
+        }
+        do {
+            let review = try tab.hasReviewDraft ? tab.review.get().checkpoint() : nil
+            tab.checkpointState = .pending
+            recovery.checkpoint(id: tab.recoveryID, url: tab.opened.url, snapshot: tab.opened.snapshot,
+                                source: tab.opened.source, marks: tab.marks, review: review) { [weak self, weak tab] state in
+                guard let self, let tab, tab.recoveryAttempt == attempt, recoveryEnabled else { return }
+                tab.checkpointState = state
+                if active === tab { refreshMarkEditBar() }
             }
+        } catch {
+            tab.checkpointState = .failed(error.localizedDescription)
+            recovery.reportFailure(error)
         }
     }
 
@@ -1220,11 +1234,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
         } else {
             draftRecovery?.suspendWrites()
+            for tab in tabs { tab.recoveryAttempt = UUID() }
         }
+        refreshMarkEditBar()
     }
 
     @objc func recoverDraft() {
-        guard !modalInProgress else { return }
+        guard !modalInProgress, recoveryEnabled else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         do {
@@ -1275,10 +1291,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete Recovery Drafts")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        defer { refreshMarkEditBar() }
+        for tab in tabs {
+            tab.recoveryAttempt = UUID()
+            tab.checkpointState = nil
+        }
         do {
             if draftRecovery == nil { draftRecovery = try DraftRecovery.local() }
             try draftRecovery?.discardAll()
         } catch {
+            for tab in tabs { tab.checkpointState = .failed(error.localizedDescription) }
             presentError("Could not delete recovery drafts", error: error)
         }
     }
@@ -1290,6 +1312,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard unlockWith?(opened) ?? unlock(opened) else { throw DraftRecoveryError.cancelled }
         }
         let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks, recoveredReview: review)
+        tab.checkpointState = .saved
+        refreshMarkEditBar()
         if let page = marks.last?.0.pageIndex { tab.go(to: page + 1) }
         return tab
     }
@@ -1535,9 +1559,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshMarkEditBar() {
         let mark = active.flatMap { tab in tab.marks.first(where: { $0.id == tab.view.selectedDraft }) }
-        markEditBar.show(mark, hasMarks: active?.marks.isEmpty == false,
+        let hasMarks = active?.marks.isEmpty == false
+        let hasDraft = hasMarks || active?.hasReviewDraft == true
+        markEditBar.show(mark, hasMarks: hasMarks,
                          canUndo: active?.canUndoMark == true, canRedo: active?.canRedoMark == true,
-                         isBusy: activeSaves > 0)
+                         isBusy: activeSaves > 0, hasDraft: hasDraft, recoveryEnabled: recoveryEnabled,
+                         recoveryState: active?.checkpointState)
     }
 
     private func refreshPageAndScale() {
@@ -1579,7 +1606,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off
             return !modalInProgress
-        case #selector(recoverDraft), #selector(deleteRecoveryDrafts): return !modalInProgress
+        case #selector(recoverDraft): return !modalInProgress && recoveryEnabled
+        case #selector(deleteRecoveryDrafts): return !modalInProgress
         case #selector(openPanel): return true
         case #selector(marksStudio): return !modalInProgress && activeSaves == 0
         case #selector(closeDocument): return !modalInProgress

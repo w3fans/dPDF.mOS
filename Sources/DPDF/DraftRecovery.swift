@@ -31,6 +31,23 @@ private struct DraftArchiveHeader: Codable {
 }
 
 final class DraftRecovery {
+    enum CheckpointState {
+        case pending
+        case saved
+        case retrying(String)
+        case failed(String)
+    }
+
+    private struct Checkpoint {
+        let generation = UUID()
+        let url: URL
+        let snapshot: Data
+        let source: PDFSource
+        let marks: [DraftMark]
+        let review: Data?
+        let didChange: (CheckpointState) -> Void
+    }
+
     private static let pdfLimit = 128 * 1024 * 1024
     private static let imageLimit = 64 * 1024 * 1024
     private static let headerLimit = 256 * 1024
@@ -41,7 +58,7 @@ final class DraftRecovery {
     private let protectedPDFTool: URL?
     private let lock: Int32
     private let worker = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)
-    private var generations: [UUID: UUID] = [:]
+    private var pending: [UUID: Checkpoint] = [:]
     private var failure: String?
 
     static func local() throws -> DraftRecovery {
@@ -78,32 +95,41 @@ final class DraftRecovery {
 
     deinit { close(lock) }
 
-    func checkpoint(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark], review: Data?) {
+    func checkpoint(id: UUID, url: URL, snapshot: Data, source: PDFSource, marks: [DraftMark], review: Data?,
+                    didChange: @escaping (CheckpointState) -> Void) {
         if marks.isEmpty, review == nil { discard(id); return }
+        let checkpoint = Checkpoint(url: url, snapshot: snapshot, source: source, marks: marks, review: review,
+                                    didChange: didChange)
         worker.async { [weak self] in
             guard let self else { return }
-            let generation = UUID()
-            generations[id] = generation
-            schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
-                     marks: marks, review: review, delay: 0.8)
+            pending[id] = checkpoint
+            schedule(id: id, generation: checkpoint.generation, delay: 0.8)
         }
     }
 
-    private func schedule(id: UUID, generation: UUID, url: URL, snapshot: Data, source: PDFSource,
-                          marks: [DraftMark], review: Data?, delay: TimeInterval) {
+    private func schedule(id: UUID, generation: UUID, delay: TimeInterval) {
         worker.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, generations[id] == generation else { return }
+            guard let self, let checkpoint = pending[id], checkpoint.generation == generation else { return }
+            let state: CheckpointState
             do {
-                try write(id: id, url: url, snapshot: snapshot, source: source, marks: marks, review: review)
-                generations.removeValue(forKey: id)
+                try write(id: id, url: checkpoint.url, snapshot: checkpoint.snapshot, source: checkpoint.source,
+                          marks: checkpoint.marks, review: checkpoint.review)
+                pending.removeValue(forKey: id)
                 failure = nil
+                state = .saved
             } catch {
-                failure = error.localizedDescription
-                if !(error is DraftRecoveryError) {
-                    schedule(id: id, generation: generation, url: url, snapshot: snapshot, source: source,
-                             marks: marks, review: review, delay: 5)
+                let message = error.localizedDescription
+                failure = message
+                if let recoveryError = error as? DraftRecoveryError, recoveryError != .storeFull {
+                    pending.removeValue(forKey: id)
+                    state = .failed(message)
+                } else {
+                    state = .retrying(message)
+                    schedule(id: id, generation: generation, delay: 5)
                 }
             }
+            let didChange = checkpoint.didChange
+            DispatchQueue.main.async { didChange(state) }
         }
     }
 
@@ -111,11 +137,11 @@ final class DraftRecovery {
 
     func reportFailure(_ error: Error) { worker.sync { failure = error.localizedDescription } }
 
-    func suspendWrites() { worker.sync { generations.removeAll() } }
+    func suspendWrites() { worker.sync { pending.removeAll() } }
 
     func discardAll() throws {
         try worker.sync {
-            generations.removeAll()
+            pending.removeAll()
             let files = try recoveryFiles().filter {
                 Self.isStagingFile($0) || ($0.pathExtension == "draft" &&
                     UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil)
@@ -135,7 +161,7 @@ final class DraftRecovery {
 
     func discard(_ id: UUID) {
         worker.sync {
-            generations.removeValue(forKey: id)
+            pending.removeValue(forKey: id)
             do {
                 try FileManager.default.removeItem(at: file(id))
             } catch let error as CocoaError where error.code == .fileNoSuchFile {
@@ -221,7 +247,7 @@ final class DraftRecovery {
             total + (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         let size = 4 + metadata.count + snapshot.count + images.count + reviewBytes
-        guard size <= Self.storeLimit - used else { throw DraftRecoveryError.tooLarge }
+        guard size <= Self.storeLimit - used else { throw DraftRecoveryError.storeFull }
         var length = UInt32(metadata.count).bigEndian
         var archive = Data(capacity: size)
         withUnsafeBytes(of: &length) { archive.append(contentsOf: $0) }
@@ -288,10 +314,11 @@ final class DraftRecovery {
     }
 }
 
-enum DraftRecoveryError: LocalizedError {
+enum DraftRecoveryError: LocalizedError, Equatable {
     case unavailable
     case invalid
     case tooLarge
+    case storeFull
     case cancelled
 
     var errorDescription: String? {
@@ -299,6 +326,7 @@ enum DraftRecoveryError: LocalizedError {
         case .unavailable: return "The private draft recovery library is unavailable."
         case .invalid: return "The saved draft is incomplete or invalid."
         case .tooLarge: return "This draft exceeds the local recovery storage limits."
+        case .storeFull: return "The local draft recovery store is full."
         case .cancelled: return "Draft recovery was cancelled."
         }
     }

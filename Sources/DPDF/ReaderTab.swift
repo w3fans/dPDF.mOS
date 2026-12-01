@@ -41,6 +41,8 @@ final class ReaderTab {
     private weak var styledFirstMatch: PDFSelection?
     private(set) var marks: [DraftMark] = []
     let recoveryID: UUID
+    var recoveryAttempt = UUID()
+    var checkpointState: DraftRecovery.CheckpointState?
     var didChangeDraft: (() -> Void)?
     private var markUndo: [[DraftMark]] = []
     private var markRedo: [[DraftMark]] = []

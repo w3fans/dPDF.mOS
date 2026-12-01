@@ -5,6 +5,8 @@ final class MarkEditBar: NSStackView, NSTextFieldDelegate {
     private let height = NSTextField()
     private let opacity = NSTextField()
     private let feedback = NSTextField(labelWithString: "")
+    private let recovery = NSTextField(labelWithString: "")
+    private let fields = NSStackView()
     private lazy var lock = NSButton(checkboxWithTitle: "Lock Ratio", target: self, action: #selector(toggleLock))
     private lazy var apply = makeButton("Apply", #selector(applyValues))
     private lazy var reset = makeButton("Reset Size", #selector(resetSize))
@@ -27,37 +29,66 @@ final class MarkEditBar: NSStackView, NSTextFieldDelegate {
         edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         setAccessibilityLabel("Draft mark controls")
         lock.controlSize = .small
-        let fields = NSStackView(views: [
+        let controls: [NSView] = [
             dimension("Width", label: "Draft mark width in millimetres", field: width, suffix: "mm"),
             dimension("Height", label: "Draft mark height in millimetres", field: height, suffix: "mm"),
             dimension("Opacity", label: "Draft mark opacity percentage", field: opacity, suffix: "%"),
             lock, apply, reset, remove, undo, redo
-        ])
+        ]
+        controls.forEach(fields.addArrangedSubview)
         fields.spacing = 6
-        feedback.textColor = .secondaryLabelColor
-        feedback.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        feedback.lineBreakMode = .byTruncatingTail
-        feedback.isHidden = true
         addArrangedSubview(fields)
-        addArrangedSubview(feedback)
-        feedback.widthAnchor.constraint(equalTo: widthAnchor, constant: -24).isActive = true
+        recovery.setAccessibilityLabel("Draft recovery status")
+        for label in [recovery, feedback] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            label.lineBreakMode = .byTruncatingTail
+            label.isHidden = true
+            addArrangedSubview(label)
+            label.widthAnchor.constraint(equalTo: widthAnchor, constant: -24).isActive = true
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func show(_ next: DraftMark?, hasMarks: Bool, canUndo: Bool, canRedo: Bool, isBusy: Bool) {
+    func show(_ next: DraftMark?, hasMarks: Bool, canUndo: Bool, canRedo: Bool, isBusy: Bool,
+              hasDraft: Bool, recoveryEnabled: Bool, recoveryState: DraftRecovery.CheckpointState?) {
         let old = draft?.placement.mark
         let mark = next?.placement.mark
         let changed = next?.id != draft?.id || mark?.sizeMM != old?.sizeMM
             || mark?.opacity != old?.opacity || mark?.isAspectLocked != old?.isAspectLocked
         draft = next
-        isHidden = !hasMarks && !canUndo && !canRedo
+        fields.isHidden = !hasMarks && !canUndo && !canRedo
+        isHidden = fields.isHidden && !hasDraft
+        recovery.isHidden = !hasDraft
+        updateRecovery(enabled: recoveryEnabled, state: recoveryState)
         let canEdit = next != nil && !isBusy
         let editingControls: [NSControl] = [width, height, opacity, lock, apply, reset, remove]
         editingControls.forEach { $0.isEnabled = canEdit }
         undo.isEnabled = canUndo && !isBusy
         redo.isEnabled = canRedo && !isBusy
         if changed { loadFields() }
+    }
+
+    private func updateRecovery(enabled: Bool, state: DraftRecovery.CheckpointState?) {
+        recovery.toolTip = nil
+        guard enabled else {
+            recovery.stringValue = "Recovery off"
+            recovery.setAccessibilityHelp(nil)
+            return
+        }
+        switch state {
+        case .pending: recovery.stringValue = "Recovery pending"
+        case .saved: recovery.stringValue = "Recovery saved"
+        case .retrying(let message):
+            recovery.stringValue = "Recovery retrying"
+            recovery.toolTip = message
+        case .failed(let message):
+            recovery.stringValue = "Recovery failed"
+            recovery.toolTip = message
+        case nil: recovery.stringValue = "Recovery not saved"
+        }
+        recovery.setAccessibilityHelp(recovery.toolTip)
     }
 
     private func loadFields() {

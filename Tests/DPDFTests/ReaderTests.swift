@@ -2648,6 +2648,88 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testDraftRecoveryReportsPerTabAndRetriesAfterStorageReturns() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let storage = directory.file("recovery")
+        let moved = directory.file("temporarily-away")
+        let recovery = try DraftRecovery(root: storage)
+        let first = directory.file("mark.pdf")
+        let second = directory.file("review.pdf")
+        let bytes = fixture(pages: 1)
+        try bytes.write(to: first)
+        try bytes.write(to: second)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        workspace.openFiles([first, second])
+        defer { workspace.window.orderOut(nil) }
+        let markTab = try XCTUnwrap(workspace.tabs.first)
+        let reviewTab = try XCTUnwrap(workspace.tabs.last)
+        workspace.select(markTab)
+        let defaults = UserDefaults.standard
+        let preference = "AutomaticallyBackUpDraftMarks"
+        let previous = defaults.object(forKey: preference)
+        defer { defaults.set(previous, forKey: preference) }
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        func waitForStatus(_ status: NSTextField, _ expected: String, timeout: TimeInterval = 9) {
+            let deadline = Date().addingTimeInterval(timeout)
+            while status.stringValue != expected, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            XCTAssertEqual(status.stringValue, expected)
+        }
+
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let stamp = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29,
+                            opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        let source = try markTab.opened.documentForAnnotationPreview()
+        let sourcePage = try XCTUnwrap(source.page(at: 0))
+        let files = FileManager.default
+        try files.moveItem(at: storage, to: moved)
+        try markTab.addMark(stamp, pageIndex: 0, sourcePage: sourcePage, protecting: [])
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let status = try XCTUnwrap(views(in: content).compactMap { $0 as? NSTextField }
+            .first { $0.accessibilityLabel() == "Draft recovery status" })
+        XCTAssertEqual(status.stringValue, "Recovery pending")
+        waitForStatus(status, "Recovery retrying")
+        XCTAssertNotNil(status.toolTip)
+        try files.moveItem(at: moved, to: storage)
+
+        workspace.select(reviewTab)
+        XCTAssertTrue(status.isHiddenOrHasHiddenAncestor)
+        let review = try reviewTab.review.get()
+        let page = try XCTUnwrap(reviewTab.opened.document.page(at: 0))
+        try review.addRemark(kind: .note, text: "Other tab", rectangle: CGRect(x: 65, y: 350, width: 24, height: 24),
+                             on: page, to: reviewTab.view)
+        XCTAssertEqual(status.stringValue, "Recovery pending")
+        waitForStatus(status, "Recovery saved", timeout: 4)
+        XCTAssertNil(status.toolTip)
+        XCTAssertNotNil(try recovery.load(reviewTab.recoveryID).2)
+
+        workspace.select(markTab)
+        XCTAssertEqual(status.stringValue, "Recovery retrying")
+        waitForStatus(status, "Recovery saved")
+        XCTAssertEqual(try recovery.load(markTab.recoveryID).1.count, 1)
+        XCTAssertNil(status.toolTip)
+        workspace.toggleDraftRecovery()
+        XCTAssertEqual(status.stringValue, "Recovery off")
+        let recover = NSMenuItem(title: "Recover Draft…", action: #selector(Workspace.recoverDraft), keyEquivalent: "")
+        XCTAssertFalse(workspace.validateMenuItem(recover))
+        try markTab.addMark(stamp, pageIndex: 0, sourcePage: sourcePage, protecting: [])
+        XCTAssertEqual(status.stringValue, "Recovery off")
+        XCTAssertEqual(try recovery.load(markTab.recoveryID).1.count, 1)
+        workspace.toggleDraftRecovery()
+        XCTAssertTrue(workspace.validateMenuItem(recover))
+        XCTAssertEqual(status.stringValue, "Recovery pending")
+        waitForStatus(status, "Recovery saved", timeout: 4)
+        XCTAssertEqual(try recovery.load(markTab.recoveryID).1.count, 2)
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+    }
+
     func testDraftRecoveryReopensCapturedPDFWhenOriginalChanges() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

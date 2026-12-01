@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m18 - 2026-12-01
+
+- Show backup status for the active tab’s mark and review drafts. Retry temporary storage errors and a full recovery store without requiring another edit. Turning recovery off suspends backups and disables the Recover Draft command until it is turned back on.
+
 ## 0.1.59-m17 - 2026-12-01
 
 - Edit a draft signature or stamp directly in the reader with millimetre dimensions, 0–100 percent opacity, aspect lock, Reset Size, Remove, Undo and Redo. Draft recovery preserves the locked ratio and original dimensions. Escape also cancels an active drag.
