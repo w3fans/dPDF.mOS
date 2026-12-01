@@ -565,15 +565,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard let input = try load() else { return }
             let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
                                                original: input.archived)
-            let saveDefaultWidth: ((Double) throws -> Void)? = input.saved.map { saved in
-                { width in
+            let saveDefaultSize: ((Double, Double?) throws -> Void)? = input.saved.map { saved in
+                { width, height in
                     let library = try self.markLibrary ?? MarkLibrary.local()
-                    try library.setDefaultWidth(width, for: saved)
+                    try library.setDefaultSize(width: width, height: height, for: saved)
                 }
             }
             guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: { mark, settings in
                 try self.saveMarkToLibrary(mark, adjustments: settings, input: input)
-            }, saveDefaultWidth: saveDefaultWidth) else { return }
+            }, saveDefaultSize: saveDefaultSize) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.57-m8`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m9`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -41,8 +41,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   PDF, PNG and JPEG. Page editing requires unencrypted PDFs without dPDF review revisions.
 - On the target page, choose **File → Marks** for a PNG or JPEG, or
   **Edit → Paste Signature or Stamp** for an image copied to the clipboard.
-  Click the preview or enter a position, set the width in millimetres and set
-  opacity. Use **Remove White Background** to make white paper transparent.
+  Click the preview, drag a mark, or enter its position. Drag its handle to resize,
+  or enter width and height in millimetres. Use **Lock Aspect Ratio** to keep the
+  image proportional. **Remove White Background** makes white paper transparent.
   **Crop & Clean** lets you drag or enter pixel crop bounds, deskew up to 15° in
   either direction, and adjust black and white levels while previewing the result.
   **Save Marked Copy** opens a separate PDF with a printable stamp
@@ -50,7 +51,7 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   **Save to Library** keeps the original and prepared images, cleanup settings,
   width, opacity, and optional notes on this Mac. Choose **Saved Marks** in the
   toolbar to reuse it or reopen the original in **Crop & Clean**.
-  **Save Default Width** updates the selected library mark. The picker shows
+  **Save Default Size** updates the selected library mark. The picker shows
   when the mark last appeared in a successfully exported PDF.
 - **Show in Finder** and **Copy File Path** help attach the saved PDF in another app.
 - Use ⌘S or ⌘⇧S to write the exact bytes opened to a separate PDF, even after

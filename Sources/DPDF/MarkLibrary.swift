@@ -8,6 +8,7 @@ struct SavedMark: Codable {
     let name: String
     let kind: String
     var widthMM: Double
+    var heightMM: Double?
     let opacity: Double
     let notes: String?
     let cleanup: MarkImageAdjustments?
@@ -17,7 +18,9 @@ struct SavedMark: Codable {
 
     var isValid: Bool {
         !name.isEmpty && name.count <= 80 && Self.kinds.contains(kind)
-            && widthMM.isFinite && widthMM > 0 && (0.01...1).contains(opacity)
+            && widthMM.isFinite && widthMM > 0
+            && (heightMM.map { $0.isFinite && $0 > 0 } ?? true)
+            && (0.01...1).contains(opacity)
     }
 }
 
@@ -45,7 +48,7 @@ struct MarkLibrary {
     func save(_ mark: PDFMark, name: String, notes: String? = nil,
               original: (Data, MarkImageAdjustments)? = nil) throws -> SavedMark {
         let entry = SavedMark(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                              kind: mark.label, widthMM: mark.widthMM, opacity: mark.opacity,
+                              kind: mark.label, widthMM: mark.widthMM, heightMM: mark.heightMM, opacity: mark.opacity,
                               notes: notes, cleanup: original?.1, lastUsed: nil)
         guard entry.isValid else { throw MarkLibraryError.invalidName }
         try files.createDirectory(at: root, withIntermediateDirectories: true,
@@ -71,9 +74,14 @@ struct MarkLibrary {
         return entry
     }
 
-    func setDefaultWidth(_ width: Double, for mark: SavedMark) throws {
-        guard width.isFinite, width > 0 else { throw MarkLibraryError.invalidWidth }
-        try updateMetadata(for: mark) { $0.widthMM = width }
+    func setDefaultSize(width: Double, height: Double?, for mark: SavedMark) throws {
+        guard width.isFinite, width > 0, height.map({ $0.isFinite && $0 > 0 }) ?? true else {
+            throw MarkLibraryError.invalidSize
+        }
+        try updateMetadata(for: mark) {
+            $0.widthMM = width
+            $0.heightMM = height
+        }
     }
 
     func recordUse(of mark: SavedMark, at date: Date = Date()) throws {
@@ -166,14 +174,14 @@ enum MarkLibraryError: LocalizedError {
     case invalidName
     case unavailable
     case longNotes
-    case invalidWidth
+    case invalidSize
 
     var errorDescription: String? {
         switch self {
         case .invalidName: return "Enter a name from 1 to 80 characters."
         case .unavailable: return "The private marks library is unavailable."
         case .longNotes: return "Shorten the notes and try saving the mark again."
-        case .invalidWidth: return "Enter a positive width in millimetres."
+        case .invalidSize: return "Enter positive dimensions in millimetres."
         }
     }
 }

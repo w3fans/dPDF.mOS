@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m9 - 2026-12-01
+
+- Move and resize marks by dragging on the PDF preview. Enter width and height independently or lock the image ratio. Reset the size or save both dimensions as the library default.
+
 ## 0.1.57-m8 - 2026-12-01
 
 - Update a saved mark’s default width from the placement panel. Track when saved marks are successfully exported while preserving their default size and notes.

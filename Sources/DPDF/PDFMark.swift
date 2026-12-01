@@ -11,7 +11,7 @@ enum PDFMarkError: LocalizedError {
         switch self {
         case .restricted: return "This PDF does not allow annotations."
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
-        case .invalidPlacement: return "Choose a positive width that fits on the page and opacity from 1 to 100 percent."
+        case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 1 to 100 percent."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
         }
     }
@@ -21,11 +21,13 @@ struct PDFMark {
     let image: CGImage
     let label: String
     let widthMM: CGFloat
+    // A missing height keeps the image's aspect ratio.
+    var heightMM: Double? = nil
     let opacity: CGFloat
     // Position in the displayed crop box, measured from its lower left.
     let center: CGPoint
 
-    func placement(on page: PDFPage) throws -> CGRect {
+    static func pageSizeMM(on page: PDFPage) -> CGSize {
         let crop = page.bounds(for: .cropBox)
         var unit: CGPDFReal = 1
         if let dictionary = page.pageRef?.dictionary {
@@ -33,10 +35,16 @@ struct PDFMark {
         }
         let sideways = page.rotation % 180 != 0
         let area = sideways ? CGSize(width: crop.height, height: crop.width) : crop.size
-        let width = widthMM * 72 / (25.4 * unit)
-        let height = width * CGFloat(image.height) / CGFloat(image.width)
+        let millimetres = 25.4 * unit / 72
+        return CGSize(width: area.width * millimetres, height: area.height * millimetres)
+    }
+
+    func placement(on page: PDFPage) throws -> CGRect {
+        let area = Self.pageSizeMM(on: page)
+        let width = widthMM
+        let height = heightMM.map { CGFloat($0) } ?? width * CGFloat(image.height) / CGFloat(image.width)
         guard width.isFinite, height.isFinite, width > 0, height > 0,
-              width <= area.width, height <= area.height,
+              area.width.isFinite, area.height.isFinite, width <= area.width, height <= area.height,
               (0.01...1).contains(opacity), (0...1).contains(center.x), (0...1).contains(center.y) else {
             throw PDFMarkError.invalidPlacement
         }

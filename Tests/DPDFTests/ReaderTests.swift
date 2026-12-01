@@ -943,26 +943,116 @@ final class ReaderTests: XCTestCase {
             let field = controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Width (mm)" }
             XCTAssertNotNil(field)
             field?.stringValue = "48"
-            let button = controls.compactMap { $0 as? NSButton }.first { $0.title == "Save Default Width" }
+            controls.compactMap { $0 as? NSButton }.first { $0.title == "Lock Aspect Ratio" }?.performClick(nil)
+            let height = controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Height (mm)" }
+            height?.stringValue = "26"
+            let button = controls.compactMap { $0 as? NSButton }.first { $0.title == "Save Default Size" }
             XCTAssertNotNil(button)
             button?.performClick(nil)
         }
         RunLoop.main.add(timer, forMode: .modalPanel)
         defer { timer.invalidate() }
-        XCTAssertNil(panel.run(pageNumber: 1, saveDefaultWidth: { try library.setDefaultWidth($0, for: entry) }))
+        XCTAssertNil(panel.run(pageNumber: 1, saveDefaultSize: {
+            try library.setDefaultSize(width: $0, height: $1, for: entry)
+        }))
         let updated = try XCTUnwrap(library.entries().first)
         XCTAssertEqual(updated.widthMM, 48)
+        XCTAssertEqual(updated.heightMM, 26)
         XCTAssertNil(updated.lastUsed)
 
         let placed = Date(timeIntervalSince1970: 20)
         try library.recordUse(of: entry, at: placed)
         try library.recordUse(of: entry, at: placed.addingTimeInterval(-10))
-        XCTAssertThrowsError(try library.setDefaultWidth(.infinity, for: entry))
+        XCTAssertThrowsError(try library.setDefaultSize(width: .infinity, height: 26, for: entry))
         let refreshed = try XCTUnwrap(library.entries().first)
         XCTAssertEqual(refreshed.widthMM, 48)
+        XCTAssertEqual(refreshed.heightMM, 26)
         XCTAssertEqual(refreshed.opacity, 0.75)
         XCTAssertEqual(refreshed.notes, "Keep these notes")
         XCTAssertEqual(refreshed.lastUsed, placed)
+    }
+
+    func testPlacementDragsAndResizesAnUnlockedMarkOnARotatedCustomUnitPage() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("rotated.pdf")
+        try fixture(pages: 2, rotations: true, userUnit: 2).write(to: input)
+        let original = try OpenedPDF(url: input)
+        let page = try XCTUnwrap(original.document.page(at: 1))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let panel = MarkPlacementPanel(image: image, page: page)
+        let area = PDFMark.pageSizeMM(on: page)
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let window = NSApp.modalWindow, let root = window.contentView else {
+                XCTFail("Expected placement panel")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            let controls = views(in: root)
+            func button(_ title: String) -> NSButton? {
+                controls.compactMap { $0 as? NSButton }.first { $0.title == title }
+            }
+            func field(_ label: String) -> NSTextField? {
+                controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label }
+            }
+            guard let preview = controls.first(where: { $0.accessibilityLabel() == "Page preview" }),
+                  let height = field("Height (mm)"),
+                  let width = field("Width (mm)"),
+                  let save = button("Save Marked Copy…") else {
+                XCTFail("Expected native sizing and placement controls")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            height.stringValue = "30"
+            panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: height))
+            XCTAssertEqual(width.doubleValue, 60)
+            button("Reset Size")?.performClick(nil)
+            XCTAssertEqual(width.doubleValue, 40)
+            XCTAssertEqual(height.doubleValue, 20)
+            button("Lock Aspect Ratio")?.performClick(nil)
+            func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent? {
+                let point = preview.convert(CGPoint(x: x * preview.bounds.width, y: y * preview.bounds.height), to: nil)
+                return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1)
+            }
+            let x = 0.66
+            let y = 0.54
+            guard let down = mouse(.leftMouseDown, 0.5, 0.5), let move = mouse(.leftMouseDragged, x, y),
+                  let up = mouse(.leftMouseUp, x, y),
+                  let corner = mouse(.leftMouseDown, x + 20 / area.width, y + 10 / area.height),
+                  let resize = mouse(.leftMouseDragged, x + 30 / area.width, y + 31 / area.height) else {
+                XCTFail("Could not construct AppKit drag events")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            preview.mouseDown(with: down)
+            preview.mouseDragged(with: move)
+            preview.mouseUp(with: up)
+            preview.mouseDown(with: corner)
+            preview.mouseDragged(with: resize)
+            preview.mouseUp(with: up)
+            save.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let mark = try XCTUnwrap(panel.run(pageNumber: 2))
+        XCTAssertEqual(mark.widthMM, 50, accuracy: 0.02)
+        XCTAssertEqual(try XCTUnwrap(mark.heightMM), 41, accuracy: 0.02)
+        XCTAssertEqual(mark.center.x, 0.66 + 5 / area.width, accuracy: 0.001)
+        XCTAssertEqual(mark.center.y, 0.54 + 10.5 / area.height, accuracy: 0.001)
+        let output = directory.file("sized-copy.pdf")
+        try mark.write(original, page: 1, to: output, protecting: [])
+        let exported = try OpenedPDF(url: output)
+        let stamp = try XCTUnwrap(exported.document.page(at: 1)?.annotations.first)
+        XCTAssertEqual(stamp.bounds.height * 2 * 25.4 / 72, 50, accuracy: 0.02)
+        XCTAssertEqual(stamp.bounds.width * 2 * 25.4 / 72, 41, accuracy: 0.02)
     }
 
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
