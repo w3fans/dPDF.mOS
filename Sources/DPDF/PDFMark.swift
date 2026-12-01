@@ -179,15 +179,31 @@ struct PDFMark {
 
     func annotation(on page: PDFPage, identifier: String) throws -> PDFAnnotation {
         let (bounds, rotation) = try pageGeometry(on: page)
-        // Quartz can emit an incorrectly sized sample stream for 16-bit stamp images.
-        guard let appearance = MarkImageCleanup.pdfCompatibleImage(image) else {
-            throw PDFMarkError.outputUnavailable
-        }
-        let annotation = ImageStamp(image: appearance, mark: self, bounds: bounds, rotation: rotation)
+        let annotation = ImageStamp(image: try appearanceImage(), mark: self, bounds: bounds, rotation: rotation)
         guard annotation.setValue(identifier, forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) else {
             throw PDFMarkError.outputUnavailable
         }
         return annotation
+    }
+
+    func appearanceImage() throws -> CGImage {
+        // Quartz can emit an incorrectly sized sample stream for 16-bit stamp images.
+        guard let appearance = MarkImageCleanup.pdfCompatibleImage(image) else {
+            throw PDFMarkError.outputUnavailable
+        }
+        return appearance
+    }
+
+    static func drawAppearance(_ image: CGImage, opacity: CGFloat, bounds: CGRect, rotation: Int, in context: CGContext) {
+        let sideways = rotation % 180 != 0
+        let width = sideways ? bounds.height : bounds.width
+        let height = sideways ? bounds.width : bounds.height
+        context.saveGState()
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: CGFloat(rotation) * .pi / 180)
+        context.setAlpha(opacity)
+        context.draw(image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
+        context.restoreGState()
     }
 }
 
@@ -215,14 +231,6 @@ private final class ImageStamp: PDFAnnotation {
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         // PDFKit records this drawing in the stamp's portable appearance stream.
-        let sideways = rotation % 180 != 0
-        let width = sideways ? bounds.height : bounds.width
-        let height = sideways ? bounds.width : bounds.height
-        context.saveGState()
-        context.translateBy(x: bounds.midX, y: bounds.midY)
-        context.rotate(by: CGFloat(rotation) * .pi / 180)
-        context.setAlpha(opacity)
-        context.draw(image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
-        context.restoreGState()
+        PDFMark.drawAppearance(image, opacity: opacity, bounds: bounds, rotation: rotation, in: context)
     }
 }

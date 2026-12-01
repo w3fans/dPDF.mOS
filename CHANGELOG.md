@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m31 - 2026-12-02
+
+- Draw signature and stamp appearances with Core Graphics for qpdf-backed exports. This avoids background PDFKit annotation serialization while preserving the original page streams.
+
 ## 0.1.59-m30 - 2026-12-01
 
 - Reopen marked and reviewed copies at the captured reading position, including layout, zoom, view rotation, and scroll position. A copy opened in the background restores that view when selected.

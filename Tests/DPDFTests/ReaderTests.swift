@@ -2320,6 +2320,14 @@ final class ReaderTests: XCTestCase {
             }
             XCTAssertEqual(try rawStreams(at: current.url, metadataName: "marked.json"),
                            try rawStreams(at: input, metadataName: "original.json"))
+            let transparent = PDFMark(image: markImage, label: "Žig – 0%", widthMM: 29, opacity: 0, center: center)
+            let transparentOutput = directory.file("transparent.pdf")
+            try transparent.write(current, page: 0, to: transparentOutput, protecting: [asset.source])
+            let reopened = try XCTUnwrap(PDFDocument(url: transparentOutput))
+            let invisible = try XCTUnwrap(reopened.page(at: 0)?.annotations.last)
+            XCTAssertEqual(invisible.contents, transparent.label)
+            XCTAssertTrue(invisible.hasAppearanceStream)
+            XCTAssertTrue(invisible.shouldPrint)
         }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: png), pngBytes)
@@ -2810,7 +2818,8 @@ final class ReaderTests: XCTestCase {
         try bytes.write(to: input)
         try fixture(pages: 1).write(to: other)
         let workspace = Workspace()
-        workspace.openFiles([input, other])
+        _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: try? qpdfTool()))
+        workspace.openFiles([other])
         defer { workspace.window.orderOut(nil) }
         workspace.cycleTabs(-1)
         let tab = try XCTUnwrap(workspace.active)
