@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m2 - 2026-12-01
+
+- Preselect the last successfully used printer when it remains available. Failed submissions, cancelled jobs and PDF output preserve the saved choice.
+
 ## 0.1.57-m1 - 2026-12-01
 
 - Open Edit Pages directly from the Pages sidebar, with the current page selected.

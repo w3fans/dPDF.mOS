@@ -52,11 +52,28 @@ enum PDFPageSelection {
     }
 }
 
+struct RecentPrinter {
+    private static let key = "LastSuccessfulPrinter"
+    var defaults = UserDefaults.standard
+
+    func name(among queues: [String]) -> String? {
+        guard let saved = defaults.string(forKey: Self.key), queues.contains(saved) else { return nil }
+        return saved
+    }
+
+    func submit(to queue: String, among queues: [String], deliver: () throws -> Void) throws {
+        try deliver()
+        if queues.contains(queue) { defaults.set(queue, forKey: Self.key) }
+    }
+}
+
 final class NativePrint {
     private let document: PDFDocument
     private let operation: NSPrintOperation
+    private let recentPrinter: RecentPrinter?
 
-    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared) throws {
+    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
+         recentPrinter: RecentPrinter? = nil) throws {
         let document = try opened.documentForPrinting()
         let count = document.pageCount
         let selected = try pages.indices(count: count)
@@ -74,6 +91,9 @@ final class NativePrint {
             for index in removed.reversed() { document.removePage(at: index) }
         }
         let settings = info.copy() as! NSPrintInfo
+        if let name = recentPrinter?.name(among: NSPrinter.printerNames), let printer = NSPrinter(name: name) {
+            settings.printer = printer
+        }
         settings.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
         settings.scalingFactor = 1
         guard let operation = document.printOperation(
@@ -83,6 +103,7 @@ final class NativePrint {
         operation.showsPrintPanel = false
         self.document = document
         self.operation = operation
+        self.recentPrinter = recentPrinter
     }
 
     func chooseDestination() -> Bool {
@@ -97,7 +118,13 @@ final class NativePrint {
     func run(protecting sources: [PDFSource], pdfDestination: () -> URL?) throws {
         let info = operation.printInfo
         switch info.jobDisposition {
-        case .spool, .preview:
+        case .spool:
+            if let recentPrinter {
+                try recentPrinter.submit(to: info.printer.name, among: NSPrinter.printerNames, deliver: deliver)
+            } else {
+                try deliver()
+            }
+        case .preview:
             try deliver()
         case .save:
             let key = NSPrintInfo.AttributeKey.jobSavingURL

@@ -365,7 +365,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             default: pages = .all
             }
             do {
-                let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0)
+                let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
+                                            recentPrinter: RecentPrinter())
                 guard print.chooseDestination() else { return }
                 try print.run(protecting: tabs.map { $0.opened.source }) {
                     let panel = NSSavePanel()

@@ -362,7 +362,19 @@ final class ReaderTests: XCTestCase {
         let refused = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
         XCTAssertThrowsError(try refused.run(protecting: [opened.source]) { alias })
 
-        let job = try NativePrint(opened: opened, pages: .ranges("4,1"), fit: true, info: info)
+        let suite = "dPDF-PrintTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recent = RecentPrinter(defaults: defaults)
+        let queues = ["Xerox test queue", "Second test queue"]
+        XCTAssertNil(recent.name(among: queues))
+        try recent.submit(to: queues[0], among: queues) {}
+        XCTAssertEqual(recent.name(among: queues), queues[0])
+        XCTAssertNil(recent.name(among: [queues[1]]))
+        XCTAssertThrowsError(try recent.submit(to: queues[1], among: queues) { throw PrintError.failed })
+        XCTAssertEqual(recent.name(among: queues), queues[0])
+
+        let job = try NativePrint(opened: opened, pages: .ranges("4,1"), fit: true, info: info, recentPrinter: recent)
         let output = directory.file("printed.pdf")
         try job.run(protecting: [opened.source]) { output }
         let result = try XCTUnwrap(PDFDocument(url: output))
@@ -372,6 +384,9 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: alias), bytes)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(opened.document.page(at: 0)?.rotation, 90)
+        XCTAssertEqual(recent.name(among: queues), queues[0])
+        try recent.submit(to: queues[1], among: queues) {}
+        XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
     }
 
     func testNativePrintDialogCancelsWithoutDelivering() throws {
