@@ -15,14 +15,14 @@ enum PageAssembly {
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
-    static func printSubset(of data: Data, pages: IndexSet, tool: URL, execution: QuickPrintExecution?) throws -> Data {
+    static func printSubset(of data: Data, pages: IndexSet, tool: URL, execution: PrintExecution?) throws -> Data {
         try assemble(sources: [data], selections: [.init(source: 0, pages: Array(pages))],
                      preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024, execution: execution)
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
                                  replacement: Int? = nil, preserveCatalog: Bool, tool: URL,
-                                 sizeLimit: Int? = nil, execution: QuickPrintExecution? = nil) throws -> Data {
+                                 sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -86,7 +86,7 @@ enum PageAssembly {
     }
 
     static func run(_ tool: URL, arguments: [String], stdout: FileHandle = .nullDevice,
-                    execution: QuickPrintExecution? = nil) throws {
+                    execution: PrintExecution? = nil) throws {
         let task = Process()
         task.executableURL = tool
         task.arguments = arguments

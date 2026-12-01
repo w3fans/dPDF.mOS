@@ -771,6 +771,86 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: denied.url), bytes)
     }
 
+    func testNativePrintPreparationKeepsReaderAvailableAndProtectsClosedSource() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let plain = directory.file("source.pdf")
+        let protected = directory.file("protected.pdf")
+        let bytes = fixture(pages: 3)
+        try bytes.write(to: plain)
+        let document = try XCTUnwrap(PDFDocument(data: bytes))
+        let options: [PDFDocumentWriteOption: Any] = [
+            .ownerPasswordOption: "fixture owner",
+            .userPasswordOption: "fixture reader",
+            .accessPermissionsOption: NSNumber(value: PDFAccessPermissions.allowsLowQualityPrinting.rawValue),
+        ]
+        let encrypted = try XCTUnwrap(document.dataRepresentation(options: options))
+        try encrypted.write(to: protected)
+        let helper = directory.file("hold-qpdf")
+        let ready = directory.file("hold-qpdf.ready")
+        let script = """
+            #!/bin/sh
+            printf '%s' "$$" > "$0.ready"
+            exec /bin/sleep 30
+            """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let opened = try OpenedPDF(url: protected, protectedPDFTool: helper)
+        XCTAssertTrue(opened.unlock(withPassword: "fixture reader"))
+        let workspace = Workspace()
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        let tab = try workspace.addTab(opened)
+        let pending = try NativePrint.Preparation(opened: opened, pages: .current(2), fit: true)
+        workspace.submitNativePrint(pending) { _, _ in
+            XCTFail("Cancelled preparation must not open the print dialog")
+        }
+        func wait(_ mode: RunLoop.Mode = .default, until condition: () -> Bool) {
+            let deadline = Date().addingTimeInterval(6)
+            while !condition(), Date() < deadline {
+                RunLoop.main.run(mode: mode, before: Date().addingTimeInterval(0.03))
+            }
+            XCTAssertTrue(condition())
+        }
+        wait { (try? String(contentsOf: ready, encoding: .utf8)).flatMap(Int32.init) != nil }
+        let pid = try XCTUnwrap(Int32(String(contentsOf: ready, encoding: .utf8)))
+        tab.go(to: 3)
+        XCTAssertEqual(tab.pageNumber, 3)
+        var quit: Bool?
+        XCTAssertEqual(workspace.requestQuit { quit = $0 }, .terminateLater)
+        wait(.modalPanel) { quit != nil }
+        XCTAssertEqual(quit, true)
+        let processLookup = kill(pid, 0)
+        let lookupError = errno
+        XCTAssertEqual(processLookup, -1)
+        XCTAssertEqual(lookupError, ESRCH)
+        XCTAssertEqual(try Data(contentsOf: protected), encrypted)
+
+        let original = try OpenedPDF(url: plain)
+        let originalTab = try workspace.addTab(original)
+        let readyToPrint = try NativePrint.Preparation(opened: original, pages: .current(2), fit: true)
+        let alias = directory.file("alias.pdf")
+        try FileManager.default.linkItem(at: plain, to: alias)
+        let output = directory.file("printed.pdf")
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        var presented = false
+        workspace.submitNativePrint(readyToPrint, info: info) { job, sources in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertFalse(workspace.tabs.contains { $0 === originalTab })
+            XCTAssertThrowsError(try job.run(protecting: sources) { alias })
+            try job.run(protecting: sources) { output }
+            presented = true
+        }
+        workspace.close(originalTab)
+        wait { presented }
+        let written = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(written.pageCount, 1)
+        XCTAssertEqual(written.findString("clause 2").count, 1)
+        XCTAssertEqual(try Data(contentsOf: plain), bytes)
+        XCTAssertEqual(try Data(contentsOf: alias), bytes)
+    }
+
     func testNativePrintProtectsPDFsOpenedWhileChoosingAndRenderingOutput() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

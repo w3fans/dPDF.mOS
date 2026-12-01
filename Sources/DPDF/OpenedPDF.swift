@@ -15,7 +15,7 @@ final class OpenedPDF {
             return document
         }
 
-        func allowsHighQualityPrinting(in document: PDFDocument, execution: QuickPrintExecution? = nil) -> Bool {
+        func allowsHighQualityPrinting(in document: PDFDocument, execution: PrintExecution? = nil) -> Bool {
             if !document.isEncrypted || document.permissionsStatus == .owner { return true }
             // PDFKit and Core Graphics may report high-quality printing for a low-quality-only PDF.
             guard let tool else { return false }

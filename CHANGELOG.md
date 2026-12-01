@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m24 - 2026-12-01
+
+- Prepare system Print jobs in the background before opening the macOS print dialog. Quit cancels preparation, and Save as PDF protects the original print source even if its tab was closed during preparation.
+
 ## 0.1.59-m23 - 2026-12-01
 
 - System Print and Save as PDF use only the selected pages of protected documents, even when page editing is forbidden. Rasterize at up to 150 dpi for low-quality printing and up to 300 dpi when high-quality printing is allowed but copying is disabled. These resolutions are measured at the source page size. Quick Print and system Print verify high-quality permissions with qpdf for reader passwords and use the 150 dpi raster path when that check is unavailable.

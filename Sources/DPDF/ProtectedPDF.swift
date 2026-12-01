@@ -41,7 +41,7 @@ enum ProtectedPDF {
     }
 
     static func allowsHighQualityPrinting(_ encrypted: Data, password: String, tool: URL,
-                                          execution: QuickPrintExecution?) throws -> Bool {
+                                          execution: PrintExecution?) throws -> Bool {
         try withInput(encrypted) { input in
             let raw = try run(tool, arguments: ["--json", "--json-key=encrypt", input.path],
                               password: password, outputLimit: 16 * 1024, timeout: 5, execution: execution)
@@ -68,7 +68,7 @@ enum ProtectedPDF {
     }
 
     static func run(_ tool: URL, arguments: [String], password: String, outputLimit: Int, timeout: TimeInterval = 30,
-                    execution: QuickPrintExecution? = nil) throws -> Data {
+                    execution: PrintExecution? = nil) throws -> Data {
         guard canSendPassword(password) else { throw ProtectedPDFError.invalidPassword }
         let command = Process()
         command.executableURL = tool

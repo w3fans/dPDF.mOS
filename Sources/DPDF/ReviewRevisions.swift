@@ -495,11 +495,18 @@ final class ReviewRevisions {
         if checkpointChanges, changedState, hasDraft { didChangeDraft?() }
     }
 
-    static func prepareForPrint(_ document: PDFDocument, state: ReviewState,
-                                checkCancellation: () throws -> Void = {}) throws {
+    @discardableResult
+    static func prepareForPrint(_ document: PDFDocument, state: ReviewState?, useSavedState: Bool = false,
+                                checkCancellation: () throws -> Void = {}) throws -> Bool {
+        let state = state ?? (useSavedState
+            ? try? ReviewRevisions(document: document, checkCancellation: checkCancellation).state
+            : nil)
+        try checkCancellation()
+        guard let state else { return false }
         let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
                                          checkCancellation: checkCancellation)
         try setPrintVisibility(of: review.annotations, state: state, checkCancellation: checkCancellation)
+        return true
     }
 
     private static func setPrintVisibility(of annotations: [Managed], state: ReviewState,

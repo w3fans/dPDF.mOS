@@ -74,28 +74,76 @@ struct RecentPrinter {
 }
 
 final class NativePrint {
+    struct Preparation: Sendable {
+        let source: PDFSource
+        let title: String
+        let fit: Bool
+        private let snapshot: OpenedPDF.PrintSnapshot
+        private let pageCount: Int
+        private let selected: IndexSet
+        private let reviewState: ReviewState?
+        private let useSavedReviewState: Bool
+
+        init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, reviewState: ReviewState? = nil,
+             useSavedReviewState: Bool = false) throws {
+            snapshot = try opened.printSnapshot()
+            pageCount = opened.document.pageCount
+            selected = try pages.indices(count: pageCount)
+            source = opened.source
+            title = opened.url.deletingPathExtension().lastPathComponent
+            self.fit = fit
+            self.reviewState = reviewState
+            self.useSavedReviewState = useSavedReviewState
+        }
+
+        func prepare(execution: PrintExecution = PrintExecution()) throws -> Prepared {
+            try execution.checkPreparation()
+            var document = try snapshot.documentForPrinting()
+            guard document.pageCount == pageCount else { throw PrintError.unavailable }
+            try ReviewRevisions.prepareForPrint(document, state: reviewState, useSavedState: useSavedReviewState,
+                                                checkCancellation: execution.checkPreparation)
+            let needsPhysicalUnits = !fit && selected.contains { NativePrint.userUnit(of: document.page(at: $0)) != 1 }
+            // Protected documents may prohibit removing pages independently of print permissions.
+            if document.isEncrypted || needsPhysicalUnits {
+                let highQuality = snapshot.allowsHighQualityPrinting(in: document, execution: execution)
+                try execution.checkPreparation()
+                let data = try NativePrint.printablePDF(document, selecting: selected, highQuality: highQuality,
+                                                        checkCancellation: execution.checkPreparation)
+                guard let rendered = PDFDocument(data: data) else { throw PrintError.unavailable }
+                document = rendered
+            } else if selected.count != pageCount {
+                let removed = IndexSet(integersIn: 0..<pageCount).subtracting(selected)
+                for index in removed.reversed() {
+                    try execution.checkPreparation()
+                    document.removePage(at: index)
+                }
+            }
+            try execution.checkPreparation()
+            guard document.pageCount == selected.count else { throw PrintError.unavailable }
+            return Prepared(document: document, title: title, fit: fit)
+        }
+    }
+
+    // The worker owns this separate document until preparation returns. The print
+    // operation takes it over on the main thread without sharing the reader document.
+    struct Prepared: @unchecked Sendable {
+        fileprivate let document: PDFDocument
+        fileprivate let title: String
+        fileprivate let fit: Bool
+    }
+
     private let document: PDFDocument
     private let operation: NSPrintOperation
     private let recentPrinter: RecentPrinter?
 
-    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
-         recentPrinter: RecentPrinter? = nil, reviewState: ReviewState? = nil) throws {
-        let source = try opened.printSnapshot()
-        var document = try source.documentForPrinting()
-        let count = document.pageCount
-        let selected = try pages.indices(count: count)
-        if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
-        let needsPhysicalUnits = !fit && selected.contains { Self.userUnit(of: document.page(at: $0)) != 1 }
-        // Removing pages from a protected document can be denied independently of printing.
-        if document.isEncrypted || needsPhysicalUnits {
-            let data = try Self.printablePDF(document, selecting: selected,
-                                             highQuality: source.allowsHighQualityPrinting(in: document))
-            guard let snapshot = PDFDocument(data: data) else { throw PrintError.unavailable }
-            document = snapshot
-        } else if selected.count != count {
-            let removed = IndexSet(integersIn: 0..<count).subtracting(selected)
-            for index in removed.reversed() { document.removePage(at: index) }
-        }
+    convenience init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
+                     recentPrinter: RecentPrinter? = nil, reviewState: ReviewState? = nil) throws {
+        let preparation = try Preparation(opened: opened, pages: pages, fit: fit, reviewState: reviewState)
+        try self.init(prepared: preparation.prepare(), info: info, recentPrinter: recentPrinter)
+    }
+
+    init(prepared: Prepared, info: NSPrintInfo = .shared, recentPrinter: RecentPrinter? = nil) throws {
+        let document = prepared.document
         let settings = info.copy() as! NSPrintInfo
         if let name = recentPrinter?.name(among: NSPrinter.printerNames), let printer = NSPrinter(name: name) {
             settings.printer = printer
@@ -103,9 +151,9 @@ final class NativePrint {
         settings.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
         settings.scalingFactor = 1
         guard let operation = document.printOperation(
-            for: settings, scalingMode: fit ? .pageScaleToFit : .pageScaleNone, autoRotate: true
+            for: settings, scalingMode: prepared.fit ? .pageScaleToFit : .pageScaleNone, autoRotate: true
         ) else { throw PrintError.unavailable }
-        operation.jobTitle = opened.url.deletingPathExtension().lastPathComponent
+        operation.jobTitle = prepared.title
         operation.showsPrintPanel = false
         self.document = document
         self.operation = operation

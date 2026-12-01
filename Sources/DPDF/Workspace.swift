@@ -74,7 +74,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var sidebarVisible = true
     private var modalInProgress = false
     private var activeSaves = 0
-    private var quickPrintExecution: QuickPrintExecution?
+    private var printExecution: PrintExecution?
     private var printQuitReply: ((Bool) -> Void)?
     private var pendingFiles: [URL] = []
     private var openingFiles = false
@@ -558,29 +558,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             do {
                 let fit = scaling.indexOfSelectedItem == 0
+                let hasReview = active.hasReview
+                let reviewState = hasReview && active.reviewWasOpened ? try? active.review.get().state : nil
+                let useSavedReviewState = hasReview && !active.reviewWasOpened
                 if quick, let name = queue.titleOfSelectedItem {
-                    let hasReview = active.hasReview
-                    let reviewState = hasReview && active.reviewWasOpened ? try? active.review.get().state : nil
                     let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: name,
-                                             reviewState: reviewState,
-                                             useSavedReviewState: hasReview && !active.reviewWasOpened)
+                                             reviewState: reviewState, useSavedReviewState: useSavedReviewState)
                     rememberPrintScaling(fit: fit)
                     submitQuickPrint(job, to: name, among: queues)
                     return
                 }
-                let reviewState = active.hasReview ? try? active.review.get().state : nil
-                let print = try NativePrint(opened: active.opened, pages: pages, fit: fit,
-                                            recentPrinter: RecentPrinter(), reviewState: reviewState)
-                let sourcesAtDialog = tabs.map { $0.opened.source }
-                guard print.chooseDestination() else { return }
-                rememberPrintScaling(fit: fit)
-                try print.run(protecting: sourcesAtDialog,
-                              checkingNewSources: { tabs.map { $0.opened.source } }) {
-                    let panel = NSSavePanel()
-                    panel.allowedContentTypes = [.pdf]
-                    panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + " print.pdf"
-                    return panel.runModal() == .OK ? panel.url : nil
-                }
+                let job = try NativePrint.Preparation(opened: active.opened, pages: pages, fit: fit,
+                                                      reviewState: reviewState, useSavedReviewState: useSavedReviewState)
+                submitNativePrint(job)
                 return
             } catch let error as PrintError {
                 switch error {
@@ -599,33 +589,70 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [String],
                           spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) {
-        guard quickPrintExecution == nil else { return }
-        let execution = QuickPrintExecution()
-        quickPrintExecution = execution
+        performPrintWork({ try job.submit(execution: $0, spooler: spooler) }) { workspace, result, quitting in
+            workspace.finishQuickPrint(result, to: queue, among: queues, quitting: quitting)
+        }
+    }
+
+    func submitNativePrint(_ job: NativePrint.Preparation, info: NSPrintInfo = .shared,
+                           present: ((NativePrint, [PDFSource]) throws -> Void)? = nil) {
+        performPrintWork({ try job.prepare(execution: $0) }) { workspace, result, quitting in
+            guard !quitting else { return }
+            workspace.modalInProgress = true
+            defer { workspace.modalInProgress = false }
+            do {
+                let print = try NativePrint(prepared: result.get(), info: info, recentPrinter: RecentPrinter())
+                let sourcesAtDialog = [job.source] + workspace.tabs.map { $0.opened.source }
+                if let present {
+                    try present(print, sourcesAtDialog)
+                } else {
+                    guard print.chooseDestination() else { return }
+                    workspace.rememberPrintScaling(fit: job.fit)
+                    try print.run(protecting: sourcesAtDialog,
+                                  checkingNewSources: { workspace.tabs.map { $0.opened.source } }) {
+                        let panel = NSSavePanel()
+                        panel.allowedContentTypes = [.pdf]
+                        panel.nameFieldStringValue = job.title + " print.pdf"
+                        return panel.runModal() == .OK ? panel.url : nil
+                    }
+                }
+            } catch {
+                workspace.presentError("Could not print", error: error)
+            }
+        }
+    }
+
+    private func performPrintWork<Value: Sendable>(_ work: @escaping (PrintExecution) throws -> Value,
+                                                   completion: @escaping (Workspace, Result<Value, Error>, Bool) -> Void) {
+        guard printExecution == nil else { return }
+        let execution = PrintExecution()
+        printExecution = execution
         activeSaves += 1
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try job.submit(execution: execution, spooler: spooler) }
+            let result = Result { try work(execution) }
             // AppKit runs the modal-panel mode while an application quit is deferred.
             let runLoop = CFRunLoopGetMain()
             let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
             CFRunLoopPerformBlock(runLoop, modes) { [weak self] in
-                self?.finishQuickPrint(result, to: queue, among: queues)
+                guard let self else { return }
+                let quit = self.printQuitReply
+                self.printQuitReply = nil
+                self.printExecution = nil
+                self.activeSaves -= 1
+                self.refreshControls()
+                completion(self, result, quit != nil)
+                if let quit { quit(self.confirmQuit()) }
             }
             CFRunLoopWakeUp(runLoop)
         }
     }
 
-    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [String]) {
-        let quit = printQuitReply
-        printQuitReply = nil
-        quickPrintExecution = nil
-        activeSaves -= 1
-        refreshControls()
+    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [String], quitting: Bool) {
         do {
             let id = try result.get()
             try RecentPrinter().submit(to: queue, among: queues) {}
-            if quit == nil {
+            if !quitting {
                 let alert = NSAlert()
                 alert.messageText = "Print job submitted"
                 alert.informativeText = "\(queue) accepted job \(id)."
@@ -633,10 +660,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
         } catch PrintError.cancelled {
             // The print command never started.
+        } catch let error as PrintError {
+            if case .unconfirmed = error {
+                presentError("Quick Print could not confirm submission", error: error)
+            } else {
+                presentError("Could not print", error: error)
+            }
         } catch {
-            presentError("Quick Print could not confirm submission", error: error)
+            presentError("Could not print", error: error)
         }
-        if let quit { quit(confirmQuit()) }
     }
 
     @objc func editPages() {
@@ -1209,7 +1241,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
-        guard let execution = quickPrintExecution else {
+        guard let execution = printExecution else {
             return confirmQuit() ? .terminateNow : .terminateCancel
         }
         if printQuitReply == nil {

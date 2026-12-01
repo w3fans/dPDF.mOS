@@ -41,27 +41,22 @@ struct QuickPrint: Sendable {
         }
     }
 
-    func preparedForSubmission(execution: QuickPrintExecution = QuickPrintExecution()) throws -> Spool {
+    func preparedForSubmission(execution: PrintExecution = PrintExecution()) throws -> Spool {
         try execution.checkPreparation()
         var data = snapshot.bytes
         if snapshot.isEncrypted || reviewState != nil || useSavedReviewState {
             let document = try snapshot.documentForPrinting()
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
-            let state = reviewState ?? (useSavedReviewState
-                ? try? ReviewRevisions(document: document, checkCancellation: execution.checkPreparation).state
-                : nil)
-            try execution.checkPreparation()
-            if let state {
-                try ReviewRevisions.prepareForPrint(document, state: state,
-                                                    checkCancellation: execution.checkPreparation)
-            }
+            let appliedReview = try ReviewRevisions.prepareForPrint(document, state: reviewState,
+                                                                   useSavedState: useSavedReviewState,
+                                                                   checkCancellation: execution.checkPreparation)
             try execution.checkPreparation()
             if snapshot.isEncrypted {
                 data = try NativePrint.printablePDF(document, selecting: selected,
                                                     highQuality: snapshot.allowsHighQualityPrinting(in: document,
                                                                                                     execution: execution),
                                                     checkCancellation: execution.checkPreparation)
-            } else if state != nil {
+            } else if appliedReview {
                 guard let updated = document.dataRepresentation(),
                       let reopened = PDFDocument(data: updated), reopened.pageCount == pageCount else {
                     throw PrintError.unavailable
@@ -80,7 +75,7 @@ struct QuickPrint: Sendable {
         return Spool(data: data, arguments: options + (spoolRanges.map { ["-P", $0] } ?? []) + ["-"])
     }
 
-    func submit(execution: QuickPrintExecution = QuickPrintExecution(),
+    func submit(execution: PrintExecution = PrintExecution(),
                 spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) throws -> String {
         let spool = try preparedForSubmission(execution: execution)
         var name = Array(FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-spool-XXXXXX").path.utf8CString)
@@ -119,7 +114,7 @@ struct QuickPrint: Sendable {
     }
 }
 
-final class QuickPrintExecution: @unchecked Sendable {
+final class PrintExecution: @unchecked Sendable {
     private enum Phase { case preparing, cancelled, submitting }
     private let lock = NSLock()
     private var phase = Phase.preparing
