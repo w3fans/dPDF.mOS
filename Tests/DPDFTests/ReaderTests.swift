@@ -4156,6 +4156,62 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
     }
 
+    func testPageAssemblyKeepsReviewedDonorThreadsIndependent() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let workspace = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let originalName = "dpdf-review:\(workspace):1"
+        func reviewedPDF(note: String, reply: String) -> Data {
+            let metadata = """
+                {"schema_version":2,"workspace":"\(workspace)","current":1,"visible":true,"filter":"current",
+                 "revisions":[{"id":1,"label":"Revision 1"}],
+                 "remarks":[{"id":1,"page":0,"revision":1,"kind":"note",
+                             "bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"\(note)"}]}
+                """
+            return fixture(pages: 2, reviewMetadata: metadata, pageAnnotations: [[
+                "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /NM (\(originalName)) /Popup 11 0 R /Contents (\(note)) >>",
+                "<< /Type /Annot /Subtype /Popup /Rect [65 500 200 580] /Parent 10 0 R /F 4 >>",
+                "<< /Type /Annot /Subtype /Text /Rect [45 440 65 460] /IRT 10 0 R /RT /R /F 4 /Contents (\(reply)) >>",
+            ]])
+        }
+        let primary = directory.file("primary.pdf")
+        let donor = directory.file("donor.pdf")
+        let primaryBytes = reviewedPDF(note: "Primary note", reply: "Primary reply")
+        let donorBytes = reviewedPDF(note: "Donor note", reply: "Donor reply")
+        try primaryBytes.write(to: primary)
+        try donorBytes.write(to: donor)
+        let opened = try OpenedPDF(url: primary, protectedPDFTool: tool)
+        let incoming = [try PageInput(url: donor)]
+        for (mode, donorIndex) in [(PageEditMode.insert, 1), (.replace, 1), (.append, 2)] {
+            let output = directory.file(mode.rawValue + ".pdf")
+            try PageEdit(mode: mode, pages: "2", sourcePages: "1", inputs: incoming)
+                .write(opened, to: output, protecting: [])
+            let result = try XCTUnwrap(PDFDocument(url: output))
+            let review = try ReviewRevisions(document: result, requireVerifiedThreads: true)
+            XCTAssertEqual(review.visibleRemarks.map(\.text), ["Primary note"])
+            let imported = try ReviewAnnotationGraph.owned(in: result) { $0.hasPrefix("dpdf-review:") && $0 != originalName }
+            XCTAssertEqual(imported.map { result.index(for: $0.page) }, Array(repeating: donorIndex, count: 3))
+            XCTAssertEqual(Set(imported.compactMap { $0.annotation.contents }), ["Donor note", "Donor reply"])
+            XCTAssertEqual(Set(imported.map(\.owner)).count, 1)
+            let clean = directory.file("clean-" + mode.rawValue + ".pdf")
+            try ReviewRevisions.writeCleanCopy(of: OpenedPDF(url: output), to: clean, protecting: [])
+            let cleanPDF = try XCTUnwrap(PDFDocument(url: clean))
+            XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanPDF))
+            XCTAssertEqual(Set(cleanPDF.page(at: donorIndex)?.annotations.compactMap(\.contents) ?? []), ["Donor note", "Donor reply"])
+            XCTAssertTrue(cleanPDF.page(at: 0)?.annotations.isEmpty == true)
+        }
+        let plain = directory.file("plain.pdf")
+        try fixture(pages: 1).write(to: plain)
+        let output = directory.file("plain-with-donor.pdf")
+        try PageEdit(mode: .append, pages: "", sourcePages: "", inputs: incoming)
+            .write(OpenedPDF(url: plain, protectedPDFTool: tool), to: output, protecting: [])
+        let result = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: result))
+        XCTAssertEqual(try ReviewAnnotationGraph.owned(in: result) { $0 == originalName }.count, 3)
+        XCTAssertEqual(try Data(contentsOf: primary), primaryBytes)
+        XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
         let directory = try TestDirectory()
         let input = directory.file("review.pdf")

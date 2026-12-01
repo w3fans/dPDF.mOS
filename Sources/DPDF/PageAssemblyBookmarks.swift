@@ -71,12 +71,16 @@ extension PageAssembly {
             return result
         }
 
-        func links(on page: Int) throws -> [(reference: String, dictionary: [String: Any])] {
+        func annotationEntries(on page: Int) throws -> [Any] {
             guard pages.indices.contains(page), let reference = pages[page]["object"] as? String,
                   let dictionary = try object(reference) as? [String: Any] else { throw PageEditError.assemblyFailed }
             guard let entries = dictionary["/Annots"] else { return [] }
             guard let annotations = try resolveReferences(entries) as? [Any] else { throw PageEditError.assemblyFailed }
-            return try annotations.compactMap { annotation in
+            return annotations
+        }
+
+        func links(on page: Int) throws -> [(reference: String, dictionary: [String: Any])] {
+            try annotationEntries(on: page).compactMap { annotation in
                 guard let dictionary = try resolveReferences(annotation) as? [String: Any],
                       dictionary["/Subtype"] as? String == "/Link",
                       let reference = annotation as? String else { return nil }
@@ -329,6 +333,93 @@ extension PageAssembly {
         for key in named.keys {
             guard finalDestinations[key]?.first as? String == finalReference else { throw PageEditError.assemblyFailed }
         }
+        return patched
+    }
+
+    static func restoreDonorThreads(from sources: [URL], reviewedDonors: Set<Int>, selections: [Selection],
+                                    in assembled: URL, temporary: URL, tool: URL) throws -> URL {
+        let output = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("assembled-annots.json"),
+                                          tool: tool)
+        var changes: [String: [String: [String: Any]]] = [:]
+        var outputPage = 0
+        for selection in selections {
+            defer { outputPage += selection.pages.count }
+            guard reviewedDonors.contains(selection.source) else { continue }
+            let source = try DocumentMetadata(from: sources[selection.source],
+                                              into: temporary.appendingPathComponent("donor-\(selection.source)-annots.json"),
+                                              tool: tool)
+            // qpdf may copy a linked annotation separately from its copy in /Annots.
+            var imported: [String: String] = [:]
+            for (offset, page) in selection.pages.enumerated() {
+                let before = try source.annotationEntries(on: page)
+                let after = try output.annotationEntries(on: outputPage + offset)
+                guard before.count == after.count else { throw PageEditError.reviewMetadata }
+                for (original, copy) in zip(before, after) {
+                    if let original = original as? String, let copy = copy as? String {
+                        imported[original] = copy
+                    }
+                }
+            }
+            for (original, copy) in imported {
+                guard let annotation = try source.object(original) as? [String: Any],
+                      var importedAnnotation = try output.object(copy) as? [String: Any],
+                      let subtype = annotation["/Subtype"] as? String,
+                      subtype == importedAnnotation["/Subtype"] as? String else { throw PageEditError.reviewMetadata }
+                let keys = subtype == "/Popup" ? ["/Parent"] : ["/IRT", "/Popup"]
+                var changed = false
+                for key in keys {
+                    guard let target = annotation[key] as? String, let importedTarget = imported[target],
+                          importedAnnotation[key] as? String != importedTarget else { continue }
+                    importedAnnotation[key] = importedTarget
+                    changed = true
+                }
+                if changed { changes["obj:" + copy] = ["value": importedAnnotation] }
+            }
+        }
+        guard !changes.isEmpty else { return assembled }
+        let patch = temporary.appendingPathComponent("donor-threads-update.json")
+        let patched = temporary.appendingPathComponent("donor-threads.pdf")
+        try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
+        try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
+                                  "--object-streams=preserve", patched.path])
+        return patched
+    }
+
+    static func renameReviewAnnotations(in donor: URL, document: PDFDocument, prefix: String,
+                                        index: Int, temporary: URL, tool: URL) throws -> URL {
+        let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(prefix) }
+        guard !owned.isEmpty else { return donor }
+        let replacement = "dpdf-review:" + UUID().uuidString.lowercased() + ":"
+        let structure = try DocumentMetadata(from: donor,
+                                             into: temporary.appendingPathComponent("donor-\(index)-structure.json"), tool: tool)
+        let names = Set(owned.map(\.owner))
+        var changes: [String: [String: [String: Any]]] = [:]
+        for (reference, entry) in structure.objects where reference.hasPrefix("obj:") {
+            guard let object = entry as? [String: Any], var annotation = object["value"] as? [String: Any],
+                  annotation["/Subtype"] is String, let value = annotation["/NM"],
+                  let name = try structure.resolveReferences(value) as? String, name.hasPrefix("u:"),
+                  names.contains(String(name.dropFirst(2))) else { continue }
+            annotation["/NM"] = "u:" + replacement + name.dropFirst(2 + prefix.count)
+            changes[reference] = ["value": annotation]
+        }
+        guard changes.count == names.count else { throw PageEditError.reviewMetadata }
+        let patch = temporary.appendingPathComponent("donor-\(index)-update.json")
+        let patched = temporary.appendingPathComponent("donor-\(index)-renamed.pdf")
+        try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
+        try run(tool, arguments: [donor.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
+                                  "--object-streams=preserve", patched.path])
+        guard let reopened = PDFDocument(url: patched),
+              try ReviewAnnotationGraph.owned(in: reopened, matching: { $0.hasPrefix(prefix) }).isEmpty else {
+            throw PageEditError.reviewMetadata
+        }
+        let renamed = try ReviewAnnotationGraph.owned(in: reopened) { $0.hasPrefix(replacement) }
+        guard renamed.count == owned.count, zip(owned, renamed).allSatisfy({ original, updated in
+            updated.owner == replacement + original.owner.dropFirst(prefix.count)
+                && document.index(for: original.page) == reopened.index(for: updated.page)
+                && original.annotation.type == updated.annotation.type
+                && original.annotation.contents == updated.annotation.contents
+                && original.rectangle == updated.rectangle
+        }) else { throw PageEditError.reviewMetadata }
         return patched
     }
 

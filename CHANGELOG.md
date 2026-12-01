@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m26 - 2026-12-01
+
+- Insert, append, or replace pages using a reviewed PDF. Imported notes, replies, and popups stay on their pages as PDF annotations. The base document retains its own review history, including when a donor is a copy of the same review.
+
 ## 0.1.59-m25 - 2026-12-01
 
 - Edit pages of reviewed PDFs with qpdf. Reindex retained remarks, preserve their replies and revision visibility, and remove catalog entries for pages removed or replaced. Extract Pages keeps the selected annotations in a fresh PDF.

@@ -9,10 +9,11 @@ enum PageAssembly {
 
     static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
                       preserveCatalog: Bool = true, reviewedSource: PDFDocument? = nil,
+                      reviewedDonors: [Int: PDFDocument] = [:],
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
         let data = try assemble(sources: sources, selections: selections, rotations: rotations,
                                 replacement: replacement, preserveCatalog: preserveCatalog,
-                                reviewedSource: reviewedSource, tool: tool)
+                                reviewedSource: reviewedSource, reviewedDonors: reviewedDonors, tool: tool)
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
@@ -22,22 +23,32 @@ enum PageAssembly {
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
-                                 replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil, tool: URL,
+                                 replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil,
+                                 reviewedDonors: [Int: PDFDocument] = [:], tool: URL,
                                  sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
-        let originalReview = try reviewedSource.map { source in
+        func verifiedReview(_ source: PDFDocument) throws -> ReviewRevisions {
             do { return try ReviewRevisions(document: source, requireVerifiedThreads: true) }
             catch { throw PageEditError.reviewMetadata }
         }
+        let originalReview = try reviewedSource.map(verifiedReview)
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
-        let urls = try sources.enumerated().map { index, bytes in
+        var urls = try sources.enumerated().map { index, bytes in
             let url = temporary.appendingPathComponent("source-\(index).pdf")
             guard files.createFile(atPath: url.path, contents: bytes, attributes: [.posixPermissions: 0o600]) else {
                 throw PageEditError.assemblyFailed
             }
             return url
+        }
+        var namespaces = Set([originalReview?.workspacePrefix].compactMap { $0 })
+        for (index, donor) in reviewedDonors.sorted(by: { $0.key < $1.key }) {
+            let prefix = try verifiedReview(donor).workspacePrefix
+            if !namespaces.insert(prefix).inserted {
+                urls[index] = try renameReviewAnnotations(in: urls[index], document: donor, prefix: prefix,
+                                                         index: index, temporary: temporary, tool: tool)
+            }
         }
         var result = temporary.appendingPathComponent("result.pdf")
         var job: [String: Any] = [
@@ -57,6 +68,10 @@ enum PageAssembly {
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
         try run(tool, arguments: ["--job-json-file=" + jobURL.path], execution: execution)
+        if !reviewedDonors.isEmpty {
+            result = try restoreDonorThreads(from: urls, reviewedDonors: Set(reviewedDonors.keys), selections: selections,
+                                             in: result, temporary: temporary, tool: tool)
+        }
         if let replacement {
             result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
                                                 temporary: temporary, tool: tool)

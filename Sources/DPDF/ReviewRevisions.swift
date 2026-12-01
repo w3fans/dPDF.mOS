@@ -164,7 +164,7 @@ final class ReviewRevisions {
     private var annotations: [Managed]
     private var locations: [RemarkLocation]
     private let sourceMetadata: Data
-    private let workspacePrefix: String
+    let workspacePrefix: String
     private let originalRemarkIDs: Set<Int>
     private let sourceRemarkIDs: Set<Int>
     private let nativeRectangles: [Int: CGRect]

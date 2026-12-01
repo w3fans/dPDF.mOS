@@ -149,15 +149,17 @@ struct PageEdit {
             }
             let insertionStart = insertion
             var inputSnapshots = [snapshot.bytes]
+            var reviewedDonors: [Int: PDFDocument] = [:]
             var inserted: [PageAssembly.Selection] = []
             let preserveWithQPDF = assembler != nil
             for input in inputs {
-                let prepared = try input.editingSnapshot(photoSize: photoSize)
+                let prepared = try input.editingSnapshot(photoSize: photoSize, allowReviewMetadata: preserveWithQPDF)
                 let other = prepared.document
                 let selected = try (mode == .append ? PDFPageSelection.all : .ranges(sourcePages))
                     .indices(count: other.pageCount)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
                 if preserveWithQPDF {
+                    if ReviewRevisions.hasMetadata(in: other) { reviewedDonors[inputSnapshots.count] = other }
                     inserted.append(.init(source: inputSnapshots.count, pages: Array(selected)))
                     inputSnapshots.append(prepared.bytes)
                     continue
@@ -175,7 +177,7 @@ struct PageEdit {
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
                 let replacement = mode == .replace ? insertionStart : nil
                 return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement,
-                                              reviewedSource: reviewed, tool: assembler,
+                                              reviewedSource: reviewed, reviewedDonors: reviewedDonors, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }
@@ -208,9 +210,9 @@ enum PageInput {
         }
     }
 
-    func editingSnapshot(photoSize: CGSize) throws -> (document: PDFDocument, bytes: Data) {
+    func editingSnapshot(photoSize: CGSize, allowReviewMetadata: Bool) throws -> (document: PDFDocument, bytes: Data) {
         switch self {
-        case .pdf(let pdf): return try pdf.editingSnapshot()
+        case .pdf(let pdf): return try pdf.editingSnapshot(allowReviewMetadata: allowReviewMetadata)
         case .image(let image): return try image.editingSnapshot(size: photoSize)
         }
     }
