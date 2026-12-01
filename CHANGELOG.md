@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m19 - 2026-12-01
+
+- Hold a dragged thumbnail near the top or bottom of Reorder Pages to scroll. The reader uses the row under the pointer after scrolling and cancels drops outside the list.
+
 ## 0.1.59-m18 - 2026-12-01
 
 - Show backup status for the active tab’s mark and review drafts. Retry temporary storage errors and a full recovery store without requiring another edit. Turning recovery off suspends backups and disables the Recover Draft command until it is turned back on.

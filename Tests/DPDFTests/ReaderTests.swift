@@ -1608,6 +1608,82 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    func testReorderDragScrollsAndResolvesDropAgainstVisibleRows() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("long.pdf")
+        let bytes = fixture(pages: 18)
+        try bytes.write(to: source)
+        let opened = try OpenedPDF(url: source)
+        let panel = PageReorderPanel(document: opened.document)
+        let info = ThumbnailDragInfo()
+        defer { info.draggingPasteboard.releaseGlobally() }
+        var target = 0
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let content = NSApp.modalWindow?.contentView,
+                  let table = views(in: content).compactMap({ $0 as? PageReorderTable }).first,
+                  let next = views(in: content).compactMap({ $0 as? NSButton }).first(where: { $0.title == "Continue" }),
+                  let item = panel.tableView(table, pasteboardWriterForRow: 0) else {
+                XCTFail("Expected the native reorder table and drag payload")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            info.draggingSource = table
+            info.draggingPasteboard.clearContents()
+            XCTAssertTrue(info.draggingPasteboard.writeObjects([item]))
+            XCTAssertTrue(table.wantsPeriodicDraggingUpdates())
+            let firstViewport = table.visibleRect
+            let top = table.convert(CGPoint(x: firstViewport.midX, y: firstViewport.minY + 4), to: nil)
+            let bottom = table.convert(CGPoint(x: firstViewport.midX, y: firstViewport.maxY - 4), to: nil)
+            let middle = table.convert(CGPoint(x: firstViewport.midX, y: firstViewport.midY), to: nil)
+            table.scrollForDrag(from: table, at: top)
+            table.scrollForDrag(from: NSTableView(), at: bottom)
+            XCTAssertEqual(table.visibleRect.minY, firstViewport.minY)
+
+            for _ in 0..<42 { table.scrollForDrag(from: table, at: bottom) }
+            let offset = table.visibleRect.minY
+            XCTAssertGreaterThan(offset, firstViewport.height)
+            table.scrollForDrag(from: table, at: middle)
+            XCTAssertEqual(table.visibleRect.minY, offset)
+            XCTAssertEqual(panel.order, Array(1...18))
+
+            for _ in 0..<55 { table.scrollForDrag(from: table, at: top) }
+            XCTAssertEqual(table.visibleRect.minY, firstViewport.minY)
+            for _ in 0..<42 { table.scrollForDrag(from: table, at: bottom) }
+            let visible = table.visibleRect
+            let outside = table.convert(CGPoint(x: visible.minX - 4, y: visible.midY), to: nil)
+            info.draggingLocation = outside
+            XCTAssertEqual(panel.tableView(table, validateDrop: info, proposedRow: 0, proposedDropOperation: .above), [])
+            XCTAssertFalse(panel.tableView(table, acceptDrop: info, row: 0, dropOperation: .above))
+            table.scrollForDrag(from: table, at: outside)
+            XCTAssertEqual(table.visibleRect, visible)
+            XCTAssertEqual(panel.order, Array(1...18))
+
+            let row = table.row(at: CGPoint(x: visible.midX, y: visible.midY))
+            XCTAssertGreaterThan(row, 3)
+            let rect = table.rect(ofRow: row)
+            info.draggingLocation = table.convert(CGPoint(x: visible.midX, y: rect.midY - 8), to: nil)
+            XCTAssertEqual(panel.tableView(table, validateDrop: info, proposedRow: 0, proposedDropOperation: .on), .move)
+            XCTAssertTrue(panel.tableView(table, acceptDrop: info, row: 0, dropOperation: .above))
+            target = row - 1
+            XCTAssertEqual(panel.order.firstIndex(of: 1), target)
+            next.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let order = try XCTUnwrap(panel.run(currentPage: 1, typedOrder: nil))
+        let output = directory.file("edge-reordered.pdf")
+        try PageEdit(mode: .reorder, pages: order, sourcePages: "", inputs: [])
+            .write(opened, to: output, protecting: [])
+        let result = try OpenedPDF(url: output)
+        XCTAssertEqual(result.document.pageCount, 18)
+        XCTAssertEqual(result.document.page(at: target)?.string, opened.document.page(at: 0)?.string)
+        XCTAssertEqual(result.document.page(at: target + 1)?.string, opened.document.page(at: target + 1)?.string)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
     func testNativePageEditsPreserveOriginalsAndUntouchedContent() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 10, arguments: ["--crop"])
@@ -3660,6 +3736,27 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertFalse(search.searching)
     }
+}
+
+private final class ThumbnailDragInfo: NSObject, NSDraggingInfo {
+    var draggingSource: Any?
+    var draggingLocation = NSPoint.zero
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    var draggingDestinationWindow: NSWindow? { (draggingSource as? NSView)?.window }
+    let draggingSourceOperationMask: NSDragOperation = .move
+    var draggedImageLocation: NSPoint { draggingLocation }
+    let draggedImage: NSImage? = nil
+    let draggingSequenceNumber = 1
+    var draggingFormation: NSDraggingFormation = .none
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?,
+                                classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
 }
 
 private final class TestDirectory {

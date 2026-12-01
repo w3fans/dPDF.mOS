@@ -6,7 +6,7 @@ final class PageReorderPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
     private let document: PDFDocument
     private let originalOrder: [Int]
     private let thumbnails = NSCache<NSNumber, NSImage>()
-    private let table = NSTableView()
+    private let table = PageReorderTable()
     private let field = NSTextField()
     private let status = NSTextField(labelWithString: "")
     private(set) var order: [Int]
@@ -63,7 +63,7 @@ final class PageReorderPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
 
         let alert = NSAlert()
         alert.messageText = "Reorder Pages"
-        alert.informativeText = "Drag a page above or below another page. Press Return in the order field to preview a typed sequence."
+        alert.informativeText = "Drag a page above or below another page. Hold it near an edge to scroll. Press Return to preview a typed order."
         alert.accessoryView = controls
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
@@ -109,29 +109,31 @@ final class PageReorderPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
         return item
     }
 
-    private func localPageNumber(_ info: NSDraggingInfo) -> Int? {
+    private func dropTarget(_ info: NSDraggingInfo, proposedRow: Int) -> (page: Int, row: Int)? {
+        let point = table.convert(info.draggingLocation, from: nil)
         guard info.draggingSource as? NSTableView === table,
-              table.visibleRect.contains(table.convert(info.draggingLocation, from: nil)),
-              let value = info.draggingPasteboard.string(forType: Self.dragType) else { return nil }
-        return Int(value)
+              info.draggingSourceOperationMask.contains(.move), table.visibleRect.contains(point),
+              let value = info.draggingPasteboard.string(forType: Self.dragType),
+              let page = Int(value), page > 0, page <= order.count else { return nil }
+        let row = table.row(at: point)
+        if order.indices.contains(row) {
+            let insertion = point.y < table.rect(ofRow: row).midY ? row : row + 1
+            return (page, insertion)
+        }
+        return (0...order.count).contains(proposedRow) ? (page, proposedRow) : nil
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-        guard localPageNumber(info) != nil, (0...order.count).contains(row) else { return [] }
-        var target = row
-        if operation == .on, row < order.count {
-            let point = table.convert(info.draggingLocation, from: nil)
-            if point.y > table.rect(ofRow: row).midY { target += 1 }
-        }
-        table.setDropRow(target, dropOperation: .above)
+        guard let target = dropTarget(info, proposedRow: row) else { return [] }
+        table.setDropRow(target.row, dropOperation: .above)
         return .move
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
-        guard dropOperation == .above, let page = localPageNumber(info) else { return false }
-        return movePage(page, before: row)
+        guard dropOperation == .above, let target = dropTarget(info, proposedRow: row) else { return false }
+        return movePage(target.page, before: target.row)
     }
 
     @discardableResult
@@ -183,5 +185,36 @@ final class PageReorderPanel: NSObject, NSTableViewDataSource, NSTableViewDelega
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             table.scrollRowToVisible(row)
         }
+    }
+}
+
+final class PageReorderTable: NSTableView {
+    override func wantsPeriodicDraggingUpdates() -> Bool { true }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        scrollForDrag(from: sender.draggingSource as? NSTableView, at: sender.draggingLocation)
+        return super.draggingUpdated(sender)
+    }
+
+    func scrollForDrag(from source: NSTableView?, at location: NSPoint) {
+        guard source === self, let scrollView = enclosingScrollView else { return }
+        let viewport = visibleRect
+        let point = convert(location, from: nil)
+        guard viewport.contains(point) else { return }
+        let edge = min(40, viewport.height / 4)
+        let clip = scrollView.contentView
+        let bounds = clip.bounds
+        let step: CGFloat
+        if point.y < viewport.minY + edge {
+            step = -14
+        } else if point.y >= viewport.maxY - edge {
+            step = 14
+        } else {
+            return
+        }
+        let next = clip.constrainBoundsRect(bounds.offsetBy(dx: 0, dy: step)).origin
+        guard next != bounds.origin else { return }
+        clip.scroll(to: next)
+        scrollView.reflectScrolledClipView(clip)
     }
 }
