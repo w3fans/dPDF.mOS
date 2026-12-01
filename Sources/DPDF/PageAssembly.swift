@@ -10,13 +10,28 @@ enum PageAssembly {
     static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
                       preserveCatalog: Bool = true,
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
+        let data = try assemble(sources: sources, selections: selections, rotations: rotations,
+                                replacement: replacement, preserveCatalog: preserveCatalog, tool: tool)
+        return try PDFSource.stage(data, to: destination, protecting: protected)
+    }
+
+    static func printSubset(of data: Data, pages: IndexSet, tool: URL) throws -> Data {
+        try assemble(sources: [data], selections: [.init(source: 0, pages: Array(pages))],
+                     preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024)
+    }
+
+    private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
+                                 replacement: Int? = nil, preserveCatalog: Bool, tool: URL,
+                                 sizeLimit: Int? = nil) throws -> Data {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
         let urls = try sources.enumerated().map { index, bytes in
             let url = temporary.appendingPathComponent("source-\(index).pdf")
-            try bytes.write(to: url)
+            guard files.createFile(atPath: url.path, contents: bytes, attributes: [.posixPermissions: 0o600]) else {
+                throw PageEditError.assemblyFailed
+            }
             return url
         }
         var result = temporary.appendingPathComponent("result.pdf")
@@ -41,13 +56,17 @@ enum PageAssembly {
             result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
                                                 temporary: temporary, tool: tool)
         }
+        if let sizeLimit {
+            guard let size = try result.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  (1...sizeLimit).contains(size) else { throw PageEditError.assemblyFailed }
+        }
         try run(tool, arguments: ["--check", result.path])
         let data = try Data(contentsOf: result, options: .mappedIfSafe)
         let count = selections.reduce(0) { $0 + $1.pages.count }
         guard let document = PDFDocument(data: data), count > 0, document.pageCount == count, !document.isEncrypted else {
             throw PageEditError.assemblyFailed
         }
-        return try PDFSource.stage(data, to: destination, protecting: protected)
+        return data
     }
 
     private static func range(_ pages: [Int]) -> String {

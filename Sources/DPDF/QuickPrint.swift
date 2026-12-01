@@ -4,7 +4,11 @@ import PDFKit
 
 struct QuickPrint {
     let data: Data
-    let arguments: [String]
+    private let options: [String]
+    private let ranges: String?
+    private let subset: (pages: IndexSet, tool: URL)?
+
+    var arguments: [String] { options + (ranges.map { ["-P", $0] } ?? []) + ["-"] }
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String,
          reviewState: ReviewState? = nil) throws {
@@ -22,22 +26,40 @@ struct QuickPrint {
         } else {
             data = opened.snapshot
         }
-        var options = [
+        options = [
             "-d", queue, "-t", opened.url.deletingPathExtension().lastPathComponent,
             "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=\(fit ? "fit" : "none")", "-o", "number-up=1", "-o", "job-sheets=none",
         ]
         if !document.isEncrypted, selected.count != document.pageCount {
-            let ranges = selected.rangeView.map { range in
+            ranges = selected.rangeView.map { range in
                 let first = range.lowerBound + 1
                 return range.count == 1 ? String(first) : "\(first)-\(range.upperBound)"
-            }
-            options += ["-P", ranges.joined(separator: ",")]
+            }.joined(separator: ",")
+            subset = selected.rangeView.count > 1 ? opened.assemblyTool.map { (selected, $0) } : nil
+        } else {
+            ranges = nil
+            subset = nil
         }
-        arguments = options + ["-"]
+    }
+
+    private init(data: Data, options: [String]) {
+        self.data = data
+        self.options = options
+        ranges = nil
+        subset = nil
+    }
+
+    func preparedForSubmission() -> QuickPrint {
+        guard let subset,
+              let compact = try? PageAssembly.printSubset(of: data, pages: subset.pages, tool: subset.tool) else {
+            return self
+        }
+        return QuickPrint(data: compact, options: options)
     }
 
     func submit() throws -> String {
+        let spool = preparedForSubmission()
         var name = Array(FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-spool-XXXXXX").path.utf8CString)
         let descriptor = mkstemp(&name)
         guard descriptor >= 0 else { throw PDFError.systemError() }
@@ -45,12 +67,12 @@ struct QuickPrint {
         defer { try? handle.close() }
         // lp reads the snapshot from stdin. No document path is passed to it.
         guard unlink(name) == 0 else { throw PDFError.systemError() }
-        try handle.write(contentsOf: data)
+        try handle.write(contentsOf: spool.data)
         try handle.seek(toOffset: 0)
 
         let command = Process()
         command.executableURL = URL(fileURLWithPath: "/usr/bin/lp")
-        command.arguments = arguments
+        command.arguments = spool.arguments
         var environment = ProcessInfo.processInfo.environment
         environment["LC_ALL"] = "C"
         command.environment = environment

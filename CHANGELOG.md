@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m20 - 2026-12-01
+
+- Send only the selected pages for disjoint Quick Print ranges when qpdf is available. Preserve vector streams, page units, rotation and annotation print flags. If preparation fails, send the original opened snapshot with the selected ranges to CUPS.
+
 ## 0.1.59-m19 - 2026-12-01
 
 - Hold a dragged thumbnail near the top or bottom of Reorder Pages to scroll. The reader uses the row under the pointer after scrolling and cancels drops outside the list.

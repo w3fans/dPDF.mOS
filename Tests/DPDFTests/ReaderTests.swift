@@ -823,7 +823,7 @@ final class ReaderTests: XCTestCase {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 6)
         let source = try Data(contentsOf: input)
-        let opened = try OpenedPDF(url: input)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: directory.file("missing-qpdf"))
         let replacement = fixture(pages: 1)
         try replacement.write(to: input, options: .atomic)
         let job = try QuickPrint(opened: opened, pages: .ranges("6,2–3,2"), fit: true, queue: "Test_Queue")
@@ -832,10 +832,73 @@ final class ReaderTests: XCTestCase {
             "-d", "Test_Queue", "-t", "shared", "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=fit", "-o", "number-up=1", "-o", "job-sheets=none", "-P", "2-3,6", "-",
         ])
+        let fallback = job.preparedForSubmission()
+        XCTAssertEqual(fallback.data, source)
+        XCTAssertEqual(fallback.arguments, job.arguments)
         let full = try QuickPrint(opened: opened, pages: .all, fit: false, queue: "Test_Queue")
         XCTAssertTrue(full.arguments.contains("print-scaling=none"))
         XCTAssertFalse(full.arguments.contains("-P"))
         XCTAssertThrowsError(try QuickPrint(opened: opened, pages: .current(7), fit: true, queue: "Test_Queue"))
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
+    }
+
+    func testQuickPrintSpoolsOnlyDisjointPagesWithTheirOriginalVectorStreams() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("selected.pdf")
+        let tool = try qpdfTool()
+        let workspaceID = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let metadata = """
+            {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":true,"filter":"all",
+             "revisions":[{"id":1,"label":"Revision 1"}],"remarks":[{"id":1,"page":1,"revision":1,"kind":"note",
+             "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review note"}]}
+            """
+        let source = fixture(pages: 6, rotations: true, repeats: 20, reviewMetadata: metadata, pageAnnotations: [[], [
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /Contents (Print this note) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [95 500 115 520] /F 4 /NM (dpdf-review:\(workspaceID):1) /Contents (Review note) >>",
+        ]], physicalUnits: [1, 2, 0.5, 1, 1, 3])
+        try source.write(to: input)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: tool)
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: input, options: .atomic)
+
+        let job = try QuickPrint(opened: opened, pages: .ranges("6,2–3,2"), fit: false, queue: "Test_Queue")
+        let spool = job.preparedForSubmission()
+        XCTAssertFalse(spool.arguments.contains("-P"))
+        XCTAssertTrue(spool.arguments.contains("print-scaling=none"))
+        XCTAssertEqual(spool.arguments.last, "-")
+        XCTAssertLessThan(spool.data.count, source.count)
+        let document = try XCTUnwrap(PDFDocument(data: spool.data))
+        let original = try XCTUnwrap(PDFDocument(data: source))
+        XCTAssertEqual(document.pageCount, 3)
+        for (index, sourceIndex) in [1, 2, 5].enumerated() {
+            let page = try XCTUnwrap(document.page(at: index))
+            let expected = try XCTUnwrap(original.page(at: sourceIndex))
+            XCTAssertEqual(page.string, expected.string)
+            XCTAssertEqual(page.rotation, expected.rotation)
+            XCTAssertEqual(page.bounds(for: .cropBox), expected.bounds(for: .cropBox))
+            XCTAssertEqual(PhysicalPDF.unit(of: page.pageRef), PhysicalPDF.unit(of: expected.pageRef))
+            func contents(of page: PDFPage) throws -> Data {
+                var content: CGPDFStreamRef?
+                XCTAssertTrue(CGPDFDictionaryGetStream(try XCTUnwrap(page.pageRef?.dictionary), "Contents", &content))
+                var format = CGPDFDataFormat.raw
+                return try XCTUnwrap(CGPDFStreamCopyData(try XCTUnwrap(content), &format)) as Data
+            }
+            XCTAssertEqual(try contents(of: page), try contents(of: expected))
+        }
+        XCTAssertEqual(document.page(at: 0)?.annotations.first?.contents, "Print this note")
+        XCTAssertEqual(document.page(at: 0)?.annotations.first?.shouldPrint, true)
+        let filtered = try QuickPrint(opened: opened, pages: .ranges("2–3,6"), fit: true, queue: "Test_Queue",
+                                      reviewState: ReviewState(current: 1, visible: false, filter: .all))
+            .preparedForSubmission()
+        XCTAssertFalse(filtered.arguments.contains("-P"))
+        let filteredPDF = try XCTUnwrap(PDFDocument(data: filtered.data))
+        let notes = try XCTUnwrap(filteredPDF.page(at: 0)?.annotations)
+        XCTAssertEqual(notes.first(where: { $0.contents == "Print this note" })?.shouldPrint, true)
+        XCTAssertEqual(notes.first(where: { $0.contents == "Review note" })?.shouldPrint, false)
+        let contiguous = try QuickPrint(opened: opened, pages: .ranges("2–3"), fit: true, queue: "Test_Queue")
+            .preparedForSubmission()
+        XCTAssertEqual(contiguous.data, source)
+        XCTAssertEqual(Array(contiguous.arguments.suffix(3)), ["-P", "2-3", "-"])
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
