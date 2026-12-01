@@ -2801,6 +2801,68 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(stamp.bounds.width * 2 * 25.4 / 72, 41, accuracy: 0.02)
     }
 
+    func testMarkedCopyRestoresCapturedReadingPositionWhenItsTabIsSelected() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let other = directory.file("other.pdf")
+        let output = directory.file("marked.pdf")
+        let bytes = fixture(pages: 3, rotations: true)
+        try bytes.write(to: input)
+        try fixture(pages: 1).write(to: other)
+        let workspace = Workspace()
+        workspace.openFiles([input, other])
+        defer { workspace.window.orderOut(nil) }
+        workspace.cycleTabs(-1)
+        let tab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(tab.opened.url, input)
+        tab.setLayout(.singlePage)
+        tab.go(to: 2)
+        tab.setZoom(3)
+        tab.rotate()
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let page = try XCTUnwrap(tab.view.currentPage)
+        let center = CGPoint(x: tab.view.bounds.midX, y: tab.view.bounds.midY)
+        tab.view.placeViewport(on: page, anchor: CGPoint(x: 350, y: 450), at: center)
+        let anchor = tab.view.convert(center, to: page)
+        XCTAssertEqual(anchor.x, 350, accuracy: 1.5)
+        XCTAssertEqual(anchor.y, 450, accuracy: 1.5)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Signature", widthMM: 29,
+                           opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        let sourcePage = try XCTUnwrap(tab.opened.documentForAnnotationPreview().page(at: 1))
+        try tab.addMark(mark, pageIndex: 1, sourcePage: sourcePage, protecting: [])
+        try waitForExport { done in
+            try workspace.writeMarkedCopy(of: tab, to: output, completion: done)
+            tab.setLayout(.singlePageContinuous)
+            tab.fit(.page)
+            tab.go(to: 1)
+            workspace.cycleTabs(1)
+        }
+        XCTAssertEqual(workspace.active?.opened.url, other)
+        workspace.cycleTabs(1)
+        let saved = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(saved.opened.url, output)
+        XCTAssertEqual(saved.view.displayMode, .singlePage)
+        XCTAssertEqual(saved.zoomMode, .fixed)
+        XCTAssertEqual(saved.zoomFactor, 3, accuracy: 0.01)
+        XCTAssertEqual(saved.pageNumber, 2)
+        let savedPage = try XCTUnwrap(saved.view.currentPage)
+        XCTAssertEqual(savedPage.rotation, 180)
+        let savedCenter = CGPoint(x: saved.view.bounds.midX, y: saved.view.bounds.midY)
+        let savedAnchor = saved.view.convert(savedCenter, to: savedPage)
+        XCTAssertEqual(savedAnchor.x, anchor.x, accuracy: 1.5)
+        XCTAssertEqual(savedAnchor.y, anchor.y, accuracy: 1.5)
+        let savedDocument = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(savedDocument.page(at: 1)?.rotation, 90)
+        XCTAssertEqual(savedDocument.page(at: 1)?.annotations.map(\.type), ["Stamp"])
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testDraftExportKeepsNewEditsAndProtectsPDFsOpenedDuringSave() throws {
         let directory = try TestDirectory()
         let input = directory.file("draft.pdf")

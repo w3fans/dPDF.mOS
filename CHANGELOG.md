@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m30 - 2026-12-01
+
+- Reopen marked and reviewed copies at the captured reading position, including layout, zoom, view rotation, and scroll position. A copy opened in the background restores that view when selected.
+
 ## 0.1.59-m29 - 2026-12-01
 
 - Prepare mark, review, and clean-copy exports in the background. Keep edits made after export begins, leave the selected tab in place if the reader switches documents, and protect PDFs opened before the copy is saved.

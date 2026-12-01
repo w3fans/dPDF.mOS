@@ -21,6 +21,15 @@ struct DraftMark {
 }
 
 final class ReaderTab {
+    struct ReadingPosition {
+        let page: Int
+        let layout: PDFDisplayMode
+        let zoomMode: ZoomMode
+        let fixedZoom: CGFloat
+        let rotation: Int
+        let anchor: CGPoint?
+    }
+
     let opened: OpenedPDF
     let view = ReaderPageView()
     let search: DocumentSearch
@@ -36,6 +45,8 @@ final class ReaderTab {
     var hasReview: Bool { ReviewRevisions.hasMetadata(in: opened.document) || hasReviewDraft }
     private(set) var zoomMode: ZoomMode = .width
     private var fixedZoom: CGFloat = 1
+    private var displayRotation = 0
+    var pendingReadingPosition: ReadingPosition?
     private var uniformUnit: CGFloat?
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
@@ -223,14 +234,49 @@ final class ReaderTab {
     func rotate() {
         let number = pageNumber
         view.preservingViewport(on: view.currentPage) {
-            // This is a display-only document. Save As uses the original bytes.
-            for index in 0..<opened.document.pageCount {
-                if let page = opened.document.page(at: index) {
-                    page.rotation = (page.rotation + 90) % 360
-                }
-            }
-            view.layoutDocumentView()
+            setDisplayRotation((displayRotation + 90) % 360)
             go(to: number)
+        }
+    }
+
+    private func setDisplayRotation(_ rotation: Int) {
+        let delta = (rotation - displayRotation + 360) % 360
+        guard delta != 0 else { return }
+        displayRotation = rotation
+        // This is a display-only document. Save As uses the original bytes.
+        for index in 0..<opened.document.pageCount {
+            if let page = opened.document.page(at: index) { page.rotation = (page.rotation + delta) % 360 }
+        }
+        view.layoutDocumentView()
+    }
+
+    func readingPosition(on targetPage: Int) -> ReadingPosition {
+        var anchor: CGPoint?
+        if targetPage == pageNumber, let page = view.currentPage {
+            let crop = page.bounds(for: view.displayBox)
+            if crop.width > 0, crop.height > 0 {
+                let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+                let point = view.convert(center, to: page)
+                anchor = CGPoint(x: (point.x - crop.minX) / crop.width, y: (point.y - crop.minY) / crop.height)
+            }
+        }
+        return ReadingPosition(page: targetPage, layout: view.displayMode, zoomMode: zoomMode,
+                               fixedZoom: fixedZoom, rotation: displayRotation, anchor: anchor)
+    }
+
+    func restorePendingReadingPosition() {
+        guard let position = pendingReadingPosition,
+              let page = opened.document.page(at: position.page - 1) else { return }
+        pendingReadingPosition = nil
+        view.displayMode = position.layout
+        setDisplayRotation(position.rotation)
+        zoomMode = position.zoomMode
+        fixedZoom = position.fixedZoom
+        go(to: position.page)
+        if let anchor = position.anchor {
+            let crop = page.bounds(for: view.displayBox)
+            let point = CGPoint(x: crop.minX + anchor.x * crop.width, y: crop.minY + anchor.y * crop.height)
+            view.placeViewport(on: page, anchor: point, at: CGPoint(x: view.bounds.midX, y: view.bounds.midY))
         }
     }
 
@@ -592,7 +638,12 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
         change()
 
-        guard let page, let anchor, let scroll = documentView?.enclosingScrollView else { return }
+        guard let page, let anchor else { return }
+        placeViewport(on: page, anchor: anchor, at: point)
+    }
+
+    func placeViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint) {
+        guard let scroll = documentView?.enclosingScrollView else { return }
         let clip = scroll.contentView
         let newPoint = clip.convert(convert(anchor, from: page), from: self)
         let target = clip.convert(point, from: self)

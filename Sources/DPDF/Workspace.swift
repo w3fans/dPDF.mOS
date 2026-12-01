@@ -331,12 +331,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @discardableResult
     func addTab(_ opened: OpenedPDF, recoveryID: UUID = UUID(),
                 recoveredMarks: [(PlacedPDFMark, [PDFSource])] = [], recoveredReview: Data? = nil,
-                selectOnOpen: Bool = true) throws -> ReaderTab {
+                readingPosition: ReaderTab.ReadingPosition? = nil, selectOnOpen: Bool = true) throws -> ReaderTab {
         guard !opened.document.isLocked, opened.document.pageCount > 0 else {
             throw PDFError.invalidDocument
         }
         let tab = ReaderTab(opened, recoveryID: recoveryID)
         if tab.view.displayMode != preferredLayout { tab.setLayout(preferredLayout) }
+        tab.pendingReadingPosition = readingPosition
         if !recoveredMarks.isEmpty { try tab.restoreMarks(recoveredMarks) }
         if let recoveredReview { try tab.restoreReview(recoveredReview) }
         tab.didChangeDraft = { [weak self, weak tab] in
@@ -401,6 +402,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         refreshControls()
         root.layoutSubtreeIfNeeded()
         tab.refit()
+        if tab.pendingReadingPosition != nil {
+            tab.restorePendingReadingPosition()
+            refreshControls()
+        }
     }
 
     func close(_ tab: ReaderTab) {
@@ -1470,12 +1475,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func publishDraftCopy(of tab: ReaderTab, to url: URL, page: Int, retire: (() throws -> Void)?,
                                   completion: ((Result<Void, Error>) -> Void)?, prepare: @escaping () throws -> PDFStagedWrite) {
         let generation = tab.draftGeneration
+        let readingPosition = tab.readingPosition(on: page)
         publishCopy(of: tab, to: url, reopen: false, isDraftExport: true, didPublish: { workspace in
             if tab.draftGeneration == generation, workspace.tabs.contains(where: { $0 === tab }) { try retire?() }
             let opened = try OpenedPDF(url: url)
             if workspace.unlock(opened) {
-                let copy = try workspace.addTab(opened, selectOnOpen: workspace.active == nil || workspace.active === tab)
-                copy.go(to: page)
+                try workspace.addTab(opened, readingPosition: readingPosition,
+                                     selectOnOpen: workspace.active == nil || workspace.active === tab)
             }
         }, completion: completion, prepare: prepare)
     }
