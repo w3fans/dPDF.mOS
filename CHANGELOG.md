@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m28 - 2026-12-01
+
+- Use qpdf when available to save signatures and stamps as annotations while preserving the original page streams. PDFKit remains available for marks-only export with qpdf absent.
+
 ## 0.1.59-m27 - 2026-12-01
 
 - Preserve linked annotation replies and popups when extracting or importing PDF pages with qpdf, including replies on a different selected page and annotations created outside dPDF.

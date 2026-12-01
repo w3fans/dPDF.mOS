@@ -77,11 +77,22 @@ struct PDFMark {
                       protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
+        let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
+        let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
-        let identifiers = try add(marks, to: document)
-        guard let bytes = document.dataRepresentation(),
-              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
+        let bytes: Data
+        let identifiers: [Int: Set<String>]
+        if marks.isEmpty {
+            bytes = snapshot.bytes
+            identifiers = [:]
+        } else if let tool = source.assemblyTool {
+            (bytes, identifiers) = try MarkAssembly.add(marks, to: document, source: snapshot.bytes, tool: tool)
+        } else {
+            identifiers = try add(marks, to: document)
+            guard let serialized = document.dataRepresentation() else { throw PDFMarkError.outputUnavailable }
+            bytes = serialized
+        }
+        guard let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
             throw PDFMarkError.outputUnavailable
         }
         try verify(identifiers, in: result)

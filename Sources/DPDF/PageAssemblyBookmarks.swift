@@ -2,37 +2,40 @@ import Foundation
 import PDFKit
 
 extension PageAssembly {
-    private struct BookmarkTarget {
+    fileprivate struct BookmarkTarget {
         let route: [Int]
         let title: String
         var destination: [Any]
     }
 
-    private struct LinkTarget {
+    fileprivate struct LinkTarget {
         let page: Int
         let link: Int
         let rectangle: NSArray
         let destination: [Any]
     }
 
-    private struct NamedTarget: Hashable {
+    fileprivate struct NamedTarget: Hashable {
         let name: String
         let legacy: Bool
     }
 
-    private struct DocumentMetadata {
+    struct DocumentMetadata {
         let pages: [[String: Any]]
-        let outlines: [[String: Any]]
+        private let outlines: [[String: Any]]
+        let header: [String: Any]
         let objects: [String: Any]
 
-        init(from input: URL, into output: URL, tool: URL) throws {
+        init(from input: URL, into output: URL, tool: URL, includeStreams: Bool = false) throws {
             guard FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600])
             else { throw PageEditError.assemblyFailed }
             let handle = try FileHandle(forWritingTo: output)
             defer { try? handle.close() }
-            try PageAssembly.run(tool, arguments: ["--json", "--json-stream-data=none", input.path], stdout: handle)
+            let streams = includeStreams ? ["--json-stream-data=inline", "--decode-level=none"] : ["--json-stream-data=none"]
+            try PageAssembly.run(tool, arguments: ["--json"] + streams + [input.path], stdout: handle)
             let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard (1...64 * 1024 * 1024).contains(size),
+            let maximumSize = (includeStreams ? 192 : 64) * 1024 * 1024
+            guard (1...maximumSize).contains(size),
                   let json = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any],
                   let pages = json["pages"] as? [[String: Any]],
                   let outlines = json["outlines"] as? [[String: Any]],
@@ -41,6 +44,7 @@ extension PageAssembly {
             }
             self.pages = pages
             self.outlines = outlines
+            header = qpdf[0]
             objects = qpdf[1]
         }
 
@@ -98,7 +102,7 @@ extension PageAssembly {
             return try resolveReferences(destination) as? [Any]
         }
 
-        func linkTargets(for replacement: Int) throws -> [LinkTarget] {
+        fileprivate func linkTargets(for replacement: Int) throws -> [LinkTarget] {
             guard pages.indices.contains(replacement), let pageReference = pages[replacement]["object"] as? String else {
                 throw PageEditError.assemblyFailed
             }
@@ -141,7 +145,7 @@ extension PageAssembly {
             return updated
         }
 
-        func namedDestinations(replacing replacements: [NamedTarget: [Any]] = [:]) throws
+        fileprivate func namedDestinations(replacing replacements: [NamedTarget: [Any]] = [:]) throws
             -> (destinations: [NamedTarget: [Any]], changes: [String: Any]) {
             var destinations: [NamedTarget: [Any]] = [:]
             var changes: [String: Any] = [:]
@@ -254,7 +258,7 @@ extension PageAssembly {
             return (destinations, changes)
         }
 
-        func targets(for page: Int) throws -> [BookmarkTarget] {
+        fileprivate func targets(for page: Int) throws -> [BookmarkTarget] {
             var targets: [BookmarkTarget] = []
             var count = 0
             func visit(_ nodes: [[String: Any]], route: [Int]) throws {

@@ -2232,11 +2232,19 @@ final class ReaderTests: XCTestCase {
     }
 
     func testSignatureAndStampExportOnCroppedAndRotatedPDF() throws {
+        try checkSignatureAndStampExportOnCroppedAndRotatedPDF(tool: nil)
+    }
+
+    func testSignatureAndStampExportPreservesOriginalPDFStreams() throws {
+        try checkSignatureAndStampExportOnCroppedAndRotatedPDF(tool: qpdfTool())
+    }
+
+    private func checkSignatureAndStampExportOnCroppedAndRotatedPDF(tool: URL?) throws {
         let directory = try TestDirectory()
         let input = directory.file("original.pdf")
         let bytes = fixture(pages: 4, rotations: true)
         try bytes.write(to: input)
-        let source = try OpenedPDF(url: input)
+        let source = try OpenedPDF(url: input, protectedPDFTool: tool)
         let png = directory.file("mark.png")
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let canvas = try XCTUnwrap(CGContext(data: nil, width: 120, height: 60, bitsPerComponent: 8,
@@ -2265,7 +2273,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertThrowsError(try mark.write(current, page: index, to: input, protecting: [source.source]))
             XCTAssertThrowsError(try mark.write(current, page: index, to: png, protecting: [asset.source]))
             try mark.write(current, page: index, to: output, protecting: [asset.source])
-            current = try OpenedPDF(url: output)
+            current = try OpenedPDF(url: output, protectedPDFTool: tool)
 
             let page = try XCTUnwrap(current.document.page(at: index))
             let stamp = try XCTUnwrap(page.annotations.first)
@@ -2296,6 +2304,23 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(current.document.pageCount, 4)
         XCTAssertEqual(current.document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        if let tool {
+            func rawStreams(at pdf: URL, metadataName: String) throws -> [[String]] {
+                let structure = try PageAssembly.DocumentMetadata(from: pdf, into: directory.file(metadataName),
+                                                                  tool: tool, includeStreams: true)
+                return try structure.pages.map { page in
+                    let contents = try XCTUnwrap(page["contents"] as? [String])
+                    XCTAssertFalse(contents.isEmpty)
+                    return try contents.map { reference in
+                        let record = try XCTUnwrap(structure.objects["obj:" + reference] as? [String: Any])
+                        let stream = try XCTUnwrap(record["stream"] as? [String: Any])
+                        return try XCTUnwrap(stream["data"] as? String)
+                    }
+                }
+            }
+            XCTAssertEqual(try rawStreams(at: current.url, metadataName: "marked.json"),
+                           try rawStreams(at: input, metadataName: "original.json"))
+        }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: png), pngBytes)
     }
