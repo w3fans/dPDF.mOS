@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -6,10 +7,11 @@ struct SavedMark: Codable {
     let id: UUID
     let name: String
     let kind: String
-    let widthMM: Double
+    var widthMM: Double
     let opacity: Double
     let notes: String?
     let cleanup: MarkImageAdjustments?
+    var lastUsed: Date?
 
     static let kinds = ["Signature", "Stamp", "Initials", "Other"]
 
@@ -44,7 +46,7 @@ struct MarkLibrary {
               original: (Data, MarkImageAdjustments)? = nil) throws -> SavedMark {
         let entry = SavedMark(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                               kind: mark.label, widthMM: mark.widthMM, opacity: mark.opacity,
-                              notes: notes, cleanup: original?.1)
+                              notes: notes, cleanup: original?.1, lastUsed: nil)
         guard entry.isValid else { throw MarkLibraryError.invalidName }
         try files.createDirectory(at: root, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -64,11 +66,38 @@ struct MarkLibrary {
         if let (bytes, _) = original {
             try bytes.write(to: staging.appendingPathComponent("original.image"))
         }
-        let metadata = try PropertyListEncoder().encode(entry)
-        guard metadata.count <= Self.metadataLimit else { throw MarkLibraryError.longNotes }
-        try metadata.write(to: staging.appendingPathComponent("mark.plist"))
+        try writeMetadata(entry, at: staging)
         try files.moveItem(at: staging, to: directory(for: entry))
         return entry
+    }
+
+    func setDefaultWidth(_ width: Double, for mark: SavedMark) throws {
+        guard width.isFinite, width > 0 else { throw MarkLibraryError.invalidWidth }
+        try updateMetadata(for: mark) { $0.widthMM = width }
+    }
+
+    func recordUse(of mark: SavedMark, at date: Date = Date()) throws {
+        try updateMetadata(for: mark) { current in
+            current.lastUsed = max(current.lastUsed ?? .distantPast, date)
+        }
+    }
+
+    private func updateMetadata(for mark: SavedMark, change: (inout SavedMark) -> Void) throws {
+        try checkPrivateDirectory(root)
+        let folder = directory(for: mark)
+        try checkPrivateDirectory(folder)
+        // The lock file stays put across atomic metadata replacements.
+        let lock = folder.appendingPathComponent(".metadata-lock")
+        let descriptor = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw MarkLibraryError.unavailable }
+        defer { close(descriptor) }
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno != EINTR { throw MarkLibraryError.unavailable }
+        }
+        var current = try PropertyListDecoder().decode(SavedMark.self, from: readMetadata(at: folder))
+        guard current.id == mark.id, current.isValid else { throw MarkLibraryError.unavailable }
+        change(&current)
+        try writeMetadata(current, at: folder)
     }
 
     func image(for mark: SavedMark) throws -> ImagePageSource {
@@ -125,18 +154,26 @@ struct MarkLibrary {
     }
 
     private static let metadataLimit = 64 * 1024
+
+    private func writeMetadata(_ mark: SavedMark, at directory: URL) throws {
+        let data = try PropertyListEncoder().encode(mark)
+        guard data.count <= Self.metadataLimit else { throw MarkLibraryError.longNotes }
+        try data.write(to: directory.appendingPathComponent("mark.plist"), options: .atomic)
+    }
 }
 
 enum MarkLibraryError: LocalizedError {
     case invalidName
     case unavailable
     case longNotes
+    case invalidWidth
 
     var errorDescription: String? {
         switch self {
         case .invalidName: return "Enter a name from 1 to 80 characters."
         case .unavailable: return "The private marks library is unavailable."
         case .longNotes: return "Shorten the notes and try saving the mark again."
+        case .invalidWidth: return "Enter a positive width in millimetres."
         }
     }
 }

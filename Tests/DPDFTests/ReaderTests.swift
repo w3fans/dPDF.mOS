@@ -916,6 +916,55 @@ final class ReaderTests: XCTestCase {
         XCTAssertGreaterThan(source.width, prepared.width)
     }
 
+    func testUpdatingSavedMarkWidthAndUsePreservesOtherMetadata() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let file = try makeSharedPDF(in: directory, pages: 1)
+        let pdf = try OpenedPDF(url: file)
+        let page = try XCTUnwrap(pdf.document.page(at: 0))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 20, height: 10, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let original = PDFMark(image: image, label: "Stamp", widthMM: 29, opacity: 0.75,
+                               center: CGPoint(x: 0.5, y: 0.5))
+        let library = MarkLibrary(root: directory.file("Library"))
+        let entry = try library.save(original, name: "Synthetic stamp", notes: "Keep these notes")
+        XCTAssertNil(entry.lastUsed)
+
+        let panel = MarkPlacementPanel(image: image, page: page, saved: entry)
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            defer { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+            guard let root = NSApp.modalWindow?.contentView else { return XCTFail("Expected saved mark placement") }
+            let controls = views(in: root)
+            let field = controls.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Width (mm)" }
+            XCTAssertNotNil(field)
+            field?.stringValue = "48"
+            let button = controls.compactMap { $0 as? NSButton }.first { $0.title == "Save Default Width" }
+            XCTAssertNotNil(button)
+            button?.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        XCTAssertNil(panel.run(pageNumber: 1, saveDefaultWidth: { try library.setDefaultWidth($0, for: entry) }))
+        let updated = try XCTUnwrap(library.entries().first)
+        XCTAssertEqual(updated.widthMM, 48)
+        XCTAssertNil(updated.lastUsed)
+
+        let placed = Date(timeIntervalSince1970: 20)
+        try library.recordUse(of: entry, at: placed)
+        try library.recordUse(of: entry, at: placed.addingTimeInterval(-10))
+        XCTAssertThrowsError(try library.setDefaultWidth(.infinity, for: entry))
+        let refreshed = try XCTUnwrap(library.entries().first)
+        XCTAssertEqual(refreshed.widthMM, 48)
+        XCTAssertEqual(refreshed.opacity, 0.75)
+        XCTAssertEqual(refreshed.notes, "Keep these notes")
+        XCTAssertEqual(refreshed.lastUsed, placed)
+    }
+
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])

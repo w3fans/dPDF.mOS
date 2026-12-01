@@ -15,6 +15,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
                                             target: self, action: #selector(togglePaperRemoval))
     private let preview: MarkPagePreview
     private let saved: SavedMark?
+    private let widthStatus = NSTextField(labelWithString: "")
+    private var defaultWidthAction: ((Double) throws -> Void)?
 
     init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil) {
         self.image = original ?? image
@@ -36,7 +38,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func run(pageNumber: Int, saveToLibrary: ((PDFMark, MarkImageAdjustments) throws -> Bool)? = nil) -> PDFMark? {
+    func run(pageNumber: Int, saveToLibrary: ((PDFMark, MarkImageAdjustments) throws -> Bool)? = nil,
+             saveDefaultWidth: ((Double) throws -> Void)? = nil) -> PDFMark? {
         let alert = NSAlert()
         alert.messageText = "Place a Signature or Stamp"
         alert.informativeText = "Click the preview or enter a position on page \(pageNumber). Editing a PDF can invalidate its existing digital signatures."
@@ -56,6 +59,13 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.spacing = 8
+        if let saveDefaultWidth {
+            defaultWidthAction = saveDefaultWidth
+            controls.addArrangedSubview(NSButton(title: "Save Default Width", target: self,
+                                                  action: #selector(saveWidth)))
+            controls.addArrangedSubview(widthStatus)
+        }
+        defer { defaultWidthAction = nil }
         let layout = NSStackView(views: [preview, controls])
         layout.alignment = .top
         layout.spacing = 14
@@ -90,6 +100,20 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     func controlTextDidChange(_ notification: Notification) {
         refreshPreview()
+    }
+
+    @objc private func saveWidth() {
+        guard let value = decimalValue(width), value.isFinite, value > 0 else {
+            widthStatus.stringValue = "Enter a positive width."
+            return
+        }
+        do {
+            try defaultWidthAction?(value)
+            widthStatus.stringValue = "Default width saved."
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
     }
 
     @objc private func togglePaperRemoval() {
@@ -135,14 +159,15 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     private func currentMark() -> PDFMark? {
         guard let prepared else { return nil }
-        let numbers = [width, opacity, horizontal, vertical].compactMap { field in
-            let text = field.stringValue.trimmingCharacters(in: .whitespaces)
-            let separator = Locale.current.decimalSeparator ?? "."
-            return Double(text.replacingOccurrences(of: separator, with: "."))
-        }
+        let numbers = [width, opacity, horizontal, vertical].compactMap(decimalValue)
         guard numbers.count == 4 else { return nil }
         return PDFMark(image: prepared, label: kind.titleOfSelectedItem ?? "Mark", widthMM: numbers[0],
                        opacity: numbers[1] / 100, center: CGPoint(x: numbers[2] / 100, y: 1 - numbers[3] / 100))
+    }
+
+    private func decimalValue(_ field: NSTextField) -> Double? {
+        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+        return Double(text.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
     }
 
     private func refreshPreview() {

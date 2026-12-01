@@ -489,7 +489,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             menu.autoenablesItems = false
             for entry in entries {
                 let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
-                menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
+                let item = menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
+                let used = entry.lastUsed.map { "Last placed \($0.formatted(date: .abbreviated, time: .shortened))" }
+                item.toolTip = [entry.notes, used].compactMap { $0 }.joined(separator: "\n")
             }
             picker.menu = menu
             picker.selectItem(at: 0)
@@ -563,9 +565,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard let input = try load() else { return }
             let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
                                                original: input.archived)
+            let saveDefaultWidth: ((Double) throws -> Void)? = input.saved.map { saved in
+                { width in
+                    let library = try self.markLibrary ?? MarkLibrary.local()
+                    try library.setDefaultWidth(width, for: saved)
+                }
+            }
             guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: { mark, settings in
                 try self.saveMarkToLibrary(mark, adjustments: settings, input: input)
-            }) else { return }
+            }, saveDefaultWidth: saveDefaultWidth) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()
@@ -573,6 +581,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             try mark.write(opened, page: pageNumber - 1, to: destination,
                            protecting: tabs.map { $0.opened.source } + input.sources)
+            if let used = input.saved, let library = try? markLibrary ?? MarkLibrary.local() {
+                try? library.recordUse(of: used)
+            }
             openFiles([destination])
             self.active?.go(to: pageNumber)
         } catch {

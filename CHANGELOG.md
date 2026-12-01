@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m8 - 2026-12-01
+
+- Update a saved mark’s default width from the placement panel. Track when saved marks are successfully exported while preserving their default size and notes.
+
 ## 0.1.57-m7 - 2026-12-01
 
 - Preserve original imported image bytes and cleanup settings for new library marks. Reopen a saved mark in Crop & Clean, add notes, and classify marks as Signature, Stamp, Initials, or Other. Existing library marks still reopen from their prepared images.
