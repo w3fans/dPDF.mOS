@@ -8,7 +8,6 @@ enum ZoomMode: Equatable {
 }
 
 struct DraftMark {
-    let id = UUID()
     let placement: PlacedPDFMark
     let sources: [PDFSource]
     let bounds: CGRect
@@ -35,16 +34,41 @@ final class ReaderTab {
     var canRedoMark: Bool { !markRedo.isEmpty }
 
     func addMark(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage, protecting sources: [PDFSource]) throws {
+        let draft = try makeDraft(mark, pageIndex: pageIndex, sourcePage: sourcePage, protecting: sources)
+        try commitMarks(marks + [draft])
+    }
+
+    func replaceMark(at index: Int, with mark: PDFMark, sourcePage: PDFPage) throws {
+        guard marks.indices.contains(index) else { throw PDFMarkError.invalidPlacement }
+        let previous = marks[index]
+        var updated = marks
+        let replacement = try makeDraft(mark, pageIndex: previous.placement.pageIndex, sourcePage: sourcePage,
+                                        protecting: previous.sources)
+        updated[index] = replacement
+        try commitMarks(updated)
+    }
+
+    private func makeDraft(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage,
+                           protecting sources: [PDFSource]) throws -> DraftMark {
         let (bounds, rotation) = try mark.pageGeometry(on: sourcePage)
-        let draft = DraftMark(placement: PlacedPDFMark(mark: mark, pageIndex: pageIndex),
-                              sources: sources, bounds: bounds, rotation: rotation)
-        guard Self.draftBytes(marks + [draft]) <= 64 * 1024 * 1024 else { throw PDFMarkError.draftsTooLarge }
-        changeMarks(to: marks + [draft])
+        return DraftMark(placement: PlacedPDFMark(mark: mark, pageIndex: pageIndex),
+                         sources: sources, bounds: bounds, rotation: rotation)
+    }
+
+    private func commitMarks(_ next: [DraftMark]) throws {
+        guard Self.draftBytes(next) <= 64 * 1024 * 1024 else { throw PDFMarkError.draftsTooLarge }
+        changeMarks(to: next)
     }
 
     func removeLastMark() {
-        guard !marks.isEmpty else { return }
-        changeMarks(to: Array(marks.dropLast()))
+        removeMark(at: marks.count - 1)
+    }
+
+    func removeMark(at index: Int) {
+        guard marks.indices.contains(index) else { return }
+        var next = marks
+        next.remove(at: index)
+        changeMarks(to: next)
     }
 
     func undoMark() {
@@ -76,9 +100,9 @@ final class ReaderTab {
     }
 
     private static func draftBytes(_ drafts: [DraftMark]) -> Int {
-        var seen = Set<UUID>()
+        var seen = Set<ObjectIdentifier>()
         return drafts.reduce(0) { total, draft in
-            seen.insert(draft.id).inserted ? total + draft.imageBytes : total
+            seen.insert(ObjectIdentifier(draft.placement.mark.image)).inserted ? total + draft.imageBytes : total
         }
     }
 

@@ -635,6 +635,51 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func redoMark() { changeDraft { $0.redoMark() } }
     @objc func removeLastMark() { changeDraft { $0.removeLastMark() } }
 
+    @objc func editDraftMarks() {
+        guard let tab = active, !tab.marks.isEmpty, !modalInProgress, activeSaves == 0 else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+        let picker = NSPopUpButton()
+        picker.addItems(withTitles: tab.marks.enumerated().map { index, draft in
+            "\(index + 1). Page \(draft.placement.pageIndex + 1) — \(draft.placement.mark.label)"
+        })
+        picker.setAccessibilityLabel("Draft mark")
+        picker.frame.size = picker.fittingSize
+        let alert = NSAlert()
+        alert.messageText = "Draft Marks"
+        alert.informativeText = "Choose a mark to edit or remove."
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Edit Mark…")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove Mark")
+        let response = alert.runModal()
+        let index = picker.indexOfSelectedItem
+        guard response == .alertFirstButtonReturn || response == .alertThirdButtonReturn,
+              tab.marks.indices.contains(index) else { return }
+        let selected = tab.marks[index].placement
+        if response == .alertThirdButtonReturn {
+            tab.removeMark(at: index)
+        } else {
+            do {
+                let source = try tab.opened.documentForEditing()
+                guard let page = source.page(at: selected.pageIndex) else { throw PDFMarkError.invalidPlacement }
+                let others = tab.marks.enumerated().compactMap { position, item in
+                    position != index && item.placement.pageIndex == selected.pageIndex ? item.placement.mark : nil
+                }
+                let panel = MarkPlacementPanel(image: selected.mark.image, page: page, drafts: others,
+                                               editing: selected.mark)
+                guard let updated = panel.run(pageNumber: selected.pageIndex + 1) else { return }
+                try tab.replaceMark(at: index, with: updated, sourcePage: page)
+            } catch {
+                presentError("Could not edit draft mark", error: error)
+                return
+            }
+        }
+        tab.go(to: selected.pageIndex + 1)
+        rebuildTabs()
+        refreshControls()
+    }
+
     private func changeDraft(_ change: (ReaderTab) -> Void) {
         guard let active, !modalInProgress else { return }
         change(active)
@@ -815,7 +860,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(closeDocument): return !modalInProgress
         case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
-        case #selector(removeLastMark): return !modalInProgress && active?.marks.isEmpty == false
+        case #selector(removeLastMark), #selector(editDraftMarks):
+            return !modalInProgress && active?.marks.isEmpty == false
         case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark),
              #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress

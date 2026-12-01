@@ -1133,6 +1133,43 @@ final class ReaderTests: XCTestCase {
         workspace.undoMark()
         XCTAssertEqual(tab.marks.count, 3)
 
+        let deadline = Date().addingTimeInterval(10)
+        let editTimer = Timer(timeInterval: 0.05, repeats: true) { timer in
+            if Date() > deadline {
+                XCTFail("Expected draft selector and editing panel")
+                timer.invalidate()
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            guard let root = NSApp.modalWindow?.contentView else { return }
+            let controls = views(in: root)
+            let buttons = controls.compactMap { $0 as? NSButton }
+            if let choose = buttons.first(where: { $0.title == "Edit Mark…" }),
+               let picker = controls.compactMap({ $0 as? NSPopUpButton })
+                .first(where: { $0.accessibilityLabel() == "Draft mark" }) {
+                picker.selectItem(at: 1)
+                choose.performClick(nil)
+            } else if let apply = buttons.first(where: { $0.title == "Apply Changes" }) {
+                let fields = controls.compactMap { $0 as? NSTextField }
+                fields.first { $0.accessibilityLabel() == "Width (mm)" }?.stringValue = "44"
+                fields.first { $0.accessibilityLabel() == "Center from left (%)" }?.stringValue = "75"
+                fields.first { $0.accessibilityLabel() == "Opacity (%)" }?.stringValue = "63"
+                timer.invalidate()
+                apply.performClick(nil)
+            }
+        }
+        RunLoop.main.add(editTimer, forMode: .modalPanel)
+        defer { editTimer.invalidate() }
+        workspace.editDraftMarks()
+        XCTAssertEqual(tab.marks[1].placement.mark.widthMM, 44)
+        XCTAssertEqual(tab.marks[1].placement.mark.center.x, 0.75)
+        XCTAssertEqual(tab.marks[1].placement.mark.opacity, 0.63)
+        XCTAssertEqual(tab.marks[2].placement.mark.widthMM, 29)
+        workspace.undoMark()
+        XCTAssertEqual(tab.marks[1].placement.mark.widthMM, 29)
+        workspace.redoMark()
+        XCTAssertEqual(tab.marks[1].placement.mark.widthMM, 44)
+
         XCTAssertThrowsError(try workspace.writeMarkedCopy(of: tab, to: input))
         XCTAssertEqual(tab.marks.count, 3)
         let output = directory.file("marked.pdf")
@@ -1147,6 +1184,8 @@ final class ReaderTests: XCTestCase {
             XCTAssertTrue(exportedPage.annotations.allSatisfy { $0.hasAppearanceStream && $0.shouldPrint })
             XCTAssertEqual(exportedPage.string, source.page(at: index)?.string)
         }
+        let updatedStamp = try XCTUnwrap(exported.document.page(at: 1)?.annotations.first)
+        XCTAssertEqual(updatedStamp.bounds.height * 25.4 / 72, 44, accuracy: 0.01)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: other), bytes)
     }

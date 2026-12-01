@@ -18,16 +18,18 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
                                             target: self, action: #selector(toggleAspect))
     private let preview: MarkPagePreview
     private let saved: SavedMark?
+    private let editing: PDFMark?
     private let widthStatus = NSTextField(labelWithString: "")
     private var defaultSizeAction: ((Double, Double?) throws -> Void)?
 
     init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil,
-         drafts: [PDFMark] = []) {
+         drafts: [PDFMark] = [], editing: PDFMark? = nil) {
         self.image = original ?? image
         adjustments = original.flatMap { _ in saved?.cleanup } ?? MarkImageAdjustments(image: original ?? image)
         prepared = image
         self.page = page
         self.saved = saved
+        self.editing = editing
         let box = page.bounds(for: .cropBox)
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         let scale = min(390 / size.width, 340 / size.height)
@@ -47,7 +49,13 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         kind.addItems(withTitles: SavedMark.kinds)
         kind.setAccessibilityLabel("Mark type")
         removePaper.state = adjustments.removeWhite ? .on : .off
-        if let saved {
+        if let editing {
+            alert.messageText = "Edit Draft Mark"
+            kind.selectItem(withTitle: editing.label)
+            opacity.stringValue = String(Double(editing.opacity * 100))
+            horizontal.stringValue = String(Double(editing.center.x * 100))
+            vertical.stringValue = String(Double((1 - editing.center.y) * 100))
+        } else if let saved {
             kind.selectItem(withTitle: saved.kind)
             opacity.stringValue = String(saved.opacity * 100)
         }
@@ -74,7 +82,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         layout.spacing = 14
         layout.frame.size = layout.fittingSize
         alert.accessoryView = layout
-        alert.addButton(withTitle: "Save Marked Copy…")
+        alert.addButton(withTitle: editing == nil ? "Save Marked Copy…" : "Apply Changes")
         alert.addButton(withTitle: "Cancel")
         if saveToLibrary != nil { alert.addButton(withTitle: "Save to Library…") }
         let draftResponse = addToDraft.map { _ in
@@ -143,8 +151,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func resetSize() {
-        width.stringValue = String(saved?.widthMM ?? 40)
-        if let savedHeight = saved?.heightMM {
+        width.stringValue = String(editing.map { Double($0.widthMM) } ?? saved?.widthMM ?? 40)
+        if let savedHeight = editing?.heightMM ?? saved?.heightMM {
             lockAspect.state = .off
             height.stringValue = String(savedHeight)
         } else {

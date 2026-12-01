@@ -81,6 +81,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let edit = submenu("Edit", in: menu)
         add("Undo Draft Mark", to: edit, action: #selector(Workspace.undoMark), target: workspace)
         add("Redo Draft Mark", to: edit, action: #selector(Workspace.redoMark), target: workspace)
+        add("Edit Draft Marks…", to: edit, action: #selector(Workspace.editDraftMarks), target: workspace)
         add("Remove Last Draft Mark", to: edit, action: #selector(Workspace.removeLastMark), target: workspace)
         edit.addItem(.separator())
         add("Cut", to: edit, action: #selector(NSText.cut(_:)), key: "x")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m11 - 2026-12-01
+
+- Select any queued mark by page and change its position, size, opacity, or image cleanup before export. Edit and removal actions can be undone and redone within the same tab.
+
 ## 0.1.57-m10 - 2026-12-01
 
 - Keep multiple unsaved marks in each tab and preview them in the reader. Undo, redo, or remove draft marks before saving them together in a separate PDF. Failed exports preserve the draft, and closing a marked tab or quitting asks before discarding it.
