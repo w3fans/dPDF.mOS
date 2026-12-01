@@ -1359,6 +1359,66 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(exported.document.page(at: 1)?.annotations.first?.hasAppearanceStream == true)
     }
 
+    func testRecoveryPrivacyDeletesCheckpointsAndKeepsOpenDraft() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let storage = directory.file("Recovery")
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let partial = storage.appendingPathComponent(".dpdf-ABC123")
+        try Data("interrupted write".utf8).write(to: partial)
+        let recovery = try DraftRecovery(root: storage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        let corrupt = storage.appendingPathComponent(UUID().uuidString).appendingPathExtension("draft")
+        try Data("incomplete checkpoint".utf8).write(to: corrupt)
+        let unrelated = storage.appendingPathComponent("keep.txt")
+        try Data("unrelated".utf8).write(to: unrelated)
+
+        let input = try makeSharedPDF(in: directory, pages: 1)
+        let bytes = try Data(contentsOf: input)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let source = try tab.opened.documentForEditing()
+        let page = try XCTUnwrap(source.page(at: 0))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let mark = PDFMark(image: try XCTUnwrap(context.makeImage()), label: "Stamp", widthMM: 29,
+                           opacity: 1, center: CGPoint(x: 0.5, y: 0.5))
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        let deadline = Date().addingTimeInterval(8)
+        while try recovery.entries().isEmpty, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(try recovery.entries().map(\.id), [tab.recoveryID])
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView,
+                  let button = views(in: root).compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Delete Recovery Drafts" }) else {
+                XCTFail("Expected recovery deletion confirmation")
+                NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                return
+            }
+            button.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        workspace.deleteRecoveryDrafts()
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertTrue(try recovery.entries().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corrupt.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(tab.marks.count, 2)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])

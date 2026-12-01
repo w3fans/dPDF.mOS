@@ -63,6 +63,11 @@ final class DraftRecovery {
             throw DraftRecoveryError.unavailable
         }
         lock = descriptor
+        // A crash during atomic replacement can leave an incomplete staging file.
+        // Recoverable checkpoints always use the UUID.draft name.
+        for file in (try? recoveryFiles().filter(Self.isStagingFile)) ?? [] {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     deinit { close(lock) }
@@ -99,6 +104,26 @@ final class DraftRecovery {
     func status() -> String? { worker.sync { failure } }
 
     func suspendWrites() { worker.sync { generations.removeAll() } }
+
+    func discardAll() throws {
+        try worker.sync {
+            generations.removeAll()
+            let files = try recoveryFiles().filter {
+                Self.isStagingFile($0) || ($0.pathExtension == "draft" &&
+                    UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil)
+            }
+            var failure: Error?
+            for file in files {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    if failure == nil { failure = error }
+                }
+            }
+            self.failure = failure?.localizedDescription
+            if let failure { throw failure }
+        }
+    }
 
     func discard(_ id: UUID) {
         worker.sync {
@@ -227,6 +252,19 @@ final class DraftRecovery {
                                                     options: [.skipsHiddenFiles]).filter {
             $0.pathExtension == "draft" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }
+    }
+
+    private func recoveryFiles() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]).filter { url in
+            let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return attributes.isRegularFile == true || attributes.isSymbolicLink == true
+        }
+    }
+
+    private static func isStagingFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        return name.hasPrefix(".dpdf-") && name.utf8.count == 12
     }
 }
 

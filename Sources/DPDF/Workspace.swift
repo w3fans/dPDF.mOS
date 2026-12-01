@@ -782,6 +782,24 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
+    @objc func deleteRecoveryDrafts() {
+        guard !modalInProgress else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+        let alert = NSAlert()
+        alert.messageText = "Delete all recovery drafts?"
+        alert.informativeText = "This deletes local PDF checkpoints and their signature and stamp images. You can still save the work in your open tabs."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete Recovery Drafts")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            if draftRecovery == nil { draftRecovery = try DraftRecovery.local() }
+            try draftRecovery?.discardAll()
+        } catch {
+            presentError("Could not delete recovery drafts", error: error)
+        }
+    }
+
     @discardableResult
     func restoreDraft(_ id: UUID, from recovery: DraftRecovery) throws -> ReaderTab {
         let (opened, marks) = try recovery.load(id)
@@ -957,7 +975,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off
             return !modalInProgress
-        case #selector(recoverDraft): return !modalInProgress
+        case #selector(recoverDraft), #selector(deleteRecoveryDrafts): return !modalInProgress
         case #selector(openPanel): return true
         case #selector(closeDocument): return !modalInProgress
         case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true

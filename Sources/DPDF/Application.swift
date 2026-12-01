@@ -69,6 +69,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open…", to: file, action: #selector(Workspace.openPanel), key: "o", target: workspace)
         add("Recover Draft…", to: file, action: #selector(Workspace.recoverDraft), target: workspace)
         add("Automatically Back Up Draft Marks", to: file, action: #selector(Workspace.toggleDraftRecovery), target: workspace)
+        add("Delete All Recovery Drafts…", to: file, action: #selector(Workspace.deleteRecoveryDrafts), target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s", target: workspace)
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",
             modifiers: [.command, .shift], target: workspace).isAlternate = true

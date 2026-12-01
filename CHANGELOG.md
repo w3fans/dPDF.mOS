@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m14 - 2026-12-01
+
+- Add a privacy command to delete all saved recovery drafts while preserving open work. Clean up incomplete staging files when recovery starts after an interrupted write.
+
 ## 0.1.57-m13 - 2026-12-01
 
 - Back up mark drafts locally and reopen them after restarting, using the original PDF snapshot and saved mark images. An exported or deliberately discarded draft clears its checkpoint. The File menu can disable automatic backups or discard a saved draft.
