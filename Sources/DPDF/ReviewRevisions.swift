@@ -136,7 +136,7 @@ final class ReviewRevisions {
         return CGPDFDictionaryGetObject(catalog, key, &value)
     }
 
-    init(document: PDFDocument) throws {
+    init(document: PDFDocument, requireVerifiedThreads: Bool = false) throws {
         guard let catalog = document.documentRef?.catalog else { throw ReviewError.invalid }
         var string: CGPDFStringRef?
         guard CGPDFDictionaryGetString(catalog, Self.key, &string), let string,
@@ -157,11 +157,9 @@ final class ReviewRevisions {
         var items: [Managed] = []
         var locations: [RemarkLocation] = []
         var owners: [String: Int] = [:]
-        var candidates: [(PDFAnnotation, PDFPage)] = []
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
             for annotation in page.annotations {
-                candidates.append((annotation, page))
                 if let name = Self.name(of: annotation), name.hasPrefix(prefix) {
                     guard seen.insert(name).inserted else { throw ReviewError.invalid }
                     guard let remark = byName[name], annotation.type == remark.kind.annotationType else { continue }
@@ -173,12 +171,16 @@ final class ReviewRevisions {
                 }
             }
         }
-        var owned = Set(items.map { ObjectIdentifier($0.annotation) })
-        for (annotation, page) in candidates where !owned.contains(ObjectIdentifier(annotation)) {
-            if let revision = Self.revision(ofParentOf: annotation, owners: owners) {
-                items.append(Managed(annotation: annotation, page: page, revision: revision))
-                owned.insert(ObjectIdentifier(annotation))
+        do {
+            let threads = try ReviewAnnotationGraph.owned(in: document) { owners[$0] != nil }
+            let roots = Set(items.map { ObjectIdentifier($0.annotation) })
+            for item in threads where !roots.contains(ObjectIdentifier(item.annotation)) {
+                if let revision = owners[item.owner] {
+                    items.append(Managed(annotation: item.annotation, page: item.page, revision: revision))
+                }
             }
+        } catch {
+            if requireVerifiedThreads { throw error }
         }
         revisions = metadata.revisions
         state = ReviewState(current: metadata.current, visible: metadata.visible, filter: metadata.filter)
@@ -190,25 +192,6 @@ final class ReviewRevisions {
 
     private static func name(of annotation: PDFAnnotation) -> String? {
         annotation.value(forAnnotationKey: nameKey) as? String
-    }
-
-    private static func revision(ofParentOf annotation: PDFAnnotation, owners: [String: Int]) -> Int? {
-        var current = annotation
-        var visited = Set<ObjectIdentifier>()
-        for _ in 0..<64 {
-            guard visited.insert(ObjectIdentifier(current)).inserted,
-                  let parent = current.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/IRT"))
-                    ?? current.value(forAnnotationKey: .parent) else { return nil }
-            if let object = parent as? PDFAnnotation {
-                if let name = name(of: object), let revision = owners[name] { return revision }
-                current = object
-            } else if let values = parent as? NSDictionary, let name = values["/NM"] as? String {
-                return owners[name]
-            } else {
-                return nil
-            }
-        }
-        return nil
     }
 
     func apply(_ state: ReviewState, to view: PDFView) {
@@ -231,7 +214,7 @@ final class ReviewRevisions {
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing(allowReviewMetadata: true)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
-        let review = try ReviewRevisions(document: document)
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
         for item in review.annotations {
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
@@ -245,7 +228,7 @@ final class ReviewRevisions {
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.outputUnavailable
         }
-        let check = try ReviewRevisions(document: reopened)
+        let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true)
         guard check.state == state, check.count == review.count,
               check.annotations.allSatisfy({ item in
                   let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
@@ -261,7 +244,7 @@ final class ReviewRevisions {
         let document = try source.documentForEditing(allowReviewMetadata: true)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let review = try ReviewRevisions(document: document)
-        let owned = try ReviewAnnotationGraph.owned(in: document, prefix: review.workspacePrefix)
+        let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }
         // Removing the note first can leave its popup in PDFKit's saved page.
         for item in owned where item.annotation.type == "Popup" { item.page.removeAnnotation(item.annotation) }
         for item in owned where item.annotation.type != "Popup" { item.page.removeAnnotation(item.annotation) }
@@ -271,7 +254,7 @@ final class ReviewRevisions {
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount,
               !hasMetadata(in: reopened),
               (0..<reopened.pageCount).map({ annotationSignatures(on: reopened.page(at: $0)) }) == expected,
-              try ReviewAnnotationGraph.owned(in: reopened, prefix: review.workspacePrefix).isEmpty else {
+              try ReviewAnnotationGraph.owned(in: reopened, matching: { $0.hasPrefix(review.workspacePrefix) }).isEmpty else {
             throw ReviewError.outputUnavailable
         }
         try PDFSource.write(output, to: destination, protecting: protected)

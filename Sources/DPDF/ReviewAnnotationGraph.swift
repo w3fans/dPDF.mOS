@@ -6,6 +6,7 @@ enum ReviewAnnotationGraph {
     struct Owned {
         let page: PDFPage
         let annotation: PDFAnnotation
+        let owner: String
     }
 
     private struct PageNodes {
@@ -13,8 +14,8 @@ enum ReviewAnnotationGraph {
         let nodes: [CGPDFDictionaryRef]
     }
 
-    static func owned(in document: PDFDocument, prefix: String) throws -> [Owned] {
-        var roots: [CGPDFDictionaryRef] = []
+    static func owned(in document: PDFDocument, matching isOwner: (String) -> Bool) throws -> [Owned] {
+        var roots: [(CGPDFDictionaryRef, String)] = []
         var children: [CGPDFDictionaryRef: [CGPDFDictionaryRef]] = [:]
         var pages: [PageNodes] = []
         var names = Set<String>()
@@ -31,9 +32,9 @@ enum ReviewAnnotationGraph {
                     throw ReviewError.outputUnavailable
                 }
                 nodes.append(node)
-                if let name = string(in: node, key: "NM"), name.hasPrefix(prefix) {
+                if let name = string(in: node, key: "NM"), isOwner(name) {
                     guard names.insert(name).inserted else { throw ReviewError.invalid }
-                    roots.append(node)
+                    roots.append((node, name))
                 }
                 for key in ["Parent", "IRT"] {
                     var parent: CGPDFDictionaryRef?
@@ -49,17 +50,20 @@ enum ReviewAnnotationGraph {
             pages.append(PageNodes(page: page, nodes: nodes))
         }
 
-        var owned = Set<CGPDFDictionaryRef>()
+        var owned: [CGPDFDictionaryRef: String] = [:]
         var queue = roots
-        while let node = queue.popLast() {
-            if owned.insert(node).inserted {
-                guard owned.count <= 10_000 else { throw ReviewError.outputUnavailable }
-                queue.append(contentsOf: children[node] ?? [])
+        while let (node, owner) = queue.popLast() {
+            if let prior = owned[node] {
+                guard prior == owner else { throw ReviewError.invalid }
+                continue
             }
+            owned[node] = owner
+            guard owned.count <= 10_000 else { throw ReviewError.outputUnavailable }
+            queue.append(contentsOf: (children[node] ?? []).map { ($0, owner) })
         }
         let nameKey = PDFAnnotationKey(rawValue: "/NM")
         var result: [Owned] = []
-        for record in pages where record.nodes.contains(where: { owned.contains($0) }) {
+        for record in pages where record.nodes.contains(where: { owned[$0] != nil }) {
             let native = record.page.annotations
             guard native.count == record.nodes.count else { throw ReviewError.outputUnavailable }
             for (node, annotation) in zip(record.nodes, native) {
@@ -68,7 +72,9 @@ enum ReviewAnnotationGraph {
                       annotation.type == String(cString: subtype),
                       (annotation.value(forAnnotationKey: nameKey) as? String) == string(in: node, key: "NM"),
                       matchesBounds(annotation, in: node) else { throw ReviewError.outputUnavailable }
-                if owned.contains(node) { result.append(Owned(page: record.page, annotation: annotation)) }
+                if let owner = owned[node] {
+                    result.append(Owned(page: record.page, annotation: annotation, owner: owner))
+                }
             }
         }
         return result

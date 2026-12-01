@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m3 - 2026-12-01
+
+- Apply the parent review remark’s visibility to its popup and nested replies in the reader and in exported PDFs.
+
 ## 0.1.58-m2 - 2026-12-01
 
 - Export a clean PDF copy that removes the dPDF review catalog, remarks, popups, and replies while retaining unrelated annotations.

@@ -1811,7 +1811,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
-    func testCleanReviewCopyRemovesOwnedThreadAndCatalogAndKeepsForeignAnnotations() throws {
+    func testReviewCopiesFilterOrRemoveOwnedThreadsAndKeepForeignAnnotations() throws {
         let directory = try TestDirectory()
         let path = directory.file("review.pdf")
         let id = "58a7f023-3805-486d-bdb3-fcfd80e9c2ca"
@@ -1832,12 +1832,41 @@ final class ReaderTests: XCTestCase {
         ]])
         try bytes.write(to: path)
         let source = try OpenedPDF(url: path)
+        let hidden = ReviewState(current: 1, visible: false, filter: .all)
+        let review = try ReviewRevisions(document: source.document)
+        let view = PDFView()
+        view.document = source.document
+        review.apply(hidden, to: view)
+        let annotations = try XCTUnwrap(source.document.page(at: 0)?.annotations)
+        XCTAssertEqual(annotations.map(\.shouldDisplay), [false, false, false, false, true, true, true])
+        review.apply(ReviewState(current: 1, visible: true, filter: .all), to: view)
+        XCTAssertTrue(annotations.allSatisfy(\.shouldDisplay))
+
+        let filteredPath = directory.file("filtered.pdf")
+        try ReviewRevisions.writeCopy(of: source, with: hidden, to: filteredPath, protecting: [])
+        let filtered = try OpenedPDF(url: filteredPath)
+        let exported = try XCTUnwrap(filtered.document.page(at: 0)?.annotations)
+        XCTAssertEqual(exported.map(\.shouldDisplay), [false, false, false, false, true, true, true])
+        XCTAssertEqual(exported.map(\.shouldPrint), [false, false, false, false, true, true, true])
+        XCTAssertEqual(try ReviewRevisions(document: filtered.document).count, 4)
+
         let output = directory.file("clean.pdf")
         XCTAssertThrowsError(try ReviewRevisions.writeCleanCopy(of: source, to: path, protecting: []))
         try ReviewRevisions.writeCleanCopy(of: source, to: output, protecting: [])
         let clean = try OpenedPDF(url: output)
         XCTAssertFalse(ReviewRevisions.hasMetadata(in: clean.document))
         XCTAssertEqual(clean.document.page(at: 0)?.annotations.compactMap(\.contents), ["Foreign root", "Foreign reply"])
+        let cleanPage = try XCTUnwrap(clean.document.page(at: 0)?.pageRef?.dictionary)
+        var foreign: CGPDFArrayRef?
+        XCTAssertTrue(CGPDFDictionaryGetArray(cleanPage, "Annots", &foreign))
+        let foreignAnnotations = try XCTUnwrap(foreign)
+        var root: CGPDFDictionaryRef?
+        var reply: CGPDFDictionaryRef?
+        var linkedRoot: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(foreignAnnotations, 0, &root))
+        XCTAssertTrue(CGPDFArrayGetDictionary(foreignAnnotations, 1, &reply))
+        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(reply), "IRT", &linkedRoot))
+        XCTAssertEqual(try XCTUnwrap(linkedRoot), try XCTUnwrap(root))
         XCTAssertEqual(clean.document.string, source.document.string)
         XCTAssertEqual(clean.document.outlineRoot?.child(at: 0)?.label, "Last clause")
         let cleanedBytes = try Data(contentsOf: output)
