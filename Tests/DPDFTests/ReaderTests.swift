@@ -1396,7 +1396,9 @@ final class ReaderTests: XCTestCase {
         let directory = try TestDirectory()
         let path = directory.file("source.pdf")
         let donor = directory.file("donor.pdf")
-        let bytes = fixture(pages: 3, rotations: true)
+        let bytes = fixture(pages: 3, rotations: true, pageAnnotations: [[], [
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /Contents (Keep this note) >>",
+        ]], catalogEntries: " /Lang (en-GB) /PageLayout /TwoPageLeft")
         let donorBytes = fixture(pages: 2, repeats: 4)
         try bytes.write(to: path)
         try donorBytes.write(to: donor)
@@ -1429,7 +1431,21 @@ final class ReaderTests: XCTestCase {
         }
         let extracted = try edit(.extract, "2–3")
         XCTAssertEqual(extracted.pageCount, 2)
-        XCTAssertEqual(try contents(extracted, 0), try contents(opened.document, 1))
+        for (index, original) in [1, 2].enumerated() {
+            let page = try XCTUnwrap(extracted.page(at: index))
+            let sourcePage = try XCTUnwrap(opened.document.page(at: original))
+            XCTAssertEqual(try contents(extracted, index), try contents(opened.document, original))
+            XCTAssertEqual(page.bounds(for: .cropBox), sourcePage.bounds(for: .cropBox))
+            XCTAssertEqual(page.rotation, sourcePage.rotation)
+        }
+        XCTAssertEqual(extracted.page(at: 0)?.annotations.first?.contents, "Keep this note")
+        let extractedCatalog = try XCTUnwrap(extracted.documentRef?.catalog)
+        let reorderedCatalog = try XCTUnwrap(reordered.documentRef?.catalog)
+        for key in ["Lang", "PageLayout", "Outlines"] {
+            var value: CGPDFObjectRef?
+            XCTAssertFalse(CGPDFDictionaryGetObject(extractedCatalog, key, &value))
+            XCTAssertTrue(CGPDFDictionaryGetObject(reorderedCatalog, key, &value))
+        }
         let removed = try edit(.remove, "1")
         XCTAssertEqual(try contents(removed, 0), try contents(opened.document, 1))
         let incoming = [try PageInput(url: donor)]
@@ -1630,6 +1646,7 @@ final class ReaderTests: XCTestCase {
         let extracted = try edited(.extract, "1,3–4")
         XCTAssertEqual(extracted.pageCount, 3)
         XCTAssertTrue(extracted.page(at: 1)?.string?.contains("Review clause 3:") == true)
+        XCTAssertEqual(extracted.page(at: 0)?.annotations.first?.contents, note.contents)
         let removed = try edited(.remove, "1–9")
         XCTAssertEqual(removed.pageCount, 1)
         XCTAssertTrue(removed.page(at: 0)?.string?.contains("Review clause 10:") == true)

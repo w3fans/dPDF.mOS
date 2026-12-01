@@ -70,7 +70,7 @@ struct PageEdit {
         let protected = [source.source] + inputs.map(\.source) + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput)
-        let document = snapshot.document
+        var document = snapshot.document
         let assembler = source.assemblyTool
         let count = document.pageCount
 
@@ -82,18 +82,26 @@ struct PageEdit {
             guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
             if let assembler {
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
-                                              rotations: mode == .rotate ? selected : [], tool: assembler,
+                                              rotations: mode == .rotate ? selected : [],
+                                              preserveCatalog: mode != .extract, tool: assembler,
                                               to: destination, protecting: protected)
             }
-            if mode == .rotate {
+            if mode == .extract {
+                let extracted = PDFDocument()
+                for (offset, index) in selected.enumerated() {
+                    guard let page = document.page(at: index)?.copy() as? PDFPage else {
+                        throw PageEditError.outputUnavailable
+                    }
+                    extracted.insert(page, at: offset)
+                }
+                document = extracted
+            } else if mode == .rotate {
                 for index in selected {
                     guard let page = document.page(at: index) else { throw PageEditError.outputUnavailable }
                     page.rotation = (page.rotation + 90) % 360
                 }
             } else {
-                let removed = mode == .remove ? selected : IndexSet(integersIn: 0..<count).subtracting(selected)
-                guard removed.count < count else { throw PageEditError.allPagesRemoved }
-                for index in removed.reversed() { document.removePage(at: index) }
+                for index in selected.reversed() { document.removePage(at: index) }
             }
         case .reorder:
             let order = try Self.pageOrder(pages, count: count)

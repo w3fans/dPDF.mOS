@@ -8,6 +8,7 @@ enum PageAssembly {
     }
 
     static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
+                      preserveCatalog: Bool = true,
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
@@ -20,7 +21,6 @@ enum PageAssembly {
         }
         var result = temporary.appendingPathComponent("result.pdf")
         var job: [String: Any] = [
-            "inputFile": urls[0].path,
             "outputFile": result.path,
             "pages": selections.filter { !$0.pages.isEmpty }.map {
                 ["file": urls[$0.source].path, "range": range($0.pages)]
@@ -28,6 +28,11 @@ enum PageAssembly {
             "streamData": "preserve",
             "objectStreams": "preserve",
         ]
+        if preserveCatalog {
+            job["inputFile"] = urls[0].path
+        } else {
+            job["empty"] = ""
+        }
         if !rotations.isEmpty { job["rotate"] = ["+90:" + range(Array(rotations))] }
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)

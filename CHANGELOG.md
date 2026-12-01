@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m13 - 2026-12-01
+
+- Extract selected pages into a fresh PDF with their page annotations, matching Fedora's page-only export. Other page edits retain the source catalog.
+
 ## 0.1.59-m12 - 2026-12-01
 
 - Apply physical page scaling to password-protected mixed-unit PDFs with qpdf installed. Preserve encryption, the reader’s access permissions, and the original bytes in Save As.
