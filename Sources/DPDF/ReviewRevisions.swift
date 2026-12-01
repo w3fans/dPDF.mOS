@@ -167,6 +167,7 @@ final class ReviewRevisions {
     private let workspacePrefix: String
     private let originalRemarkIDs: Set<Int>
     private let sourceRemarkIDs: Set<Int>
+    private let nativeRectangles: [Int: CGRect]
     private var draft = Draft()
     private var draftAnnotations: [Managed] = []
     private var draftLocations: [RemarkLocation] = []
@@ -224,6 +225,7 @@ final class ReviewRevisions {
         var seen = Set<String>()
         var items: [Managed] = []
         var locations: [RemarkLocation] = []
+        var nativeRectangles: [Int: CGRect] = [:]
         var owners: [String: Int] = [:]
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
@@ -243,8 +245,10 @@ final class ReviewRevisions {
         do {
             let threads = try ReviewAnnotationGraph.owned(in: document) { owners[$0] != nil }
             let roots = Set(items.map { ObjectIdentifier($0.annotation) })
-            for item in threads where !roots.contains(ObjectIdentifier(item.annotation)) {
-                if let remark = byName[item.owner] {
+            for item in threads {
+                if let remark = byName[item.owner], roots.contains(ObjectIdentifier(item.annotation)) {
+                    nativeRectangles[remark.id] = item.rectangle
+                } else if let remark = byName[item.owner] {
                     items.append(Managed(annotation: item.annotation, page: item.page, revision: remark.revision,
                                          id: remark.id, isRoot: false))
                 }
@@ -256,6 +260,7 @@ final class ReviewRevisions {
         state = ReviewState(current: metadata.current, visible: metadata.visible, filter: metadata.filter)
         annotations = items
         self.locations = locations
+        self.nativeRectangles = nativeRectangles
         sourceMetadata = bytes
         workspacePrefix = prefix
         originalRemarkIDs = Set(metadata.remarks.map(\.id))
@@ -306,9 +311,7 @@ final class ReviewRevisions {
     func editRemark(_ location: RemarkLocation, replacingText text: String?, in view: PDFView) throws {
         guard visibleRemarks.contains(where: { $0.id == location.id }) else { throw ReviewError.invalidRemark }
         if let text {
-            guard text.utf8.count <= 4096,
-                  location.kind != Kind.note.annotationType || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { throw ReviewError.invalidRemark }
+            guard text.utf8.count <= 4096 else { throw ReviewError.invalidRemark }
             if text == location.text { return }
         }
         var updated = draft
@@ -507,7 +510,7 @@ final class ReviewRevisions {
         let identifiers = try PDFMark.add(marks, to: document)
         try setPrintVisibility(of: retained + generated, state: state)
         guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
-        let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount)
+        let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount, reconcile: true)
         let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.outputUnavailable
@@ -594,23 +597,31 @@ final class ReviewRevisions {
         UUID(uuidString: String(workspacePrefix.dropFirst("dpdf-review:".count).dropLast()))
     }
 
-    private func metadata(with state: ReviewState, draft: Draft, pageCount: Int) throws -> Data {
+    private func metadata(with state: ReviewState, draft: Draft, pageCount: Int, reconcile: Bool = false) throws -> Data {
         guard var metadata = try JSONSerialization.jsonObject(with: sourceMetadata) as? [String: Any] else {
             throw ReviewError.invalid
         }
         metadata["current"] = state.current
         metadata["visible"] = state.visible
-        if !draft.edits.isEmpty {
+        if reconcile || !draft.edits.isEmpty {
             guard let remarks = metadata["remarks"] as? [[String: Any]] else { throw ReviewError.invalid }
-            metadata["remarks"] = remarks.compactMap { remark -> [String: Any]? in
-                guard let id = remark["id"] as? Int, let edit = draft.edits[id] else { return remark }
-                switch edit {
-                case .remove: return nil
-                case .text(let text):
-                    var edited = remark
-                    edited["text"] = text
-                    return edited
+            let native = Dictionary(uniqueKeysWithValues: locations.map { ($0.id, $0) })
+            metadata["remarks"] = try remarks.compactMap { remark -> [String: Any]? in
+                guard let id = remark["id"] as? Int else { throw ReviewError.invalid }
+                if draft.edits[id] == .remove { return nil }
+                var edited = remark
+                if reconcile {
+                    guard let resolved = native[id] else { return nil }
+                    guard let rectangle = nativeRectangles[id] else { throw ReviewError.outputUnavailable }
+                    let cropped = rectangle.intersection(resolved.page.bounds(for: .cropBox))
+                    guard !cropped.isEmpty else { throw ReviewError.invalidRemark }
+                    let bounds = ReviewGeometry(rectangle: cropped, on: resolved.page).normalized
+                    edited["page"] = resolved.pageNumber - 1
+                    edited["text"] = resolved.text
+                    edited["bounds"] = ["x": bounds.minX, "y": bounds.minY, "width": bounds.width, "height": bounds.height]
                 }
+                if case .text(let text) = draft.edits[id] { edited["text"] = text }
+                return edited
             }
         }
         if !draft.revisions.isEmpty {

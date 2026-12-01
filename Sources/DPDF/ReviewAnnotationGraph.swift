@@ -7,6 +7,7 @@ enum ReviewAnnotationGraph {
         let page: PDFPage
         let annotation: PDFAnnotation
         let owner: String
+        let rectangle: CGRect
     }
 
     private struct PageNodes {
@@ -71,9 +72,11 @@ enum ReviewAnnotationGraph {
                 guard CGPDFDictionaryGetName(node, "Subtype", &subtype), let subtype,
                       annotation.type == String(cString: subtype),
                       (annotation.value(forAnnotationKey: nameKey) as? String) == string(in: node, key: "NM"),
-                      matchesBounds(annotation, in: node) else { throw ReviewError.outputUnavailable }
+                      let rectangle = rectangle(in: node),
+                      matchesBounds(annotation, in: rectangle, contents: string(in: node, key: "Contents"))
+                else { throw ReviewError.outputUnavailable }
                 if let owner = owned[node] {
-                    result.append(Owned(page: record.page, annotation: annotation, owner: owner))
+                    result.append(Owned(page: record.page, annotation: annotation, owner: owner, rectangle: rectangle))
                 }
             }
         }
@@ -86,23 +89,26 @@ enum ReviewAnnotationGraph {
         return CGPDFStringCopyTextString(value) as String?
     }
 
-    private static func matchesBounds(_ annotation: PDFAnnotation, in node: CGPDFDictionaryRef) -> Bool {
+    private static func rectangle(in node: CGPDFDictionaryRef) -> CGRect? {
         var rect: CGPDFArrayRef?
         guard CGPDFDictionaryGetArray(node, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4 else {
-            return false
+            return nil
         }
         var values = [CGPDFReal](repeating: 0, count: 4)
         for index in values.indices {
-            if !CGPDFArrayGetNumber(rect, index, &values[index]) { return false }
+            if !CGPDFArrayGetNumber(rect, index, &values[index]) || !values[index].isFinite { return nil }
         }
-        let expected = [min(values[0], values[2]), min(values[1], values[3]),
-                        max(values[0], values[2]), max(values[1], values[3])]
+        return CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1]).standardized
+    }
+
+    private static func matchesBounds(_ annotation: PDFAnnotation, in rect: CGRect, contents: String?) -> Bool {
         let bounds = annotation.bounds
         if annotation.type == "Text" {
             // PDFKit draws note icons at its own size, anchored at the upper left.
-            return abs(expected[0] - bounds.minX) < 0.01 && abs(expected[3] - bounds.maxY) < 0.01
-                && annotation.contents == string(in: node, key: "Contents")
+            return abs(rect.minX - bounds.minX) < 0.01 && abs(rect.maxY - bounds.maxY) < 0.01
+                && annotation.contents == contents
         }
+        let expected = [rect.minX, rect.minY, rect.maxX, rect.maxY]
         return zip(expected, [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).allSatisfy {
             abs($0.0 - $0.1) < 0.01
         }

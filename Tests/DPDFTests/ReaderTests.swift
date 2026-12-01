@@ -738,6 +738,8 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(tab.view.currentSelection?.string?.contains("Left first") == true)
         tab.fit(.page)
         workspace.window.displayIfNeeded()
+        // PDFKit queues a relayout on rotation. Keep the document view alive until it has run.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertTrue(tab.view.copyRectangularSelection(to: pasteboard))
         XCTAssertEqual(pasteboard.string(forType: .string), "Left first\nLeft second")
         XCTAssertEqual(try select(modifiers: .option), "Left first\nLeft second")
@@ -1880,7 +1882,8 @@ final class ReaderTests: XCTestCase {
          "revisions":[{"id":1,"label":"First pass"},{"id":2,"label":"Révision 2"}],
          "remarks":[
            {"id":1,"page":0,"revision":1,"kind":"note","bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"First"},
-           {"id":2,"page":0,"revision":2,"kind":"highlight","bounds":{"x":0.1,"y":0.3,"width":0.3,"height":0.05},"text":"Second"}]}
+           {"id":2,"page":0,"revision":2,"kind":"highlight","bounds":{"x":0.1,"y":0.3,"width":0.3,"height":0.05},"text":"Second"},
+           {"id":3,"page":0,"revision":2,"kind":"note","bounds":{"x":0.2,"y":0.2,"width":0.1,"height":0.1},"text":"Deleted elsewhere"}]}
         """
         let bytes = fixture(pages: 2, reviewMetadata: metadata, pageAnnotations: [
             [
@@ -1985,6 +1988,18 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(reopened.document.string, tab.opened.document.string)
         XCTAssertEqual(reopened.document.outlineRoot?.child(at: 0)?.label, "Last clause")
         XCTAssertEqual(filteredReview.visibleRemarks.first?.text, "Updated on PDF")
+        let catalog = try XCTUnwrap(reopened.document.documentRef?.catalog)
+        var stored: CGPDFStringRef?
+        XCTAssertTrue(CGPDFDictionaryGetString(catalog, "dPDFReview", &stored))
+        let encoded = try XCTUnwrap(CGPDFStringCopyTextString(try XCTUnwrap(stored))) as String
+        let model = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+        let remarks = try XCTUnwrap(model["remarks"] as? [[String: Any]])
+        XCTAssertEqual(remarks.compactMap { $0["id"] as? Int }, [1, 2])
+        XCTAssertEqual(remarks.last?["page"] as? Int, 1)
+        XCTAssertEqual(remarks.last?["text"] as? String, "Updated on PDF")
+        let updatedBounds = try XCTUnwrap(remarks.last?["bounds"] as? [String: Double])
+        XCTAssertEqual(try XCTUnwrap(updatedBounds["x"]), (50 - 18) / 576, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(updatedBounds["y"]), (770 - 685) / 748, accuracy: 0.0001)
 
         // A copy exported from an already exported PDF must remain writable.
         let all = directory.file("all-remarks.pdf")

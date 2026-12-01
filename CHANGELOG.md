@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m12 - 2026-12-01
+
+- Synchronize exported review metadata with remarks moved, edited, or deleted in another PDF viewer.
+
 ## 0.1.58-m11 - 2026-12-01
 
 - Honor custom PDF page units in Actual Size printing, including cropped and rotated pages.
