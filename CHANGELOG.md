@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m17 - 2026-12-01
+
+- Export a separate review PDF that persists the current filter or shows all revisions. The copy keeps the dPDF review catalog and sets display and print flags for owned remarks.
+
 ## 0.1.57-m16 - 2026-12-01
 
 - Navigate to visible review remarks by page, revision, or annotation text. Use each annotation’s current location and contents from the PDF.

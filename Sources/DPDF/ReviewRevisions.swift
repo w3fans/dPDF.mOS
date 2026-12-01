@@ -125,6 +125,7 @@ final class ReviewRevisions {
     private(set) var state: ReviewState
     private let annotations: [Managed]
     private let locations: [RemarkLocation]
+    private let sourceMetadata: Data
     var count: Int { annotations.count }
     var visibleRemarks: [RemarkLocation] { locations.filter { state.shows($0.revision) } }
 
@@ -141,9 +142,10 @@ final class ReviewRevisions {
               CGPDFStringGetLength(string) <= 2 * 1024 * 1024,
               let text = CGPDFStringCopyTextString(string) as String?, text.utf8.count <= 1024 * 1024,
               document.pageCount <= 100_000 else { throw ReviewError.invalid }
+        let bytes = Data(text.utf8)
         let metadata: Metadata
         do {
-            metadata = try JSONDecoder().decode(Metadata.self, from: Data(text.utf8))
+            metadata = try JSONDecoder().decode(Metadata.self, from: bytes)
             try metadata.validate()
         } catch {
             throw ReviewError.invalid
@@ -181,6 +183,7 @@ final class ReviewRevisions {
         state = ReviewState(current: metadata.current, visible: metadata.visible, filter: metadata.filter)
         annotations = items
         self.locations = locations
+        sourceMetadata = bytes
     }
 
     private static func name(of annotation: PDFAnnotation) -> String? {
@@ -219,10 +222,65 @@ final class ReviewRevisions {
         }
         for page in changed { view.annotationsChanged(on: page) }
     }
+
+    static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
+                          protecting additional: [PDFSource]) throws {
+        let protected = [source.source] + additional
+        try PDFSource.check(destination, against: protected)
+        let document = try source.documentForEditing(allowReviewMetadata: true)
+        guard document.allowsCommenting else { throw PDFMarkError.restricted }
+        let review = try ReviewRevisions(document: document)
+        for item in review.annotations {
+            let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+            let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
+            guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
+                throw ReviewError.outputUnavailable
+            }
+        }
+        guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
+        let metadata = try review.metadata(with: state)
+        let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata)
+        guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
+            throw ReviewError.outputUnavailable
+        }
+        let check = try ReviewRevisions(document: reopened)
+        guard check.state == state, check.count == review.count,
+              check.annotations.allSatisfy({ item in
+                  let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+                  return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
+              }) else { throw ReviewError.outputUnavailable }
+        try PDFSource.write(output, to: destination, protecting: protected)
+    }
+
+    private func metadata(with state: ReviewState) throws -> Data {
+        guard var metadata = try JSONSerialization.jsonObject(with: sourceMetadata) as? [String: Any] else {
+            throw ReviewError.invalid
+        }
+        metadata["current"] = state.current
+        metadata["visible"] = state.visible
+        switch state.filter {
+        case .all: metadata["filter"] = "all"
+        case .current:
+            metadata["filter"] = "current"
+            metadata["schema_version"] = 2
+        case .selected(let revisions): metadata["filter"] = ["selected": revisions]
+        }
+        let encoded = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys, .withoutEscapingSlashes])
+        guard encoded.count <= 1024 * 1024 else { throw ReviewError.outputUnavailable }
+        let validated = try JSONDecoder().decode(Metadata.self, from: encoded)
+        try validated.validate()
+        return encoded
+    }
 }
 
 enum ReviewError: LocalizedError {
     case invalid
+    case outputUnavailable
 
-    var errorDescription: String? { "This PDF contains invalid or unsupported dPDF review metadata." }
+    var errorDescription: String? {
+        switch self {
+        case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
+        case .outputUnavailable: return "dPDF could not verify the review copy."
+        }
+    }
 }

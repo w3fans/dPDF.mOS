@@ -675,15 +675,47 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func withReview(_ action: (ReaderTab, ReviewRevisions) -> Void) {
+    @objc func exportReviewCopy() {
+        withReview(errorTitle: "Could not export review copy") { tab, review in
+            let choices = NSPopUpButton()
+            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions"])
+            choices.setAccessibilityLabel("Review copy visibility")
+            choices.frame.size = choices.fittingSize
+            let alert = NSAlert()
+            alert.messageText = "Export Review Copy"
+            alert.informativeText = "Choose which remarks the copy will show. Editing a PDF can invalidate its existing digital signatures."
+            alert.accessoryView = choices
+            alert.addButton(withTitle: "Continue")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            var state = review.state
+            if choices.indexOfSelectedItem == 1 {
+                state.visible = true
+                state.filter = .all
+            }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.directoryURL = tab.opened.url.deletingLastPathComponent()
+            panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent + " review.pdf"
+            guard panel.runModal() == .OK, let destination = panel.url else { return }
+            let currentPage = tab.pageNumber
+            try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination,
+                                          protecting: tabs.map { $0.opened.source })
+            openFiles([destination])
+            active?.go(to: currentPage)
+        }
+    }
+
+    private func withReview(errorTitle: String = "Could not read review revisions",
+                            _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
         guard let tab = active, !modalInProgress, ReviewRevisions.hasMetadata(in: tab.opened.document) else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         do {
             let review = try tab.review.get()
-            action(tab, review)
+            try action(tab, review)
         } catch {
-            presentError("Could not read review revisions", error: error)
+            presentError(errorTitle, error: error)
         }
     }
 
@@ -999,7 +1031,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(reviewRevisions), #selector(goToReviewRemark):
+        case #selector(reviewRevisions), #selector(goToReviewRemark), #selector(exportReviewCopy):
             return !modalInProgress && active.map { ReviewRevisions.hasMetadata(in: $0.opened.document) } == true
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off

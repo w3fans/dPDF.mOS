@@ -1715,6 +1715,37 @@ final class ReaderTests: XCTestCase {
         try tab.opened.saveAs(copy)
         XCTAssertEqual(try Data(contentsOf: path), bytes)
         XCTAssertEqual(try Data(contentsOf: copy), bytes)
+
+        let selection = ReviewState(current: 2, visible: true, filter: .selected([2]))
+        XCTAssertThrowsError(try ReviewRevisions.writeCopy(of: tab.opened, with: selection,
+                                                           to: path, protecting: []))
+        let filtered = directory.file("filtered-review.pdf")
+        try ReviewRevisions.writeCopy(of: tab.opened, with: selection, to: filtered, protecting: [])
+        let reopened = try OpenedPDF(url: filtered)
+        let filteredReview = try ReviewRevisions(document: reopened.document)
+        XCTAssertEqual(filteredReview.state, selection)
+        XCTAssertEqual(filteredReview.revisions.map(\.label), ["First pass", "Révision 2"])
+        let filteredFirst = try XCTUnwrap(reopened.document.page(at: 0)?.annotations.first)
+        let filteredForeign = try XCTUnwrap(reopened.document.page(at: 0)?.annotations.last)
+        let filteredSecond = try XCTUnwrap(reopened.document.page(at: 1)?.annotations.first)
+        XCTAssertFalse(filteredFirst.shouldDisplay)
+        XCTAssertFalse(filteredFirst.shouldPrint)
+        XCTAssertTrue(filteredSecond.shouldDisplay)
+        XCTAssertTrue(filteredSecond.shouldPrint)
+        XCTAssertEqual(filteredForeign.contents, "Foreign")
+        XCTAssertEqual(filteredForeign.value(forAnnotationKey: flags) as? NSNumber, foreignFlags)
+        XCTAssertEqual(reopened.document.string, tab.opened.document.string)
+        XCTAssertEqual(reopened.document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        XCTAssertEqual(filteredReview.visibleRemarks.first?.text, "Updated on PDF")
+
+        // A copy exported from an already exported PDF must remain writable.
+        let all = directory.file("all-remarks.pdf")
+        let allState = ReviewState(current: 2, visible: true, filter: .all)
+        try ReviewRevisions.writeCopy(of: reopened, with: allState, to: all, protecting: [tab.opened.source])
+        let openedAll = try OpenedPDF(url: all)
+        XCTAssertEqual(try ReviewRevisions(document: openedAll.document).state, allState)
+        XCTAssertTrue(openedAll.document.page(at: 0)?.annotations.first?.shouldDisplay == true)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {

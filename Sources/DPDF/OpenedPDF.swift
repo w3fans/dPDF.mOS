@@ -42,13 +42,14 @@ final class OpenedPDF {
         return copy
     }
 
-    func documentForEditing() throws -> PDFDocument {
+    func documentForEditing(allowReviewMetadata: Bool = false) throws -> PDFDocument {
         guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
         guard !copy.isEncrypted, !copy.isLocked, copy.allowsDocumentAssembly else {
             throw PageEditError.restricted
         }
         var review: CGPDFObjectRef?
-        if let catalog = copy.documentRef?.catalog, CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {
+        if !allowReviewMetadata, let catalog = copy.documentRef?.catalog,
+           CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {
             throw PageEditError.reviewMetadata
         }
         return copy
