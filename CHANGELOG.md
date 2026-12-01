@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m17 - 2026-12-01
+
+- Edit a draft signature or stamp directly in the reader with millimetre dimensions, 0–100 percent opacity, aspect lock, Reset Size, Remove, Undo and Redo. Draft recovery preserves the locked ratio and original dimensions. Escape also cancels an active drag.
+
 ## 0.1.59-m16 - 2026-12-01
 
 - Place a prepared signature or stamp directly on any page from Marks Studio. Click the reader page to create a selected, undoable draft at the prepared size, or press Escape to cancel.

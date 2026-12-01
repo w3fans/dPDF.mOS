@@ -2529,10 +2529,10 @@ final class ReaderTests: XCTestCase {
         let displaced = CGPoint(x: selected.x - 20, y: selected.y + 20)
         try workspace.window.sendEvent(mouse(.leftMouseDown, at: selected))
         try workspace.window.sendEvent(mouse(.leftMouseDragged, at: displaced))
-        try tab.view.keyDown(with: key("\u{001b}", 53))
+        try workspace.window.sendEvent(key("\u{001b}", 53))
         try workspace.window.sendEvent(mouse(.leftMouseUp, at: displaced))
         XCTAssertEqual(tab.marks.first?.bounds, resized.bounds)
-        XCTAssertNil(tab.view.selectedDraft)
+        XCTAssertEqual(tab.view.selectedDraft, resized.id)
         try drag(from: selected, to: selected)
         try tab.view.keyDown(with: key("\u{007f}", 51))
         XCTAssertTrue(tab.marks.isEmpty)
@@ -2544,6 +2544,108 @@ final class ReaderTests: XCTestCase {
         let annotation = try XCTUnwrap(reopened.document.page(at: 1)?.annotations.first)
         XCTAssertEqual(annotation.bounds.height * 2 * 25.4 / 72, 39, accuracy: 0.1)
         XCTAssertEqual(annotation.bounds.width * 2 * 25.4 / 72, 30, accuracy: 0.1)
+    }
+
+    func testInlineMarkControlsApplyUndoResetAndRecoverCustomAspectRatio() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("source.pdf")
+        let other = directory.file("other.pdf")
+        let bytes = fixture(pages: 2, rotations: true, userUnit: 2)
+        try bytes.write(to: path)
+        try fixture(pages: 1).write(to: other)
+
+        let recovery = try DraftRecovery(root: directory.file("recovery"))
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        workspace.openFiles([path, other])
+        defer { workspace.window.orderOut(nil) }
+        workspace.window.setContentSize(workspace.window.contentMinSize)
+        let tab = try XCTUnwrap(workspace.tabs.first)
+        let otherTab = try XCTUnwrap(workspace.tabs.last)
+        workspace.select(tab)
+        let document = try tab.opened.documentForAnnotationPreview()
+        let sourcePage = try XCTUnwrap(document.page(at: 1))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let stamp = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 30,
+                            heightMM: 20, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(stamp, pageIndex: 1, sourcePage: sourcePage, protecting: [])
+        let id = try XCTUnwrap(tab.marks.first?.id)
+        tab.view.selectDraft(id)
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let root = try XCTUnwrap(workspace.window.contentView)
+        root.layoutSubtreeIfNeeded()
+        let bar = try XCTUnwrap(views(in: root).compactMap { $0 as? MarkEditBar }.first)
+        func field(_ label: String) throws -> NSTextField {
+            try XCTUnwrap(views(in: bar).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label })
+        }
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(views(in: bar).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let width = try field("Draft mark width in millimetres")
+        let height = try field("Draft mark height in millimetres")
+        let opacity = try field("Draft mark opacity percentage")
+        let apply = try button("Apply")
+        let undo = try button("Undo")
+        let redo = try button("Redo")
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertTrue(bar.bounds.contains(bar.convert(redo.bounds, from: redo)))
+
+        width.stringValue = "48"
+        height.stringValue = "12"
+        opacity.stringValue = "0"
+        apply.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 48, height: 12))
+        XCTAssertEqual(tab.marks.first?.placement.mark.opacity, 0)
+        undo.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, stamp.sizeMM)
+        redo.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 48, height: 12))
+
+        try button("Lock Ratio").performClick(nil)
+        height.stringValue = "16"
+        height.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: height))
+        XCTAssertEqual(width.doubleValue, 64)
+        opacity.stringValue = "60"
+        apply.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
+        XCTAssertTrue(tab.marks.first?.placement.mark.isAspectLocked == true)
+        try button("Reset Size").performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, stamp.sizeMM)
+        XCTAssertEqual(tab.marks.first?.placement.mark.opacity, 0.6)
+        undo.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
+
+        width.stringValue = "9999"
+        apply.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
+        workspace.select(otherTab)
+        XCTAssertTrue(bar.isHidden)
+        workspace.select(tab)
+        XCTAssertEqual(width.doubleValue, 64)
+        try button("Remove").performClick(nil)
+        XCTAssertTrue(tab.marks.isEmpty)
+        undo.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.id, id)
+        let deadline = Date().addingTimeInterval(6)
+        while try recovery.entries().isEmpty, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let recovered = try XCTUnwrap(recovery.load(tab.recoveryID).1.first?.0.mark)
+        XCTAssertEqual(recovered.defaultSizeMM, stamp.sizeMM)
+        XCTAssertEqual(recovered.sizeMM, CGSize(width: 64, height: 16))
+        XCTAssertTrue(recovered.isAspectLocked)
+
+        let output = directory.file("resized.pdf")
+        try workspace.writeMarkedCopy(of: tab, to: output)
+        let exported = try OpenedPDF(url: output)
+        let annotation = try XCTUnwrap(exported.document.page(at: 1)?.annotations.first)
+        XCTAssertEqual(annotation.bounds.width, 16 * 72 / 25.4 / 2, accuracy: 0.01)
+        XCTAssertEqual(annotation.bounds.height, 64 * 72 / 25.4 / 2, accuracy: 0.01)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
     func testDraftRecoveryReopensCapturedPDFWhenOriginalChanges() throws {

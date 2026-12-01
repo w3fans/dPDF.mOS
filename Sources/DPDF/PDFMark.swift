@@ -13,7 +13,7 @@ enum PDFMarkError: LocalizedError {
         switch self {
         case .restricted: return "This PDF does not allow annotations."
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
-        case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 1 to 100 percent."
+        case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 0 to 100 percent."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
         case .draftsRequireExport: return "Export the PDF drafts before printing or editing pages."
         case .draftsTooLarge: return "The draft image limit is 64 MiB per document. Export the current draft or use a smaller image."
@@ -30,6 +30,14 @@ struct PDFMark {
     let opacity: CGFloat
     // Position in the displayed crop box, measured from its lower left.
     let center: CGPoint
+    var aspectLocked: Bool? = nil
+    var defaultSizeMM: CGSize? = nil
+
+    var sizeMM: CGSize {
+        CGSize(width: widthMM, height: heightMM ?? widthMM * Double(image.height) / Double(image.width))
+    }
+
+    var isAspectLocked: Bool { aspectLocked ?? (heightMM == nil) }
 
     static func pageSizeMM(on page: PDFPage, rotation: Int? = nil) -> CGSize {
         let crop = page.bounds(for: .cropBox)
@@ -45,11 +53,12 @@ struct PDFMark {
 
     func placement(on page: PDFPage, rotation: Int? = nil) throws -> CGRect {
         let area = Self.pageSizeMM(on: page, rotation: rotation)
-        let width = widthMM
-        let height = heightMM.map { CGFloat($0) } ?? width * CGFloat(image.height) / CGFloat(image.width)
+        let size = sizeMM
+        let width = size.width
+        let height = size.height
         guard width.isFinite, height.isFinite, width > 0, height > 0,
               area.width.isFinite, area.height.isFinite, width <= area.width, height <= area.height,
-              (0.01...1).contains(opacity), (0...1).contains(center.x), (0...1).contains(center.y) else {
+              (0...1).contains(opacity), (0...1).contains(center.x), (0...1).contains(center.y) else {
             throw PDFMarkError.invalidPlacement
         }
         let x = min(max(center.x * area.width - width / 2, 0), area.width - width)
@@ -123,7 +132,7 @@ struct PDFMark {
 
     func positioned(at point: CGPoint, width: CGFloat? = nil, height: Double? = nil) -> PDFMark {
         PDFMark(image: image, label: label, widthMM: width ?? widthMM, heightMM: height ?? heightMM,
-                opacity: opacity, center: point)
+                opacity: opacity, center: point, aspectLocked: aspectLocked, defaultSizeMM: defaultSizeMM)
     }
 
     static func normalizedPoint(_ point: CGPoint, in crop: CGRect, rotation: Int) -> CGPoint {

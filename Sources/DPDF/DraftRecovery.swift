@@ -21,6 +21,8 @@ private struct DraftArchiveHeader: Codable {
         let label: String
         let widthMM: Double
         let heightMM: Double?
+        let aspectLocked: Bool?
+        let defaultSizeMM: CGSize?
         let opacity: Double
         let center: CGPoint
         let sources: [PDFSource]
@@ -169,8 +171,12 @@ final class DraftRecovery {
                     let cost = image.bytesPerRow * image.height
                     guard cost <= Self.imageLimit - decodedBytes else { throw DraftRecoveryError.tooLarge }
                     decodedBytes += cost
+                    let defaultSize = info.defaultSizeMM.flatMap { size in
+                        size.width.isFinite && size.width > 0 && size.height.isFinite && size.height > 0 ? size : nil
+                    }
                     let mark = PDFMark(image: image, label: info.label, widthMM: info.widthMM,
-                                       heightMM: info.heightMM, opacity: info.opacity, center: info.center)
+                                       heightMM: info.heightMM, opacity: info.opacity, center: info.center,
+                                       aspectLocked: info.aspectLocked, defaultSizeMM: defaultSize)
                     return (PlacedPDFMark(mark: mark, pageIndex: info.pageIndex), info.sources)
                 }
                 let review = try header.reviewLength.map { try read(handle, count: $0) }
@@ -200,7 +206,8 @@ final class DraftRecovery {
             guard data.length > 0, data.length <= Self.imageLimit - images.count else { throw DraftRecoveryError.tooLarge }
             images.append(data as Data)
             records.append(.init(pageIndex: item.pageIndex, label: mark.label, widthMM: mark.widthMM,
-                                 heightMM: mark.heightMM, opacity: mark.opacity, center: mark.center,
+                                 heightMM: mark.heightMM, aspectLocked: mark.aspectLocked, defaultSizeMM: mark.defaultSizeMM,
+                                 opacity: mark.opacity, center: mark.center,
                                  sources: draft.sources, imageLength: data.length))
         }
         let header = DraftArchiveHeader(version: review == nil ? 1 : 2, url: url, source: source,

@@ -116,7 +116,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
                 alert.informativeText = "Wait for the cleaned preview."
                 continue
             }
-            alert.informativeText = "Enter dimensions that fit, opacity from 1 to 100, and positions from 0 to 100."
+            alert.informativeText = "Enter dimensions that fit, opacity from 0 to 100, and positions from 0 to 100."
         }
     }
 
@@ -154,7 +154,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         width.stringValue = String(editing.map { Double($0.widthMM) } ?? saved?.widthMM ?? 40)
         let defaultHeight = editing == nil ? saved?.heightMM : editing?.heightMM
         if let savedHeight = defaultHeight {
-            lockAspect.state = .off
+            lockAspect.state = editing?.isAspectLocked == true ? .on : .off
             height.stringValue = String(savedHeight)
         } else {
             lockAspect.state = .on
@@ -164,6 +164,9 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     private var imageRatio: Double {
+        if let editing, editing.isAspectLocked, editing.heightMM != nil {
+            return editing.sizeMM.height / editing.sizeMM.width
+        }
         let current = prepared ?? image
         return Double(current.height) / Double(current.width)
     }
@@ -238,12 +241,15 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         guard numbers.count == 3 else { return nil }
         return PDFMark(image: prepared, label: kind.titleOfSelectedItem ?? "Mark", widthMM: size.width,
                        heightMM: size.height, opacity: numbers[0] / 100,
-                       center: CGPoint(x: numbers[1] / 100, y: 1 - numbers[2] / 100))
+                       center: CGPoint(x: numbers[1] / 100, y: 1 - numbers[2] / 100),
+                       aspectLocked: lockAspect.state == .on)
     }
 
     private func dimensions() -> (width: Double, height: Double?)? {
         guard let w = decimalValue(width), w.isFinite, w > 0 else { return nil }
-        if lockAspect.state == .on { return (w, nil) }
+        if lockAspect.state == .on {
+            return (w, editing?.isAspectLocked == true && editing?.heightMM != nil ? w * imageRatio : nil)
+        }
         guard let h = decimalValue(height), h.isFinite, h > 0 else { return nil }
         return (w, h)
     }

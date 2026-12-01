@@ -20,7 +20,7 @@ struct SavedMark: Codable {
         !name.isEmpty && name.count <= 80 && Self.kinds.contains(kind)
             && widthMM.isFinite && widthMM > 0
             && (heightMM.map { $0.isFinite && $0 > 0 } ?? true)
-            && (0.01...1).contains(opacity)
+            && (0...1).contains(opacity)
     }
 }
 

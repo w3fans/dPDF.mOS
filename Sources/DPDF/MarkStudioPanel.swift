@@ -67,7 +67,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
             let response = alert.runModal()
             if response == .alertSecondButtonReturn || response.rawValue < 0 { return nil }
             guard let (settings, preview) = prepared, let mark = fields.mark(image: preview) else {
-                alert.informativeText = "Wait for the cleaned preview and enter positive dimensions and opacity from 1 to 100."
+                alert.informativeText = "Wait for the cleaned preview and enter positive dimensions and opacity from 0 to 100."
                 continue
             }
             do {
@@ -243,7 +243,7 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
 
     func mark(image: CGImage) -> PDFMark? {
         guard let width = number(width), width > 0, let opacity = number(opacity),
-              (1...100).contains(opacity), let label = kind.titleOfSelectedItem else { return nil }
+              (0...100).contains(opacity), let label = kind.titleOfSelectedItem else { return nil }
         let independentHeight = lock.state == .off ? number(height) : nil
         if lock.state == .off, !(independentHeight.map { $0 > 0 } ?? false) { return nil }
         return PDFMark(image: image, label: label, widthMM: width, heightMM: independentHeight,

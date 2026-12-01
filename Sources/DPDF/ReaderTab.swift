@@ -68,6 +68,8 @@ final class ReaderTab {
         guard marks.indices.contains(index) else { throw PDFMarkError.invalidPlacement }
         let previous = marks[index]
         var updated = marks
+        var mark = mark
+        mark.defaultSizeMM = previous.placement.mark.defaultSizeMM ?? previous.placement.mark.sizeMM
         var replacement = try makeDraft(mark, pageIndex: previous.placement.pageIndex, sourcePage: sourcePage,
                                         protecting: previous.sources)
         replacement.id = previous.id
@@ -84,6 +86,8 @@ final class ReaderTab {
 
     private func makeDraft(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage,
                            protecting sources: [PDFSource]) throws -> DraftMark {
+        var mark = mark
+        if mark.defaultSizeMM == nil { mark.defaultSizeMM = mark.sizeMM }
         let page = opened.presentationUnits.isEmpty ? sourcePage : opened.document.page(at: pageIndex) ?? sourcePage
         let (bounds, rotation) = try mark.pageGeometry(on: page, rotation: sourcePage.rotation)
         return DraftMark(placement: PlacedPDFMark(mark: mark, pageIndex: pageIndex),
@@ -330,6 +334,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     var didRequestPage: ((Int) -> Void)?
     var didCommitDraft: ((DraftMark) -> Void)?
     var didRemoveDraft: ((UUID) -> Void)?
+    var didSelectDraft: (() -> Void)?
     private(set) var selectedDraft: UUID?
     private var draftsByPage: [Int: [DraftMark]] = [:]
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
@@ -462,11 +467,19 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     func selectDraft(_ id: UUID?) {
+        guard id != selectedDraft else { return }
         selectedDraft = id
         for overlay in draftOverlays.values {
             if id == nil { overlay.cancelDrag() }
             overlay.needsDisplay = true
         }
+        didSelectDraft?()
+    }
+
+    func cancelDraftDrag() -> Bool {
+        guard let trackingOverlay, trackingOverlay.cancelDrag() else { return false }
+        self.trackingOverlay = nil
+        return true
     }
 
     func handleDraftEvent(_ event: NSEvent) -> Bool {
@@ -646,12 +659,12 @@ private final class DraftPageOverlay: NSView {
         let updated: PDFMark
         if drag.resizing {
             let area = PDFMark.pageSizeMM(on: page, rotation: drag.draft.rotation)
-            let ratio = original.heightMM == nil ? Double(original.image.height) / Double(original.image.width) : nil
+            let ratio = original.isAspectLocked ? Double(original.sizeMM.height / original.sizeMM.width) : nil
             let pointer = CGPoint(x: frame.maxX + dx, y: frame.maxY + dy)
             let size = PDFMark.resized(from: frame, to: pointer, area: area, ratio: ratio)
             updated = original.positioned(at: CGPoint(x: frame.minX + size.width / (2 * area.width),
                                                       y: frame.minY + size.height / (2 * area.height)),
-                                          width: size.width, height: ratio == nil ? Double(size.height) : nil)
+                                          width: size.width, height: original.heightMM != nil ? Double(size.height) : nil)
         } else {
             let center = CGPoint(x: min(1 - frame.width / 2, max(frame.width / 2, frame.midX + dx)),
                                  y: min(1 - frame.height / 2, max(frame.height / 2, frame.midY + dy)))
@@ -671,11 +684,13 @@ private final class DraftPageOverlay: NSView {
         if let updated, updated.bounds != previous { reader?.didCommitDraft?(updated) }
     }
 
-    func cancelDrag() {
-        guard drag != nil || candidate != nil else { return }
+    @discardableResult
+    func cancelDrag() -> Bool {
+        guard drag != nil || candidate != nil else { return false }
         drag = nil
         candidate = nil
         needsDisplay = true
+        return true
     }
 
     private func localPoint(_ point: CGPoint) -> CGPoint {

@@ -52,6 +52,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let reviewSidebar = ReviewSidebar(frame: .zero)
     private let searchBar = NSStackView()
     private let pageGestureHint = NSTextField(labelWithString: "")
+    private let markEditBar = MarkEditBar(frame: .zero)
     let searchField = NSSearchField()
     private let searchStatus = NSTextField(labelWithString: "")
     let pageField = NSTextField()
@@ -179,6 +180,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let placementRow = row([pageGestureHint, spacer()])
         placementRow.isHidden = true
         addRow(placementRow, to: root)
+        configureMarkEditBar()
+        addRow(markEditBar, to: root)
 
         reader.distribution = .fill
         reader.orientation = .horizontal
@@ -271,6 +274,37 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
+    private func configureMarkEditBar() {
+        markEditBar.didApply = { [weak self] size, opacity, locked in
+            try self?.resizeSelectedMark(to: size, opacity: opacity, locked: locked)
+        }
+        markEditBar.didRemove = { [weak self] in
+            self?.changeDraft { tab in
+                if let index = tab.marks.firstIndex(where: { $0.id == tab.view.selectedDraft }) {
+                    tab.removeMark(at: index)
+                }
+            }
+        }
+        markEditBar.didUndo = { [weak self] in self?.undoMark() }
+        markEditBar.didRedo = { [weak self] in self?.redoMark() }
+    }
+
+    private func resizeSelectedMark(to size: CGSize, opacity: Double, locked: Bool) throws {
+        guard let tab = active, !modalInProgress, activeSaves == 0,
+              let index = tab.marks.firstIndex(where: { $0.id == tab.view.selectedDraft }) else { return }
+        let placement = tab.marks[index].placement
+        let original = placement.mark
+        guard size != original.sizeMM || opacity != original.opacity || locked != original.isAspectLocked else { return }
+        let source = try tab.opened.documentForAnnotationPreview()
+        guard let page = source.page(at: placement.pageIndex) else { throw PDFMarkError.invalidPlacement }
+        let replacement = PDFMark(image: original.image, label: original.label, widthMM: size.width,
+                                  heightMM: size.height, opacity: opacity, center: original.center,
+                                  aspectLocked: locked)
+        try tab.replaceMark(at: index, with: replacement, sourcePage: page)
+        rebuildTabs()
+        refreshControls()
+    }
+
     func openFiles(_ urls: [URL]) {
         pendingFiles.append(contentsOf: urls)
         show()
@@ -302,7 +336,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tab.didChangeDraft = { [weak self, weak tab] in
             guard let self, let tab else { return }
             self.checkpoint(tab)
-            if self.active === tab { self.refreshReviewSidebar() }
+            if self.active === tab {
+                self.refreshReviewSidebar()
+                self.refreshMarkEditBar()
+            }
         }
         tab.search.didUpdate = { [weak self, weak tab] selection in
             guard let self, let tab, active === tab else { return }
@@ -313,6 +350,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tab.view.registerForDraggedTypes([.fileURL])
         tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
         tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
+        tab.view.didSelectDraft = { [weak self, weak tab] in
+            if let self, self.active === tab { self.refreshMarkEditBar() }
+        }
         tab.view.didCommitDraft = { [weak tab, weak self] draft in
             guard let self, let tab, !self.modalInProgress else { return }
             tab.commitReaderEdit(draft)
@@ -1485,11 +1525,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tabStrip.isHidden = !hasDocument
         searchBar.isHidden = !hasDocument || !searchVisible
         refreshReviewSidebar()
+        refreshMarkEditBar()
         if let active {
             layoutMenu.selectItem(at: Self.layoutModes.firstIndex(of: active.view.displayMode) ?? 1)
         }
         refreshPageAndScale()
         refreshFind()
+    }
+
+    private func refreshMarkEditBar() {
+        let mark = active.flatMap { tab in tab.marks.first(where: { $0.id == tab.view.selectedDraft }) }
+        markEditBar.show(mark, hasMarks: active?.marks.isEmpty == false,
+                         canUndo: active?.canUndoMark == true, canRedo: active?.canRedoMark == true,
+                         isBusy: activeSaves > 0)
     }
 
     private func refreshPageAndScale() {
@@ -1613,7 +1661,8 @@ final class ReaderWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if attachedSheet == nil, let workspace {
-            if event.type == .keyDown, event.keyCode == 53, workspace.cancelPageGesture() { return }
+            if event.type == .keyDown, event.keyCode == 53,
+               workspace.cancelPageGesture() || workspace.active?.view.cancelDraftDrag() == true { return }
             if workspace.active?.view.handlePageGesture(event) == true { return }
         }
         if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }
