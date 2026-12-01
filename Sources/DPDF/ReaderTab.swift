@@ -26,7 +26,8 @@ final class ReaderTab {
     let search: DocumentSearch
     var savedCopy: URL?
     private(set) lazy var review = Result {
-        let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID())
+        let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
+                                         presentationUnits: opened.presentationUnits)
         observeReview(review)
         return review
     }
@@ -53,7 +54,7 @@ final class ReaderTab {
     }
 
     func restoreReview(_ checkpoint: Data) throws {
-        let restored = try ReviewRevisions.restoreCheckpoint(checkpoint, in: view)
+        let restored = try ReviewRevisions.restoreCheckpoint(checkpoint, in: view, presentationUnits: opened.presentationUnits)
         observeReview(restored)
         review = .success(restored)
     }
@@ -83,7 +84,8 @@ final class ReaderTab {
 
     private func makeDraft(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage,
                            protecting sources: [PDFSource]) throws -> DraftMark {
-        let (bounds, rotation) = try mark.pageGeometry(on: sourcePage)
+        let page = opened.presentationUnits.isEmpty ? sourcePage : opened.document.page(at: pageIndex) ?? sourcePage
+        let (bounds, rotation) = try mark.pageGeometry(on: page, rotation: sourcePage.rotation)
         return DraftMark(placement: PlacedPDFMark(mark: mark, pageIndex: pageIndex),
                          sources: sources, bounds: bounds, rotation: rotation)
     }
@@ -161,6 +163,7 @@ final class ReaderTab {
     }
 
     init(_ opened: OpenedPDF, recoveryID: UUID = UUID()) {
+        opened.prepareReaderPresentation()
         self.opened = opened
         self.recoveryID = recoveryID
         self.search = DocumentSearch(document: opened.document)
@@ -242,21 +245,15 @@ final class ReaderTab {
 
     private var zoomUnit: CGFloat {
         guard let page = view.currentPage else { return 1 }
-        let unit = Self.userUnit(of: page.pageRef)
+        let unit = PhysicalPDF.unit(of: page.pageRef)
         if view.displayMode == .singlePage { return unit }
         if let uniformUnit { return uniformUnit }
         guard unit != 1, let document = opened.document.documentRef else { return 1 }
         let uniform = (0..<document.numberOfPages).allSatisfy {
-            Self.userUnit(of: document.page(at: $0 + 1)) == unit
+            PhysicalPDF.unit(of: document.page(at: $0 + 1)) == unit
         }
         uniformUnit = uniform ? unit : 1
         return uniformUnit ?? 1
-    }
-
-    private static func userUnit(of page: CGPDFPage?) -> CGFloat {
-        var value: CGPDFReal = 1
-        if let dictionary = page?.dictionary { _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &value) }
-        return value.isFinite && value * 0.1 > 0 && value <= 75_000 ? value : 1
     }
 
     private func updateZoomLimits(for unit: CGFloat) {

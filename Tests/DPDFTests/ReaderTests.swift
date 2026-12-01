@@ -1022,16 +1022,15 @@ final class ReaderTests: XCTestCase {
             let page = try XCTUnwrap(tab.view.currentPage)
             let box = tab.view.convert(page.bounds(for: .cropBox), from: page)
             XCTAssertEqual(tab.zoomFactor, 1, accuracy: 0.001)
-            XCTAssertEqual(tab.view.scaleFactor, unit, accuracy: 0.001)
             XCTAssertEqual(box.width, (page.rotation == 90 ? 748 : 576) * unit, accuracy: 0.1)
             XCTAssertEqual(box.height, (page.rotation == 90 ? 576 : 748) * unit, accuracy: 0.1)
         }
         workspace.zoomField.stringValue = "150%"
         workspace.enterZoom()
-        XCTAssertEqual(tab.view.scaleFactor, 3, accuracy: 0.001)
+        XCTAssertEqual(tab.zoomFactor, 1.5, accuracy: 0.001)
         tab.go(to: 1)
         XCTAssertEqual(workspace.zoomField.stringValue, "150%")
-        XCTAssertEqual(tab.view.scaleFactor, 0.75, accuracy: 0.001)
+        XCTAssertEqual(tab.zoomFactor, 1.5, accuracy: 0.001)
         XCTAssertEqual(try Data(contentsOf: path), bytes)
 
         let uniform = directory.file("uniform-units.pdf")
@@ -1048,6 +1047,75 @@ final class ReaderTests: XCTestCase {
         }
         spread.setLayout(.singlePageContinuous)
         XCTAssertEqual(spread.view.scaleFactor, 2, accuracy: 0.001)
+    }
+
+    func testMixedPhysicalPDFKeepsNativeLayoutTextLinksAndOriginalEditCoordinates() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let path = directory.file("mixed-physical.pdf")
+        let bytes = fixture(pages: 3, rotations: true, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Link /Rect [45 500 115 525] /Dest [8 0 R /XYZ 72 600 null] >>",
+        ]], physicalUnits: [0.5, 1, 2])
+        try bytes.write(to: path)
+        let opened = try OpenedPDF(url: path, protectedPDFTool: qpdfTool())
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        workspace.show()
+        let tab = try workspace.addTab(opened)
+        XCTAssertEqual(opened.presentationUnits, [0.5, 1, 2])
+        for layout: PDFDisplayMode in [.singlePageContinuous, .twoUp] {
+            tab.setLayout(layout)
+            workspace.actualSize()
+            XCTAssertEqual(tab.view.scaleFactor, 1, accuracy: 0.001)
+            for (index, unit) in [0.5, 1.0, 2.0].enumerated() {
+                let page = try XCTUnwrap(opened.document.page(at: index))
+                let box = tab.view.convert(page.bounds(for: .cropBox), from: page)
+                XCTAssertEqual(box.width, (page.rotation == 90 ? 748 : 576) * unit, accuracy: 0.1)
+                XCTAssertEqual(box.height, (page.rotation == 90 ? 576 : 748) * unit, accuracy: 0.1)
+            }
+        }
+        let original = try XCTUnwrap(PDFDocument(data: bytes))
+        func textWidth(_ document: PDFDocument, page: Int) throws -> CGFloat {
+            let selection = try XCTUnwrap(document.findString("clause \(page + 1)").first)
+            let bounds = selection.bounds(for: try XCTUnwrap(document.page(at: page)))
+            return max(bounds.width, bounds.height)
+        }
+        XCTAssertEqual(try textWidth(opened.document, page: 0), try textWidth(original, page: 0) * 0.5, accuracy: 0.1)
+        XCTAssertEqual(try textWidth(opened.document, page: 2), try textWidth(original, page: 2) * 2, accuracy: 0.1)
+        let link = try XCTUnwrap(opened.document.page(at: 0)?.annotations.first)
+        let target = try XCTUnwrap(link.destination)
+        XCTAssertEqual(target.page, opened.document.page(at: 2))
+        XCTAssertEqual(target.point, CGPoint(x: 144, y: 1200))
+        XCTAssertEqual(link.bounds.minX, 22.5, accuracy: 0.01)
+
+        let rawPage = try XCTUnwrap(original.page(at: 2))
+        let displayPage = try XCTUnwrap(opened.document.page(at: 2))
+        let review = try tab.review.get()
+        let rectangle = CGRect(x: 200, y: 750, width: 140, height: 24)
+        try review.addRemark(kind: .highlight, text: "Mixed units", rectangle: rectangle, on: displayPage, to: tab.view)
+        XCTAssertEqual(displayPage.annotations.first?.bounds, rectangle)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29, heightMM: 20,
+                           opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(mark, pageIndex: 2, sourcePage: rawPage, protecting: [])
+        let rawMark = try mark.pageGeometry(on: rawPage).bounds
+        let displayMark = try XCTUnwrap(tab.marks.first)
+        XCTAssertEqual(displayMark.bounds.width, rawMark.width * 2, accuracy: 0.01)
+        let copy = directory.file("edited.pdf")
+        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: copy)
+        let result = try XCTUnwrap(PDFDocument(url: copy))
+        let exported = try XCTUnwrap(result.page(at: 2))
+        XCTAssertEqual(exported.annotations.first?.bounds, rectangle.applying(.init(scaleX: 0.5, y: 0.5)))
+        XCTAssertEqual(try XCTUnwrap(exported.annotations.last).bounds.width, rawMark.width, accuracy: 0.1)
+        var sourceUnit: CGPDFReal = 0
+        XCTAssertTrue(CGPDFDictionaryGetNumber(try XCTUnwrap(exported.pageRef?.dictionary), "UserUnit", &sourceUnit))
+        XCTAssertEqual(sourceUnit, 2)
+        let saved = directory.file("ordinary-copy.pdf")
+        try opened.saveAs(saved)
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        XCTAssertEqual(try Data(contentsOf: saved), bytes)
     }
 
     func testNativeReaderKeepsThePointerAndReadingAnchorAcrossZoomLayoutAndRotation() throws {

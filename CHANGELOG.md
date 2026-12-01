@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m11 - 2026-12-01
+
+- Display mixed-unit pages at their physical sizes in Continuous and Two Pages with qpdf installed. Keep text, internal links, and edit coordinates aligned.
+
 ## 0.1.59-m10 - 2026-12-01
 
 - Ask before exporting page edits, signatures, stamps, or remarks from a PDF containing existing digital signatures.

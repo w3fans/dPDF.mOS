@@ -4,7 +4,9 @@ import PDFKit
 
 final class OpenedPDF {
     let url: URL
-    let document: PDFDocument
+    private(set) var document: PDFDocument
+    private(set) var presentationUnits: [CGFloat] = []
+    private var attemptedPresentation = false
     let snapshot: Data
     let source: PDFSource
     private var password: String?
@@ -35,6 +37,16 @@ final class OpenedPDF {
         guard document.unlock(withPassword: value) else { return false }
         password = value
         return true
+    }
+
+    func prepareReaderPresentation() {
+        guard !attemptedPresentation else { return }
+        attemptedPresentation = true
+        guard let tool = assemblyTool, let prepared = try? PhysicalPDF.prepare(snapshot, document: document, tool: tool) else {
+            return
+        }
+        document = prepared.0
+        presentationUnits = prepared.1
     }
 
     private func unlockedSnapshot() throws -> PDFDocument {

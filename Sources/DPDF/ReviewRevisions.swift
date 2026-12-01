@@ -168,6 +168,7 @@ final class ReviewRevisions {
     private let originalRemarkIDs: Set<Int>
     private let sourceRemarkIDs: Set<Int>
     private let nativeRectangles: [Int: CGRect]
+    private let presentationUnits: [CGFloat]
     private var draft = Draft()
     private var draftAnnotations: [Managed] = []
     private var draftLocations: [RemarkLocation] = []
@@ -196,7 +197,9 @@ final class ReviewRevisions {
         return CGPDFDictionaryGetObject(catalog, key, &value)
     }
 
-    init(document: PDFDocument, requireVerifiedThreads: Bool = false, newWorkspace: UUID? = nil) throws {
+    init(document: PDFDocument, requireVerifiedThreads: Bool = false, newWorkspace: UUID? = nil,
+         presentationUnits: [CGFloat] = []) throws {
+        self.presentationUnits = presentationUnits
         guard let catalog = document.documentRef?.catalog, document.pageCount <= 100_000 else { throw ReviewError.invalid }
         let bytes: Data
         if !Self.hasMetadata(in: document), let workspace = newWorkspace {
@@ -307,7 +310,8 @@ final class ReviewRevisions {
         let remark = Metadata.Remark(id: next, page: pageIndex, revision: state.current, kind: kind,
                                      bounds: bounds, text: text)
         var updated = draft
-        updated.placements.append(Placement(remark: remark, rectangle: rect))
+        let unit = presentationUnit(on: pageIndex)
+        updated.placements.append(Placement(remark: remark, rectangle: rect.applying(.init(scaleX: 1 / unit, y: 1 / unit))))
         try commit(updated, state: state, to: view)
     }
 
@@ -369,17 +373,17 @@ final class ReviewRevisions {
         return try JSONEncoder().encode(Checkpoint(workspace: workspace, state: state, draft: draft))
     }
 
-    static func restoreCheckpoint(_ data: Data, in view: PDFView) throws -> ReviewRevisions {
+    static func restoreCheckpoint(_ data: Data, in view: PDFView, presentationUnits: [CGFloat] = []) throws -> ReviewRevisions {
         let saved = try JSONDecoder().decode(Checkpoint.self, from: data)
         guard let document = view.document, saved.draft != Draft(), !document.isLocked,
               document.allowsCommenting else { throw DraftRecoveryError.invalid }
-        let review = try ReviewRevisions(document: document, newWorkspace: saved.workspace)
+        let review = try ReviewRevisions(document: document, newWorkspace: saved.workspace, presentationUnits: presentationUnits)
         let rootIDs = Set(review.locations.map(\.id))
         guard review.workspaceID == saved.workspace, Set(saved.draft.edits.keys).isSubset(of: rootIDs),
               saved.draft.placements.allSatisfy({ placement in
                   guard !review.sourceRemarkIDs.contains(placement.remark.id),
                         let page = document.page(at: placement.remark.page) else { return false }
-                  let rect = placement.rectangle
+                  let rect = review.presentationRectangle(for: placement)
                   guard !rect.isEmpty, [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite),
                         page.bounds(for: .cropBox).contains(rect) else { return false }
                   let normalized = ReviewGeometry(rectangle: rect, on: page).normalized
@@ -438,6 +442,15 @@ final class ReviewRevisions {
         if changedDraft { didChangeDraft?() }
     }
 
+    private func presentationUnit(on index: Int) -> CGFloat {
+        presentationUnits.indices.contains(index) ? presentationUnits[index] : 1
+    }
+
+    private func presentationRectangle(for placement: Placement) -> CGRect {
+        let unit = presentationUnit(on: placement.remark.page)
+        return placement.rectangle.applying(.init(scaleX: unit, y: unit))
+    }
+
     private func prepareAnnotations(for draft: Draft, in document: PDFDocument) throws -> [Managed] {
         let labels = Dictionary(uniqueKeysWithValues: (originalRevisions + draft.revisions).map { ($0.id, $0.label) })
         return try draft.placements.map { placement in
@@ -445,7 +458,8 @@ final class ReviewRevisions {
             guard let page = document.page(at: remark.page), let label = labels[remark.revision] else {
                 throw ReviewError.invalid
             }
-            let annotation = PDFAnnotation(bounds: placement.rectangle, forType: remark.kind.nativeType, withProperties: nil)
+            let rectangle = presentationRectangle(for: placement)
+            let annotation = PDFAnnotation(bounds: rectangle, forType: remark.kind.nativeType, withProperties: nil)
             guard annotation.setValue("\(workspacePrefix)\(remark.id)", forAnnotationKey: Self.nameKey),
                   annotation.setValue(label, forAnnotationKey: PDFAnnotationKey(rawValue: "/Subj")) else {
                 throw ReviewError.outputUnavailable
@@ -456,7 +470,7 @@ final class ReviewRevisions {
                 ? NSColor(srgbRed: 0.15, green: 0.35, blue: 0.85, alpha: 1)
                 : NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: remark.kind == .highlight ? 0.35 : 1)
             if remark.kind != .note {
-                annotation.quadrilateralPoints = ReviewGeometry(rectangle: placement.rectangle, on: page).quad
+                annotation.quadrilateralPoints = ReviewGeometry(rectangle: rectangle, on: page).quad
             }
             return Managed(annotation: annotation, page: page, revision: remark.revision, id: remark.id, isRoot: true)
         }
