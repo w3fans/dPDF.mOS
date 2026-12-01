@@ -31,6 +31,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
     private let searchBar = NSStackView()
+    private let reviewPlacementHint = NSTextField(labelWithString: "")
     let searchField = NSSearchField()
     private let searchStatus = NSTextField(labelWithString: "")
     let pageField = NSTextField()
@@ -141,6 +142,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         configureRow(searchBar, items: [searchField] + searchControls +
                      [searchStatus, icon("xmark", label: "Close find bar", action: #selector(hideFind))])
         addRow(searchBar, to: root)
+        reviewPlacementHint.textColor = .secondaryLabelColor
+        let placementRow = row([reviewPlacementHint, spacer()])
+        placementRow.isHidden = true
+        addRow(placementRow, to: root)
 
         reader.distribution = .fill
         reader.orientation = .horizontal
@@ -281,7 +286,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func select(_ tab: ReaderTab) {
         if active !== tab {
             let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
-            if let active { active.view.removeFromSuperview() }
+            if let active {
+                cancelReviewPlacement()
+                active.view.removeFromSuperview()
+            }
             active = tab
             pin(tab.view, inside: canvas)
             thumbnails.pdfView = nil
@@ -299,8 +307,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func close(_ tab: ReaderTab) {
         guard !modalInProgress, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
-        if !tab.marks.isEmpty,
-           !confirmDiscardMarks("Close \(tab.opened.url.lastPathComponent) and discard its marks?") { return }
+        if (!tab.marks.isEmpty || tab.hasReviewDraft),
+           !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
+        if tab === active { cancelReviewPlacement() }
         draftRecovery?.discard(tab.recoveryID)
         tab.search.cancel()
         tabs.remove(at: index)
@@ -667,6 +676,59 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func undoMark() { changeDraft { $0.undoMark() } }
+
+    @objc func newReviewRevision() {
+        withReview(allowNew: true) { tab, review in
+            if let label = ReviewPanel.newRevisionLabel() {
+                try review.addRevision(label: label, to: tab.view)
+            }
+        }
+    }
+
+    @objc func addReviewRemark() {
+        withReview(allowNew: true) { tab, review in
+            guard let revision = review.revisions.first(where: { $0.id == review.state.current }),
+                  let (kind, contents) = ReviewPanel.newRemark(revision: revision.label) else { return }
+            try armReviewPlacement(kind, contents: contents, tab: tab, review: review)
+        }
+    }
+
+    func armReviewPlacement(_ kind: ReviewRevisions.Kind, contents: String, tab: ReaderTab,
+                            review: ReviewRevisions) throws {
+        guard contents.utf8.count <= 4096,
+              kind != .note || !contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ReviewError.invalidRemark
+        }
+        tab.view.armReviewPlacement(isNote: kind == .note) { [weak self, weak tab] page, rectangle in
+            guard let self, let tab, self.active === tab else { return }
+            self.reviewPlacementHint.superview?.isHidden = true
+            do {
+                try review.addRemark(kind: kind, text: contents, rectangle: rectangle, on: page, to: tab.view)
+            } catch {
+                self.presentError("Could not place review remark", error: error)
+            }
+        }
+        reviewPlacementHint.stringValue = kind == .note
+            ? "Click the page to place the note. Press Esc to cancel."
+            : "Drag on the page to mark an area. Press Esc to cancel."
+        reviewPlacementHint.superview?.isHidden = false
+        window.makeFirstResponder(tab.view)
+    }
+
+    @discardableResult
+    func cancelReviewPlacement() -> Bool {
+        reviewPlacementHint.superview?.isHidden = true
+        return active?.view.cancelReviewPlacement() == true
+    }
+
+    @objc func undoReviewEdit() {
+        withReview(allowNew: true) { tab, review in try review.stepDraft(undoing: true, in: tab.view) }
+    }
+
+    @objc func redoReviewEdit() {
+        withReview(allowNew: true) { tab, review in try review.stepDraft(undoing: false, in: tab.view) }
+    }
+
     @objc func reviewRevisions() {
         withReview { tab, review in
             if let state = ReviewPanel.run(review) { review.apply(state, to: tab.view) }
@@ -685,7 +747,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func exportReviewCopy() {
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
-            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions", "Clean Copy (Remove Review Remarks)"])
+            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions"])
+            if ReviewRevisions.hasMetadata(in: tab.opened.document) {
+                choices.addItem(withTitle: "Clean Copy (Remove Review Remarks)")
+            }
             choices.setAccessibilityLabel("Review copy visibility")
             choices.frame.size = choices.fittingSize
             let alert = NSAlert()
@@ -707,25 +772,35 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent
                 + (clean ? " clean.pdf" : " review.pdf")
             guard panel.runModal() == .OK, let destination = panel.url else { return }
-            let currentPage = tab.pageNumber
-            let protected = tabs.map { $0.opened.source }
-            if clean {
-                try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected)
-            } else {
-                try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected)
-            }
-            tab.savedCopy = destination
-            openFiles([destination])
-            active?.go(to: currentPage)
+            try writeReviewCopy(of: tab, review: review, state: state, clean: clean, to: destination)
         }
     }
 
-    private func withReview(errorTitle: String = "Could not read review revisions",
+    func writeReviewCopy(of tab: ReaderTab, review: ReviewRevisions, state: ReviewState, clean: Bool = false,
+                         to destination: URL) throws {
+        let currentPage = tab.pageNumber
+        let protected = tabs.map { $0.opened.source }
+        if clean {
+            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected)
+        } else {
+            try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected,
+                                          including: review)
+            try review.retireDraft(in: tab.view)
+        }
+        tab.savedCopy = destination
+        openFiles([destination])
+        active?.go(to: currentPage)
+    }
+
+    private func withReview(errorTitle: String = "Could not work with review",
+                            allowNew: Bool = false,
                             _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
-        guard let tab = active, !modalInProgress, ReviewRevisions.hasMetadata(in: tab.opened.document) else { return }
+        guard let tab = active, !modalInProgress, activeSaves == 0, allowNew || tab.hasReview else { return }
+        cancelReviewPlacement()
         modalInProgress = true
         defer { modalInProgress = false }
         do {
+            tab.reviewWasOpened = true
             let review = try tab.review.get()
             try action(tab, review)
         } catch {
@@ -789,8 +864,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func confirmQuit() -> Bool {
-        guard tabs.contains(where: { !$0.marks.isEmpty }) else { return true }
-        guard !modalInProgress, confirmDiscardMarks("Quit and discard all unsaved marks?") else { return false }
+        guard tabs.contains(where: { !$0.marks.isEmpty || $0.hasReviewDraft }) else { return true }
+        guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
         for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
         return true
     }
@@ -847,7 +922,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             if result == .alertFirstButtonReturn {
                 _ = try restoreDraft(selected.id, from: draftRecovery)
             } else if result == .alertThirdButtonReturn,
-                      confirmDiscardMarks("Discard the saved draft for \(selected.name)?") {
+                      confirmDiscardDrafts("Discard the saved draft for \(selected.name)?") {
                 draftRecovery.discard(selected.id)
             }
         } catch {
@@ -881,12 +956,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         return tab
     }
 
-    private func confirmDiscardMarks(_ title: String) -> Bool {
+    private func confirmDiscardDrafts(_ title: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
-        alert.informativeText = "Choose Cancel to return to the PDF and save a marked copy."
+        alert.informativeText = "Choose Cancel to return to the PDF and export your changes."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Discard Marks")
+        alert.addButton(withTitle: "Discard Drafts")
         return alert.runModal() == .alertSecondButtonReturn
     }
 
@@ -1087,7 +1162,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(reviewRevisions), #selector(goToReviewRemark), #selector(exportReviewCopy):
-            return !modalInProgress && active.map { ReviewRevisions.hasMetadata(in: $0.opened.document) } == true
+            return !modalInProgress && activeSaves == 0 && active?.hasReview == true
+        case #selector(newReviewRevision), #selector(addReviewRemark):
+            return !modalInProgress && activeSaves == 0 && active.map {
+                let document = $0.opened.document
+                return !document.isEncrypted && document.allowsDocumentAssembly && document.allowsCommenting
+            } == true
+        case #selector(undoReviewEdit), #selector(redoReviewEdit):
+            guard !modalInProgress, activeSaves == 0, let tab = active, tab.reviewWasOpened,
+                  let review = try? tab.review.get() else { return false }
+            return menuItem.action == #selector(undoReviewEdit) ? review.canUndo : review.canRedo
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off
             return !modalInProgress
@@ -1170,6 +1254,10 @@ final class ReaderWindow: NSWindow {
     weak var workspace: Workspace?
 
     override func sendEvent(_ event: NSEvent) {
+        if attachedSheet == nil, let workspace {
+            if event.type == .keyDown, event.keyCode == 53, workspace.cancelReviewPlacement() { return }
+            if workspace.active?.view.handleReviewEvent(event) == true { return }
+        }
         if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }
         super.sendEvent(event)
     }

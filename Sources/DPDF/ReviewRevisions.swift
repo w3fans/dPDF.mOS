@@ -38,7 +38,7 @@ struct ReviewState: Equatable {
 }
 
 final class ReviewRevisions {
-    struct Revision: Decodable {
+    struct Revision: Codable, Equatable {
         let id: Int
         let label: String
     }
@@ -52,20 +52,21 @@ final class ReviewRevisions {
         let text: String
     }
 
-    private struct Metadata: Decodable {
-        enum Kind: String, Decodable {
-            case note, highlight, underline
+    enum Kind: String, Codable, CaseIterable {
+        case note, highlight, underline
 
-            var annotationType: String {
-                switch self {
-                case .note: return "Text"
-                case .highlight: return "Highlight"
-                case .underline: return "Underline"
-                }
+        var nativeType: PDFAnnotationSubtype {
+            switch self {
+            case .note: return .text
+            case .highlight: return .highlight
+            case .underline: return .underline
             }
         }
+        var annotationType: String { String(nativeType.rawValue.dropFirst()) }
+    }
 
-        struct Remark: Decodable {
+    private struct Metadata: Decodable {
+        struct Remark: Codable, Equatable {
             let id: Int
             let page: Int
             let revision: Int
@@ -74,7 +75,7 @@ final class ReviewRevisions {
             let text: String
         }
 
-        struct Bounds: Decodable {
+        struct Bounds: Codable, Equatable {
             let x: Double
             let y: Double
             let width: Double
@@ -93,7 +94,7 @@ final class ReviewRevisions {
         let filter: ReviewFilter
         let remarks: [Remark]
 
-        func validate() throws {
+        func validate(pageCount: Int) throws {
             let revisionIDs = Set(revisions.map(\.id))
             guard (1...2).contains(schema_version), UUID(uuidString: workspace) != nil,
                   (1...64).contains(revisions.count), revisionIDs.count == revisions.count,
@@ -101,7 +102,7 @@ final class ReviewRevisions {
                   revisions.allSatisfy({ (1...1_000_000).contains($0.id)
                       && !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.label.utf8.count <= 128 }),
                   remarks.count <= 1000, Set(remarks.map(\.id)).count == remarks.count,
-                  remarks.allSatisfy({ (1...1_000_000).contains($0.id) && (0..<100_000).contains($0.page)
+                  remarks.allSatisfy({ (1...1_000_000).contains($0.id) && (0..<pageCount).contains($0.page)
                       && revisionIDs.contains($0.revision) && $0.bounds.isValid && $0.text.utf8.count <= 4096 }) else {
                 throw ReviewError.invalid
             }
@@ -118,17 +119,38 @@ final class ReviewRevisions {
         let revision: Int
     }
 
+    private struct Placement: Equatable {
+        let remark: Metadata.Remark
+        let rectangle: CGRect
+    }
+
+    private struct Draft: Equatable {
+        var revisions: [Revision] = []
+        var placements: [Placement] = []
+    }
+
     private static let key = "dPDFReview"
     private static let nameKey = PDFAnnotationKey(rawValue: "/NM")
     private static let flagsKey = PDFAnnotationKey(rawValue: "/F")
-    let revisions: [Revision]
+    private let originalRevisions: [Revision]
+    var revisions: [Revision] { originalRevisions + draft.revisions }
     private(set) var state: ReviewState
-    private let annotations: [Managed]
-    private let locations: [RemarkLocation]
+    private var annotations: [Managed]
+    private var locations: [RemarkLocation]
     private let sourceMetadata: Data
     private let workspacePrefix: String
-    var count: Int { annotations.count }
-    var visibleRemarks: [RemarkLocation] { locations.filter { state.shows($0.revision) } }
+    private let originalRemarkIDs: Set<Int>
+    private let sourceRemarkIDs: Set<Int>
+    private var draft = Draft()
+    private var draftAnnotations: [Managed] = []
+    private var draftLocations: [RemarkLocation] = []
+    private var undo: [Draft] = []
+    private var redo: [Draft] = []
+    var hasDraft: Bool { draft != Draft() }
+    var canUndo: Bool { !undo.isEmpty }
+    var canRedo: Bool { !redo.isEmpty }
+    var count: Int { annotations.count + draftAnnotations.count }
+    var visibleRemarks: [RemarkLocation] { (locations + draftLocations).filter { state.shows($0.revision) } }
 
     static func hasMetadata(in document: PDFDocument) -> Bool {
         guard let catalog = document.documentRef?.catalog else { return false }
@@ -136,18 +158,27 @@ final class ReviewRevisions {
         return CGPDFDictionaryGetObject(catalog, key, &value)
     }
 
-    init(document: PDFDocument, requireVerifiedThreads: Bool = false) throws {
-        guard let catalog = document.documentRef?.catalog else { throw ReviewError.invalid }
-        var string: CGPDFStringRef?
-        guard CGPDFDictionaryGetString(catalog, Self.key, &string), let string,
-              CGPDFStringGetLength(string) <= 2 * 1024 * 1024,
-              let text = CGPDFStringCopyTextString(string) as String?, text.utf8.count <= 1024 * 1024,
-              document.pageCount <= 100_000 else { throw ReviewError.invalid }
-        let bytes = Data(text.utf8)
+    init(document: PDFDocument, requireVerifiedThreads: Bool = false, newWorkspace: UUID? = nil) throws {
+        guard let catalog = document.documentRef?.catalog, document.pageCount <= 100_000 else { throw ReviewError.invalid }
+        let bytes: Data
+        if !Self.hasMetadata(in: document), let workspace = newWorkspace {
+            bytes = Data("""
+                {"schema_version":2,"workspace":"\(workspace.uuidString.lowercased())","current":1,"visible":true,
+                 "filter":"all","revisions":[{"id":1,"label":"Revision 1"}],"remarks":[]}
+                """.utf8)
+        } else {
+            var string: CGPDFStringRef?
+            guard CGPDFDictionaryGetString(catalog, Self.key, &string), let string,
+                  CGPDFStringGetLength(string) <= 2 * 1024 * 1024,
+                  let text = CGPDFStringCopyTextString(string) as String?, text.utf8.count <= 1024 * 1024 else {
+                throw ReviewError.invalid
+            }
+            bytes = Data(text.utf8)
+        }
         let metadata: Metadata
         do {
             metadata = try JSONDecoder().decode(Metadata.self, from: bytes)
-            try metadata.validate()
+            try metadata.validate(pageCount: 100_000)
         } catch {
             throw ReviewError.invalid
         }
@@ -182,22 +213,148 @@ final class ReviewRevisions {
         } catch {
             if requireVerifiedThreads { throw error }
         }
-        revisions = metadata.revisions
+        originalRevisions = metadata.revisions
         state = ReviewState(current: metadata.current, visible: metadata.visible, filter: metadata.filter)
         annotations = items
         self.locations = locations
         sourceMetadata = bytes
         workspacePrefix = prefix
+        originalRemarkIDs = Set(metadata.remarks.map(\.id))
+        sourceRemarkIDs = originalRemarkIDs.union(seen.compactMap { Int($0.dropFirst(prefix.count)) })
     }
 
     private static func name(of annotation: PDFAnnotation) -> String? {
         annotation.value(forAnnotationKey: nameKey) as? String
     }
 
+    func addRevision(label: String, to view: PDFView) throws {
+        let next = (revisions.map(\.id).max() ?? 0) + 1
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Revision \(next)" : trimmed
+        guard revisions.count < 64, next <= 1_000_000, name.utf8.count <= 128,
+              !revisions.contains(where: { $0.label == name }) else { throw ReviewError.invalidRevision }
+        var updated = draft
+        updated.revisions.append(Revision(id: next, label: name))
+        var state = state
+        state.current = next
+        try commit(updated, state: state, to: view)
+    }
+
+    func addRemark(kind: Kind, text: String, rectangle: CGRect, on page: PDFPage, to view: PDFView) throws {
+        guard let document = view.document, !document.isEncrypted, document.allowsDocumentAssembly,
+              document.allowsCommenting else { throw PDFMarkError.restricted }
+        let pageIndex = document.index(for: page)
+        let identifiers = originalRemarkIDs.union(draft.placements.map(\.remark.id))
+        var next = (identifiers.max() ?? 0) + 1
+        while sourceRemarkIDs.contains(next) { next += 1 }
+        let crop = page.bounds(for: .cropBox)
+        let rect = rectangle.standardized.intersection(crop)
+        guard (0..<document.pageCount).contains(pageIndex), (1...1_000_000).contains(next),
+              identifiers.count < 1000, !rect.isEmpty, text.utf8.count <= 4096,
+              kind != .note || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ReviewError.invalidRemark
+        }
+        let geometry = ReviewGeometry(rectangle: rect, on: page)
+        let bounds = Metadata.Bounds(x: geometry.normalized.minX, y: geometry.normalized.minY,
+                                     width: geometry.normalized.width, height: geometry.normalized.height)
+        let remark = Metadata.Remark(id: next, page: pageIndex, revision: state.current, kind: kind,
+                                     bounds: bounds, text: text)
+        var updated = draft
+        updated.placements.append(Placement(remark: remark, rectangle: rect))
+        try commit(updated, state: state, to: view)
+    }
+
+    private func commit(_ updated: Draft, state: ReviewState, to view: PDFView) throws {
+        let previous = draft
+        try replaceDraft(updated, state: state, in: view)
+        undo.append(previous)
+        if undo.count > 50 { undo.removeFirst() }
+        redo.removeAll()
+    }
+
+    func stepDraft(undoing: Bool, in view: PDFView) throws {
+        guard let next = undoing ? undo.last : redo.last else { return }
+        let previous = draft
+        try replaceDraft(next, state: compatibleState(for: next), in: view)
+        if undoing {
+            undo.removeLast()
+            redo.append(previous)
+        } else {
+            redo.removeLast()
+            undo.append(previous)
+        }
+    }
+
+    func retireDraft(in view: PDFView) throws {
+        let empty = Draft()
+        try replaceDraft(empty, state: compatibleState(for: empty), in: view)
+        undo.removeAll()
+        redo.removeAll()
+    }
+
+    private func compatibleState(for draft: Draft) -> ReviewState {
+        var adjusted = state
+        let revisions = originalRevisions + draft.revisions
+        let ids = Set(revisions.map(\.id))
+        if !ids.contains(adjusted.current) { adjusted.current = revisions.last?.id ?? 1 }
+        if case .selected(let selected) = adjusted.filter {
+            let kept = selected.filter { ids.contains($0) }
+            adjusted.filter = kept.isEmpty && !selected.isEmpty ? .all : .selected(kept)
+        }
+        return adjusted
+    }
+
+    private func replaceDraft(_ next: Draft, state: ReviewState, in view: PDFView) throws {
+        guard let document = view.document else { throw ReviewError.outputUnavailable }
+        _ = try metadata(with: state, draft: next, pageCount: document.pageCount)
+        let newAnnotations = try prepareAnnotations(for: next, in: document)
+        var changed = Set<PDFPage>()
+        for item in draftAnnotations {
+            item.page.removeAnnotation(item.annotation)
+            changed.insert(item.page)
+        }
+        for item in newAnnotations {
+            item.page.addAnnotation(item.annotation)
+            changed.insert(item.page)
+        }
+        draft = next
+        draftAnnotations = newAnnotations
+        draftLocations = zip(next.placements, newAnnotations).map { placed, item in
+            RemarkLocation(page: item.page, pageNumber: placed.remark.page + 1, revision: item.revision,
+                           kind: placed.remark.kind.annotationType, bounds: item.annotation.bounds, text: placed.remark.text)
+        }
+        apply(state, to: view)
+        for page in changed { view.annotationsChanged(on: page) }
+    }
+
+    private func prepareAnnotations(for draft: Draft, in document: PDFDocument) throws -> [Managed] {
+        let labels = Dictionary(uniqueKeysWithValues: (originalRevisions + draft.revisions).map { ($0.id, $0.label) })
+        return try draft.placements.map { placement in
+            let remark = placement.remark
+            guard let page = document.page(at: remark.page), let label = labels[remark.revision] else {
+                throw ReviewError.invalid
+            }
+            let annotation = PDFAnnotation(bounds: placement.rectangle, forType: remark.kind.nativeType, withProperties: nil)
+            guard annotation.setValue("\(workspacePrefix)\(remark.id)", forAnnotationKey: Self.nameKey),
+                  annotation.setValue(label, forAnnotationKey: PDFAnnotationKey(rawValue: "/Subj")) else {
+                throw ReviewError.outputUnavailable
+            }
+            annotation.contents = remark.text
+            annotation.shouldPrint = true
+            annotation.color = remark.kind == .underline
+                ? NSColor(srgbRed: 0.15, green: 0.35, blue: 0.85, alpha: 1)
+                : NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: remark.kind == .highlight ? 0.35 : 1)
+            if remark.kind != .note {
+                annotation.quadrilateralPoints = ReviewGeometry(rectangle: placement.rectangle, on: page).quad
+            }
+            return Managed(annotation: annotation, page: page, revision: remark.revision)
+        }
+    }
+
     func apply(_ state: ReviewState, to view: PDFView) {
         self.state = state
         var changed = Set<PDFPage>()
-        for item in annotations {
+        for item in annotations + draftAnnotations {
             let flags = (item.annotation.value(forAnnotationKey: Self.flagsKey) as? NSNumber)?.intValue ?? 0
             let visible = state.shows(item.revision)
             let result = visible ? flags & ~(2 | 32) : flags | 2 | 32
@@ -209,13 +366,19 @@ final class ReviewRevisions {
     }
 
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
-                          protecting additional: [PDFSource]) throws {
+                          protecting additional: [PDFSource], including authoring: ReviewRevisions? = nil) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing(allowReviewMetadata: true)
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
-        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
-        for item in review.annotations {
+        let inserting = !hasMetadata(in: document)
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
+                                         newWorkspace: authoring?.workspaceID)
+        let draft = authoring?.draft ?? Draft()
+        if let authoring, review.workspacePrefix != authoring.workspacePrefix { throw ReviewError.invalid }
+        let generated = try review.prepareAnnotations(for: draft, in: document)
+        for item in generated { item.page.addAnnotation(item.annotation) }
+        for item in review.annotations + generated {
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
             guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
@@ -223,13 +386,20 @@ final class ReviewRevisions {
             }
         }
         guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
-        let metadata = try review.metadata(with: state)
-        let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata)
+        let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount)
+        let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.outputUnavailable
         }
         let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true)
-        guard check.state == state, check.count == review.count,
+        guard check.state == state, check.revisions == review.originalRevisions + draft.revisions,
+              check.count == review.count + generated.count,
+              draft.placements.allSatisfy({ placement in
+                  check.locations.contains { location in
+                      location.pageNumber == placement.remark.page + 1 && location.kind == placement.remark.kind.annotationType
+                          && location.text == placement.remark.text && location.revision == placement.remark.revision
+                  }
+              }),
               check.annotations.allSatisfy({ item in
                   let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
                   return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
@@ -274,12 +444,22 @@ final class ReviewRevisions {
         }
     }
 
-    private func metadata(with state: ReviewState) throws -> Data {
+    private var workspaceID: UUID? {
+        UUID(uuidString: String(workspacePrefix.dropFirst("dpdf-review:".count).dropLast()))
+    }
+
+    private func metadata(with state: ReviewState, draft: Draft, pageCount: Int) throws -> Data {
         guard var metadata = try JSONSerialization.jsonObject(with: sourceMetadata) as? [String: Any] else {
             throw ReviewError.invalid
         }
         metadata["current"] = state.current
         metadata["visible"] = state.visible
+        if !draft.revisions.isEmpty {
+            try Self.append(draft.revisions, to: "revisions", in: &metadata)
+        }
+        if !draft.placements.isEmpty {
+            try Self.append(draft.placements.map(\.remark), to: "remarks", in: &metadata)
+        }
         switch state.filter {
         case .all: metadata["filter"] = "all"
         case .current:
@@ -290,19 +470,34 @@ final class ReviewRevisions {
         let encoded = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys, .withoutEscapingSlashes])
         guard encoded.count <= 1024 * 1024 else { throw ReviewError.outputUnavailable }
         let validated = try JSONDecoder().decode(Metadata.self, from: encoded)
-        try validated.validate()
+        try validated.validate(pageCount: 100_000)
+        guard draft.placements.allSatisfy({ (0..<pageCount).contains($0.remark.page) }) else {
+            throw ReviewError.invalidRemark
+        }
         return encoded
+    }
+
+    private static func append<T: Encodable>(_ added: [T], to key: String, in metadata: inout [String: Any]) throws {
+        guard let original = metadata[key] as? [[String: Any]],
+              let additions = try JSONSerialization.jsonObject(with: JSONEncoder().encode(added)) as? [[String: Any]] else {
+            throw ReviewError.invalid
+        }
+        metadata[key] = original + additions
     }
 }
 
 enum ReviewError: LocalizedError {
     case invalid
     case outputUnavailable
+    case invalidRevision
+    case invalidRemark
 
     var errorDescription: String? {
         switch self {
         case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
         case .outputUnavailable: return "dPDF could not verify the review copy."
+        case .invalidRevision: return "Choose a unique revision label up to 128 bytes. A review can contain 64 revisions."
+        case .invalidRemark: return "Place the remark inside the page. Notes require text, and remarks are limited to 4,096 bytes."
         }
     }
 }

@@ -3,24 +3,25 @@ import Foundation
 // PDFKit preserves the existing review catalog entry but exposes no catalog setter.
 // Update that single object in PDFKit's classic cross-reference output.
 enum ReviewCatalog {
-    static func replacingMetadata(in data: Data, with metadata: Data) throws -> Data {
+    static func replacingMetadata(in data: Data, with metadata: Data, inserting: Bool = false) throws -> Data {
         guard let json = String(data: metadata, encoding: .utf8),
               let utf16 = json.data(using: .utf16BigEndian) else { throw ReviewError.outputUnavailable }
         let hexDigits = Array("0123456789ABCDEF".utf8)
-        var encoded = Data("/dPDFReview <FEFF".utf8)
+        var encoded = Data((inserting ? " /dPDFReview <FEFF" : "/dPDFReview <FEFF").utf8)
         for byte in utf16 {
             encoded.append(hexDigits[Int(byte >> 4)])
             encoded.append(hexDigits[Int(byte & 15)])
         }
         encoded.append(62)
-        return try rewritingMetadata(in: data, with: encoded)
+        if inserting { encoded.append(32) }
+        return try rewritingMetadata(in: data, with: encoded, inserting: inserting)
     }
 
     static func removingMetadata(in data: Data) throws -> Data {
         try rewritingMetadata(in: data, with: Data())
     }
 
-    private static func rewritingMetadata(in data: Data, with encoded: Data) throws -> Data {
+    private static func rewritingMetadata(in data: Data, with encoded: Data, inserting: Bool = false) throws -> Data {
         let tail = String(decoding: data.suffix(1024), as: UTF8.self)
         guard let match = groups(#"startxref\s+(\d+)\s+%%EOF\s*$"#, in: tail),
               let xref = Int(match[0]), xref > 0, xref < data.count else { throw ReviewError.outputUnavailable }
@@ -50,7 +51,18 @@ enum ReviewCatalog {
               objectText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("endobj") else {
             throw ReviewError.outputUnavailable
         }
-        let field = try metadataRange(in: objectText)
+        let field: Range<Int>
+        if inserting {
+            guard !objectText.contains("/dPDFReview"),
+                  let open = objectText.range(of: "<<"),
+                  objectText[..<open.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines) == "\(object) \(generation) obj" else {
+                throw ReviewError.outputUnavailable
+            }
+            let position = open.upperBound.utf16Offset(in: objectText)
+            field = position..<position
+        } else {
+            field = try metadataRange(in: objectText)
+        }
         let range = (entry.offset + field.lowerBound)..<(entry.offset + field.upperBound)
         let delta = encoded.count - range.count
         var tableLines = lines[..<trailerLine].map(String.init)

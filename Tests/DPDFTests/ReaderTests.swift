@@ -1811,6 +1811,95 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testNativeReviewAuthoringExportsRemarksAndRevisionsWithoutChangingSources() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let other = directory.file("open.pdf")
+        let bytes = fixture(pages: 2, rotations: true)
+        try bytes.write(to: input)
+        try fixture(pages: 1).write(to: other)
+        let otherBytes = try Data(contentsOf: other)
+        let workspace = Workspace()
+        workspace.openFiles([input, other])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.tabs.first)
+        let otherTab = try XCTUnwrap(workspace.tabs.last)
+        workspace.select(tab)
+        tab.fit(.page)
+        tab.go(to: 2)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let page = try XCTUnwrap(tab.opened.document.page(at: 1))
+        tab.reviewWasOpened = true
+        let review = try tab.review.get()
+        try review.addRevision(label: "Révision de contrôle", to: tab.view)
+        XCTAssertEqual(review.state.current, 2)
+        XCTAssertThrowsError(try review.addRevision(label: "Révision de contrôle", to: tab.view))
+
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+            let location = tab.view.convert(tab.view.convert(point, from: page), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func drag(_ kind: ReviewRevisions.Kind, _ text: String, from start: CGPoint, to end: CGPoint) throws {
+            try workspace.armReviewPlacement(kind, contents: text, tab: tab, review: review)
+            try workspace.window.sendEvent(mouse(.leftMouseDown, at: start))
+            try workspace.window.sendEvent(mouse(.leftMouseDragged, at: end))
+            try workspace.window.sendEvent(mouse(.leftMouseUp, at: end))
+        }
+
+        try workspace.armReviewPlacement(.note, contents: "Cancelled", tab: tab, review: review)
+        workspace.select(otherTab)
+        workspace.select(tab)
+        XCTAssertFalse(tab.view.cancelReviewPlacement())
+        XCTAssertTrue(review.visibleRemarks.isEmpty)
+        try workspace.armReviewPlacement(.note, contents: "Checked §2", tab: tab, review: review)
+        try workspace.window.sendEvent(mouse(.leftMouseDown, at: CGPoint(x: 125, y: 430)))
+        try drag(.highlight, "Read", from: CGPoint(x: 200, y: 400), to: CGPoint(x: 265, y: 420))
+        try drag(.underline, "Verify", from: CGPoint(x: 300, y: 405), to: CGPoint(x: 360, y: 430))
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Checked §2", "Read", "Verify"])
+        workspace.undoReviewEdit()
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Checked §2", "Read"])
+        workspace.redoReviewEdit()
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Checked §2", "Read", "Verify"])
+
+        let output = directory.file("reviewed.pdf")
+        XCTAssertThrowsError(try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: other))
+        XCTAssertTrue(tab.hasReviewDraft)
+        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: output)
+        XCTAssertFalse(tab.hasReviewDraft)
+        XCTAssertFalse(review.canUndo)
+        XCTAssertEqual(tab.savedCopy, output)
+        XCTAssertEqual(workspace.active?.pageNumber, 2)
+        let saved = try OpenedPDF(url: output)
+        let loaded = try ReviewRevisions(document: saved.document, requireVerifiedThreads: true)
+        XCTAssertEqual(loaded.revisions.map(\.label), ["Revision 1", "Révision de contrôle"])
+        XCTAssertEqual(loaded.state.current, 2)
+        XCTAssertEqual(loaded.visibleRemarks.map(\.text), ["Checked §2", "Read", "Verify"])
+        XCTAssertEqual(loaded.visibleRemarks.map(\.pageNumber), [2, 2, 2])
+        let savedPage = try XCTUnwrap(saved.document.page(at: 1))
+        let marks = savedPage.annotations
+        XCTAssertEqual(marks.map(\.type), ["Text", "Highlight", "Underline"])
+        XCTAssertTrue(marks.allSatisfy(\.shouldPrint))
+        XCTAssertEqual(marks[1].quadrilateralPoints?.count, 4)
+        XCTAssertEqual(marks[2].quadrilateralPoints?.count, 4)
+        XCTAssertEqual(marks[1].bounds.minX, 200, accuracy: 0.1)
+        XCTAssertEqual(marks[1].bounds.maxY, 420, accuracy: 0.1)
+        let catalog = try XCTUnwrap(saved.document.documentRef?.catalog)
+        var metadata: CGPDFStringRef?
+        XCTAssertTrue(CGPDFDictionaryGetString(catalog, "dPDFReview", &metadata))
+        let metadataString = try XCTUnwrap(CGPDFStringCopyTextString(try XCTUnwrap(metadata))) as String
+        let model = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(metadataString.utf8)) as? [String: Any])
+        let entries = try XCTUnwrap(model["remarks"] as? [[String: Any]])
+        let area = try XCTUnwrap(entries[1]["bounds"] as? [String: Double])
+        XCTAssertEqual(try XCTUnwrap(area["x"]), (400 - 22) / 748, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(area["y"]), (200 - 18) / 576, accuracy: 0.001)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: other), otherBytes)
+    }
+
     func testReviewCopiesFilterOrRemoveOwnedThreadsAndKeepForeignAnnotations() throws {
         let directory = try TestDirectory()
         let path = directory.file("review.pdf")

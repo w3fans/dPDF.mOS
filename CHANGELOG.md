@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m4 - 2026-12-01
+
+- Create review revisions and place native PDF notes, area highlights, and area underlines. Undo and redo review drafts, then export them as a separate review PDF.
+
 ## 0.1.58-m3 - 2026-12-01
 
 - Apply the parent review remark’s visibility to its popup and nested replies in the reader and in exported PDFs.

@@ -1,6 +1,44 @@
 import AppKit
 
 enum ReviewPanel {
+    static func newRevisionLabel() -> String? {
+        let label = NSTextField(frame: CGRect(x: 0, y: 0, width: 330, height: 24))
+        label.placeholderString = "Optional label"
+        label.setAccessibilityLabel("Revision label")
+        let alert = NSAlert()
+        alert.messageText = "New Review Revision"
+        alert.informativeText = "Leave the label blank to use the next revision number."
+        alert.accessoryView = label
+        alert.window.initialFirstResponder = label
+        alert.addButton(withTitle: "Create Revision")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? label.stringValue : nil
+    }
+
+    static func newRemark(revision: String) -> (ReviewRevisions.Kind, String)? {
+        let kinds = NSPopUpButton()
+        kinds.addItems(withTitles: ["Note", "Highlight Area", "Underline Area"])
+        kinds.setAccessibilityLabel("Remark type")
+        let text = NSTextField()
+        text.placeholderString = "Remark text"
+        text.setAccessibilityLabel("Remark text")
+        text.widthAnchor.constraint(equalToConstant: 330).isActive = true
+        let controls = NSStackView(views: [kinds, text])
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 8
+        controls.frame.size = controls.fittingSize
+        let alert = NSAlert()
+        alert.messageText = "Add Review Remark"
+        alert.informativeText = "Active revision: \(revision)"
+        alert.accessoryView = controls
+        alert.window.initialFirstResponder = text
+        alert.addButton(withTitle: "Place on Page")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return (ReviewRevisions.Kind.allCases[kinds.indexOfSelectedItem], text.stringValue)
+    }
+
     static func chooseRemark(in review: ReviewRevisions) -> ReviewRevisions.RemarkLocation? {
         let remarks = review.visibleRemarks
         let alert = NSAlert()

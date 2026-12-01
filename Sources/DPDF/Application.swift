@@ -107,8 +107,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.items.suffix(2).forEach { $0.allowsKeyEquivalentWhenHidden = true }
 
         let view = submenu("View", in: menu)
+        add("New Review Revision…", to: view, action: #selector(Workspace.newReviewRevision), target: workspace)
+        add("Add Review Remark…", to: view, action: #selector(Workspace.addReviewRemark), target: workspace)
         add("Review Revisions…", to: view, action: #selector(Workspace.reviewRevisions), target: workspace)
         add("Go to Review Remark…", to: view, action: #selector(Workspace.goToReviewRemark), target: workspace)
+        add("Undo Review Edit", to: view, action: #selector(Workspace.undoReviewEdit), target: workspace)
+        add("Redo Review Edit", to: view, action: #selector(Workspace.redoReviewEdit), target: workspace)
         add("Toggle Sidebar", to: view, action: #selector(Workspace.toggleSidebar), key: "\u{F70C}",
             modifiers: [], target: workspace)
         add("Fit Width", to: view, action: #selector(Workspace.fitWidth), key: "0", target: workspace)

@@ -25,7 +25,10 @@ final class ReaderTab {
     let view = ReaderPageView()
     let search: DocumentSearch
     var savedCopy: URL?
-    lazy var review = Result { try ReviewRevisions(document: opened.document) }
+    private(set) lazy var review = Result { try ReviewRevisions(document: opened.document, newWorkspace: UUID()) }
+    var reviewWasOpened = false
+    var hasReviewDraft: Bool { reviewWasOpened && (try? review.get().hasDraft) == true }
+    var hasReview: Bool { ReviewRevisions.hasMetadata(in: opened.document) || hasReviewDraft }
     private(set) var zoomMode: ZoomMode = .width
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
@@ -253,6 +256,12 @@ final class ReaderTab {
 }
 
 final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
+    private struct ReviewGesture {
+        let isNote: Bool
+        let place: (PDFPage, CGRect) -> Void
+        var start: (PDFPage, CGPoint)?
+    }
+
     var didResize: (() -> Void)?
     var didRequestZoom: ((CGFloat, NSPoint) -> Void)?
     var didDropFiles: (([URL]) -> Void)?
@@ -263,7 +272,74 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var draftsByPage: [Int: [DraftMark]] = [:]
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
     private weak var trackingOverlay: DraftPageOverlay?
+    private var reviewGesture: ReviewGesture?
+    private var reviewRectangle: CALayer?
     override var acceptsFirstResponder: Bool { true }
+
+    func armReviewPlacement(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
+        cancelReviewPlacement()
+        reviewGesture = ReviewGesture(isNote: isNote, place: place)
+    }
+
+    @discardableResult
+    func cancelReviewPlacement() -> Bool {
+        let wasArmed = reviewGesture != nil
+        reviewGesture = nil
+        reviewRectangle?.removeFromSuperlayer()
+        reviewRectangle = nil
+        return wasArmed
+    }
+
+    func handleReviewEvent(_ event: NSEvent) -> Bool {
+        guard let gesture = reviewGesture else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseDown, bounds.contains(point), let page = page(for: point, nearest: false) {
+            let native = convert(point, to: page)
+            if gesture.isNote {
+                let crop = page.bounds(for: .cropBox)
+                let width = min(24, crop.width)
+                let height = min(24, crop.height)
+                let rect = CGRect(x: min(max(native.x, crop.minX), crop.maxX - width),
+                                  y: min(max(native.y - height, crop.minY), crop.maxY - height),
+                                  width: width, height: height)
+                cancelReviewPlacement()
+                gesture.place(page, rect)
+            } else {
+                reviewGesture?.start = (page, native)
+            }
+            return true
+        }
+        guard let (page, start) = gesture.start, event.type == .leftMouseDragged || event.type == .leftMouseUp else {
+            return false
+        }
+        let end = convert(point, to: page)
+        let rect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                          width: abs(end.x - start.x), height: abs(end.y - start.y))
+            .intersection(page.bounds(for: .cropBox))
+        if event.type == .leftMouseUp {
+            reviewRectangle?.removeFromSuperlayer()
+            reviewRectangle = nil
+            reviewGesture?.start = nil
+            guard rect.width >= 1, rect.height >= 1 else { return true }
+            cancelReviewPlacement()
+            gesture.place(page, rect)
+        } else {
+            if reviewRectangle == nil {
+                wantsLayer = true
+                let shape = CALayer()
+                shape.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+                shape.borderColor = NSColor.controlAccentColor.cgColor
+                shape.borderWidth = 1
+                layer?.addSublayer(shape)
+                reviewRectangle = shape
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            reviewRectangle?.frame = convert(rect, from: page)
+            CATransaction.commit()
+        }
+        return true
+    }
 
     func updateDrafts(_ marks: [DraftMark]) {
         if !marks.contains(where: { $0.id == selectedDraft }) { selectDraft(nil) }
