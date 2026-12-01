@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m15 - 2026-12-01
+
+- Edit pages of an unlocked password-protected PDF with qpdf installed. Page editing checks the PDF's permissions and asks before saving an unencrypted copy.
+
 ## 0.1.58-m14 - 2026-12-01
 
 - Remember the reader layout, sidebar visibility, appearance, and print scaling between launches.

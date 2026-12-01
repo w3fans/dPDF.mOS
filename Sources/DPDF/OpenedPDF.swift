@@ -8,15 +8,17 @@ final class OpenedPDF {
     let snapshot: Data
     let source: PDFSource
     private var password: String?
+    private let protectedPDFTool: URL?
 
-    convenience init(url: URL) throws {
+    convenience init(url: URL, protectedPDFTool: URL? = nil) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let source = try PDFSource(url: url, descriptor: file.fileDescriptor)
-        try self.init(url: url, snapshot: file.readToEnd() ?? Data(), source: source)
+        try self.init(url: url, snapshot: file.readToEnd() ?? Data(), source: source,
+                      protectedPDFTool: protectedPDFTool)
     }
 
-    init(url: URL, snapshot bytes: Data, source: PDFSource) throws {
+    init(url: URL, snapshot bytes: Data, source: PDFSource, protectedPDFTool: URL? = nil) throws {
         guard let document = PDFDocument(data: bytes),
               document.isLocked || document.pageCount > 0 else {
             throw PDFError.invalidDocument
@@ -25,9 +27,11 @@ final class OpenedPDF {
         self.source = source
         self.document = document
         self.snapshot = bytes
+        self.protectedPDFTool = protectedPDFTool
     }
 
     func unlock(withPassword value: String) -> Bool {
+        if !document.isLocked { return true }
         guard document.unlock(withPassword: value) else { return false }
         password = value
         return true
@@ -42,9 +46,10 @@ final class OpenedPDF {
         return copy
     }
 
-    func documentForEditing(allowReviewMetadata: Bool = false) throws -> PDFDocument {
+    func documentForEditing(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false) throws -> PDFDocument {
         guard let copy = PDFDocument(data: snapshot) else { throw PDFError.invalidDocument }
-        guard !copy.isEncrypted, !copy.isLocked, copy.allowsDocumentAssembly else {
+        if allowEncrypted, copy.isLocked, let password { _ = copy.unlock(withPassword: password) }
+        guard !copy.isLocked, copy.allowsDocumentAssembly, !copy.isEncrypted || allowEncrypted else {
             throw PageEditError.restricted
         }
         var review: CGPDFObjectRef?
@@ -52,7 +57,13 @@ final class OpenedPDF {
            CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {
             throw PageEditError.reviewMetadata
         }
-        return copy
+        if !copy.isEncrypted { return copy }
+        let bytes = try ProtectedPDF.decrypt(snapshot, password: password ?? "", tool: protectedPDFTool)
+        guard let unencrypted = PDFDocument(data: bytes), !unencrypted.isEncrypted,
+              unencrypted.pageCount == copy.pageCount, copy.pageCount > 0 else {
+            throw ProtectedPDFError.decryptionFailed
+        }
+        return unencrypted
     }
 
     func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {

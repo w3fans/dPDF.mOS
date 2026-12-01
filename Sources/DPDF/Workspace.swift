@@ -582,6 +582,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let mode = PageEditMode.allCases[action.indexOfSelectedItem]
+        guard confirmEditedCopy(of: original) else { return }
         do {
             var inputs: [PageInput] = []
             if mode.usesExternalFile {
@@ -596,12 +597,23 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             panel.nameFieldStringValue = original.url.deletingPathExtension().lastPathComponent + " edited.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let edit = PageEdit(mode: mode, pages: pages.stringValue, sourcePages: incoming.stringValue, inputs: inputs)
-            try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source })
+            try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source },
+                           allowUnencryptedOutput: original.document.isEncrypted)
             active.savedCopy = destination
             openFiles([destination])
         } catch {
             presentError("Could not edit pages", error: error)
         }
+    }
+
+    private func confirmEditedCopy(of source: OpenedPDF) -> Bool {
+        guard source.document.isEncrypted else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save an unencrypted edited copy?"
+        alert.informativeText = "The edited PDF will open without a password. The original keeps its password protection."
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc func placeMark() {

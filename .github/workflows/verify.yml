@@ -61,7 +61,10 @@ jobs:
           DPDF_EXPECTED_ARCH: ${{ matrix.arch }}
           DPDF_VERIFY_ROOT: ${{ runner.temp }}/dpdf-verify
           DPDF_ISOLATED_CLIPBOARD: '1'
-        run: ./verify
+        run: |
+          brew install qpdf
+          qpdf --version
+          ./verify
       - name: Retain exact-source and artifact evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

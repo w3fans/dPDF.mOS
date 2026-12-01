@@ -99,6 +99,54 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(try OpenedPDF(url: copy).document.isLocked)
     }
 
+    func testProtectedPageEditingUsesUnlockedSnapshotAndChecksPermissions() throws {
+        let locations = [ProcessInfo.processInfo.environment["DPDF_TEST_QPDF"], "/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
+        guard let executable = locations.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("Protected PDF editing tests require qpdf")
+        }
+        let directory = try TestDirectory()
+        let tool = URL(fileURLWithPath: executable)
+        func protectedFile(_ name: String, permissions: PDFAccessPermissions? = nil) throws -> (OpenedPDF, Data) {
+            let fixture = try XCTUnwrap(PDFDocument(data: fixture(pages: 2, pageAnnotations: [[],
+                ["<< /Type /Annot /Subtype /Text /Rect [45 430 69 454] /F 4 /Contents (Keep this remark) >>"]
+            ])))
+            var options: [PDFDocumentWriteOption: Any] = [
+                .ownerPasswordOption: "fixture owner password", .userPasswordOption: "  fixture reader  ",
+            ]
+            if let permissions { options[.accessPermissionsOption] = NSNumber(value: permissions.rawValue) }
+            let encrypted = try XCTUnwrap(fixture.dataRepresentation(options: options))
+            let path = directory.file(name + ".pdf")
+            try encrypted.write(to: path)
+            return (try OpenedPDF(url: path, protectedPDFTool: tool), encrypted)
+        }
+        let (source, encrypted) = try protectedFile("protected")
+        let output = directory.file("edited.pdf")
+        let rotate = PageEdit(mode: .rotate, pages: "2", sourcePages: "", inputs: [])
+        XCTAssertThrowsError(try rotate.write(source, to: output, protecting: [], allowUnencryptedOutput: true))
+        XCTAssertFalse(source.unlock(withPassword: "wrong"))
+        XCTAssertTrue(source.unlock(withPassword: "  fixture reader  "))
+        XCTAssertThrowsError(try rotate.write(source, to: output, protecting: []))
+        XCTAssertThrowsError(try rotate.write(source, to: source.url, protecting: [], allowUnencryptedOutput: true))
+        try rotate.write(source, to: output, protecting: [], allowUnencryptedOutput: true)
+        let edited = try OpenedPDF(url: output)
+        XCTAssertFalse(edited.document.isEncrypted)
+        XCTAssertEqual(edited.document.pageCount, 2)
+        XCTAssertEqual(edited.document.page(at: 0)?.rotation, 0)
+        XCTAssertEqual(edited.document.page(at: 1)?.rotation, 90)
+        XCTAssertEqual(edited.document.page(at: 1)?.annotations.first?.contents, "Keep this remark")
+        XCTAssertEqual(edited.document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        XCTAssertEqual(edited.document.string, source.document.string)
+        XCTAssertEqual(try Data(contentsOf: source.url), encrypted)
+
+        let (restricted, original) = try protectedFile("restricted", permissions: .allowsHighQualityPrinting)
+        XCTAssertTrue(restricted.unlock(withPassword: "  fixture reader  "))
+        XCTAssertFalse(restricted.document.allowsDocumentAssembly)
+        let beforeRejection = try Data(contentsOf: output)
+        XCTAssertThrowsError(try rotate.write(restricted, to: output, protecting: [], allowUnencryptedOutput: true))
+        XCTAssertEqual(try Data(contentsOf: output), beforeRejection)
+        XCTAssertEqual(try Data(contentsOf: restricted.url), original)
+    }
+
     func testSearchOccurrencesGeometryWrappingAndReplacement() throws {
         let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 50, rotations: true)))
         let search = DocumentSearch(document: document)
