@@ -40,6 +40,7 @@ final class ReaderTab {
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
     private(set) var marks: [DraftMark] = []
+    private(set) var draftGeneration = UUID()
     let recoveryID: UUID
     var recoveryAttempt = UUID()
     var checkpointState: DraftRecovery.CheckpointState?
@@ -52,7 +53,7 @@ final class ReaderTab {
 
     private func observeReview(_ review: ReviewRevisions) {
         reviewWasOpened = true
-        review.didChangeDraft = { [weak self] in self?.didChangeDraft?() }
+        review.didChangeDraft = { [weak self] in self?.draftChanged() }
     }
 
     func restoreReview(_ checkpoint: Data) throws {
@@ -150,6 +151,11 @@ final class ReaderTab {
     private func showMarks(_ next: [DraftMark]) {
         marks = next
         view.updateDrafts(next)
+        draftChanged()
+    }
+
+    private func draftChanged() {
+        draftGeneration = UUID()
         didChangeDraft?()
     }
 

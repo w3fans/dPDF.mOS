@@ -74,6 +74,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var sidebarVisible = true
     private var modalInProgress = false
     private var activeSaves = 0
+    private var draftExports = 0
+    private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
     private var printQuitReply: ((Bool) -> Void)?
     private var pendingFiles: [URL] = []
@@ -328,7 +330,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @discardableResult
     func addTab(_ opened: OpenedPDF, recoveryID: UUID = UUID(),
-                recoveredMarks: [(PlacedPDFMark, [PDFSource])] = [], recoveredReview: Data? = nil) throws -> ReaderTab {
+                recoveredMarks: [(PlacedPDFMark, [PDFSource])] = [], recoveredReview: Data? = nil,
+                selectOnOpen: Bool = true) throws -> ReaderTab {
         guard !opened.document.isLocked, opened.document.pageCount > 0 else {
             throw PDFError.invalidDocument
         }
@@ -370,7 +373,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             self.refreshControls()
         }
         tabs.append(tab)
-        select(tab)
+        if selectOnOpen { select(tab) } else { rebuildTabs() }
         return tab
     }
 
@@ -985,8 +988,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let additional = PlacedPDFMark(mark: mark, pageIndex: pageNumber - 1)
             try writeMarkedCopy(of: active, appending: additional, to: destination, protecting: input.sources,
-                                allowUnencryptedOutput: opened.document.isEncrypted)
-            recordMarkUse(input.saved)
+                                allowUnencryptedOutput: opened.document.isEncrypted) { [weak self] result in
+                switch result {
+                case .success: self?.recordMarkUse(input.saved)
+                case .failure(let error): self?.presentError("Could not place mark", error: error)
+                }
+            }
         } catch {
             presentError("Could not place mark", error: error)
         }
@@ -994,22 +1001,23 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func writeMarkedCopy(of tab: ReaderTab, appending mark: PlacedPDFMark? = nil,
                          to destination: URL, protecting extraSources: [PDFSource] = [],
-                         allowUnencryptedOutput: Bool = false) throws {
+                         allowUnencryptedOutput: Bool = false, completion: ((Result<Void, Error>) -> Void)? = nil) throws {
         if tab.hasReview {
             let review = try tab.review.get()
             try writeReviewCopy(of: tab, review: review, state: review.state, to: destination,
-                                appending: mark, protecting: extraSources, allowUnencryptedOutput: allowUnencryptedOutput)
+                                appending: mark, protecting: extraSources, allowUnencryptedOutput: allowUnencryptedOutput,
+                                completion: completion)
             return
         }
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
-        let pageNumber = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
-        try PDFMark.write(placements, from: tab.opened, to: destination, protecting: protected,
-                          allowUnencryptedOutput: allowUnencryptedOutput)
-        tab.savedCopy = destination
-        tab.clearMarks()
-        openFiles([destination])
-        active?.go(to: pageNumber)
+        let opened = tab.opened
+        try PDFSource.check(destination, against: protected + [opened.source])
+        publishDraftCopy(of: tab, to: destination, page: mark.map { $0.pageIndex + 1 } ?? tab.pageNumber,
+                         retire: { tab.clearMarks() }, completion: completion) {
+            try PDFMark.stage(placements, from: opened, to: destination, protecting: protected,
+                              allowUnencryptedOutput: allowUnencryptedOutput)
+        }
     }
 
     private func recordMarkUse(_ mark: SavedMark?) {
@@ -1115,6 +1123,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func exportReviewCopy() {
+        guard activeSaves == 0 else { return }
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
             choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions", "Clean Copy (Remove Review Remarks)"])
@@ -1148,29 +1157,27 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func writeReviewCopy(of tab: ReaderTab, review: ReviewRevisions, state: ReviewState, clean: Bool = false,
                          to destination: URL, appending mark: PlacedPDFMark? = nil,
-                         protecting extraSources: [PDFSource] = [], allowUnencryptedOutput: Bool = false) throws {
+                         protecting extraSources: [PDFSource] = [], allowUnencryptedOutput: Bool = false,
+                         completion: ((Result<Void, Error>) -> Void)? = nil) throws {
         let currentPage = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
-        if clean {
-            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected, marks: placements,
-                                               allowUnencryptedOutput: allowUnencryptedOutput)
-        } else {
-            try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected,
-                                          including: review, marks: placements,
+        try PDFSource.check(destination, against: protected + [tab.opened.source])
+        let prepare = review.prepareExport(of: tab.opened, with: state, clean: clean, to: destination,
+                                          protecting: protected, marks: placements,
                                           allowUnencryptedOutput: allowUnencryptedOutput)
+        let retire: (() throws -> Void)? = clean ? nil : {
             try review.retireDraft(in: tab.view)
             tab.clearMarks()
         }
-        tab.savedCopy = destination
-        openFiles([destination])
-        active?.go(to: currentPage)
+        publishDraftCopy(of: tab, to: destination, page: currentPage, retire: retire, completion: completion,
+                         prepare: prepare)
     }
 
     private func withReview(errorTitle: String = "Could not work with review",
                             allowNew: Bool = false,
                             _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
-        guard let tab = active, !modalInProgress, activeSaves == 0, allowNew || tab.hasReview else { return }
+        guard let tab = active, !modalInProgress, !draftEditingIsBusy, allowNew || tab.hasReview else { return }
         cancelPageGesture()
         modalInProgress = true
         defer {
@@ -1189,7 +1196,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func removeLastMark() { changeDraft { $0.removeLastMark() } }
 
     @objc func editDraftMarks() {
-        guard let tab = active, !tab.marks.isEmpty, !modalInProgress, activeSaves == 0 else { return }
+        guard let tab = active, !tab.marks.isEmpty, !modalInProgress, !draftEditingIsBusy else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         let picker = NSPopUpButton()
@@ -1460,22 +1467,42 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func publishCopy(of tab: ReaderTab, to url: URL, reopen: Bool,
+    private func publishDraftCopy(of tab: ReaderTab, to url: URL, page: Int, retire: (() throws -> Void)?,
+                                  completion: ((Result<Void, Error>) -> Void)?, prepare: @escaping () throws -> PDFStagedWrite) {
+        let generation = tab.draftGeneration
+        publishCopy(of: tab, to: url, reopen: false, isDraftExport: true, didPublish: { workspace in
+            if tab.draftGeneration == generation, workspace.tabs.contains(where: { $0 === tab }) { try retire?() }
+            let opened = try OpenedPDF(url: url)
+            if workspace.unlock(opened) {
+                let copy = try workspace.addTab(opened, selectOnOpen: workspace.active == nil || workspace.active === tab)
+                copy.go(to: page)
+            }
+        }, completion: completion, prepare: prepare)
+    }
+
+    private func publishCopy(of tab: ReaderTab, to url: URL, reopen: Bool, isDraftExport: Bool = false,
+                             didPublish: ((Workspace) throws -> Void)? = nil,
+                             completion: ((Result<Void, Error>) -> Void)? = nil,
                              prepare: @escaping () throws -> PDFStagedWrite) {
         activeSaves += 1
+        if isDraftExport { draftExports += 1 }
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try prepare() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 activeSaves -= 1
+                if isDraftExport { draftExports -= 1 }
                 refreshControls()
                 do {
-                    try result.get().publish(protecting: tabs.map { $0.opened.source })
+                    try result.get().publish(protecting: tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources))
                     tab.savedCopy = url
                     if reopen { openFiles([url]) }
+                    try didPublish?(self)
+                    completion?(.success(()))
                 } catch {
-                    presentError("Could not save \(url.lastPathComponent)", error: error)
+                    if let completion { completion(.failure(error)) }
+                    else { presentError("Could not save \(url.lastPathComponent)", error: error) }
                 }
             }
         }
@@ -1593,7 +1620,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard !reviewSidebar.isHidden else { return }
         let review = active.flatMap { $0.hasReview ? try? $0.review.get() : nil }
         reviewSidebar.show(review, in: active?.recoveryID, canEdit: active?.opened.document.allowsCommenting == true,
-                           isBusy: activeSaves > 0)
+                           isBusy: draftEditingIsBusy)
     }
 
     @objc private func viewDidChange(_ notification: Notification) {
@@ -1631,7 +1658,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let hasDraft = hasMarks || active?.hasReviewDraft == true
         markEditBar.show(mark, hasMarks: hasMarks,
                          canUndo: active?.canUndoMark == true, canRedo: active?.canRedoMark == true,
-                         isBusy: activeSaves > 0, hasDraft: hasDraft, recoveryEnabled: recoveryEnabled,
+                         isBusy: draftEditingIsBusy, hasDraft: hasDraft, recoveryEnabled: recoveryEnabled,
                          recoveryState: active?.checkpointState)
     }
 
@@ -1659,16 +1686,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(toggleSidebar):
             menuItem.state = sidebarVisible ? .on : .off
             return active != nil
-        case #selector(reviewRevisions), #selector(goToReviewRemark), #selector(exportReviewCopy):
+        case #selector(exportReviewCopy):
             return !modalInProgress && activeSaves == 0 && active?.hasReview == true
+        case #selector(reviewRevisions), #selector(goToReviewRemark):
+            return !modalInProgress && !draftEditingIsBusy && active?.hasReview == true
         case #selector(newReviewRevision), #selector(addReviewRemark), #selector(editReviewRemark):
-            return !modalInProgress && activeSaves == 0 && active.map {
+            return !modalInProgress && !draftEditingIsBusy && active.map {
                 let document = $0.opened.document
                 return (menuItem.action != #selector(editReviewRemark) || $0.hasReview)
                     && !document.isLocked && document.allowsCommenting
             } == true
         case #selector(undoReviewEdit), #selector(redoReviewEdit):
-            guard !modalInProgress, activeSaves == 0, let tab = active, tab.reviewWasOpened,
+            guard !modalInProgress, !draftEditingIsBusy, let tab = active, tab.reviewWasOpened,
                   let review = try? tab.review.get() else { return false }
             return menuItem.action == #selector(undoReviewEdit) ? review.canUndo : review.canRedo
         case #selector(toggleDraftRecovery):

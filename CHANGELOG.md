@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m29 - 2026-12-01
+
+- Prepare mark, review, and clean-copy exports in the background. Keep edits made after export begins, leave the selected tab in place if the reader switches documents, and protect PDFs opened before the copy is saved.
+
 ## 0.1.59-m28 - 2026-12-01
 
 - Use qpdf when available to save signatures and stamps as annotations while preserving the original page streams. PDFKit remains available for marks-only export with qpdf absent.

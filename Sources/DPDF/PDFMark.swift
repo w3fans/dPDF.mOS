@@ -75,6 +75,12 @@ struct PDFMark {
 
     static func write(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
                       protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false) throws {
+        try stage(marks, from: source, to: destination, protecting: additional,
+                  allowUnencryptedOutput: allowUnencryptedOutput).publish(protecting: [])
+    }
+
+    static func stage(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
+                      protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false) throws -> PDFStagedWrite {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
@@ -96,7 +102,7 @@ struct PDFMark {
             throw PDFMarkError.outputUnavailable
         }
         try verify(identifiers, in: result)
-        try PDFSource.write(bytes, to: destination, protecting: protected)
+        return try PDFSource.stage(bytes, to: destination, protecting: protected)
     }
 
     static func add(_ marks: [PlacedPDFMark], to document: PDFDocument) throws -> [Int: Set<String>] {

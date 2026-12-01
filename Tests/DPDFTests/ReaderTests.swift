@@ -261,10 +261,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Recovered note"])
         XCTAssertEqual(restored.marks.count, 1)
         let output = directory.file("approved.pdf")
-        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output))
-        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state,
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: restored, review: review, state: review.state, to: output))
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: restored, review: review, state: review.state,
                                                             to: source, allowUnencryptedOutput: true))
-        try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output,
+        try waitForReviewCopy(in: workspace, of: restored, review: review, state: review.state, to: output,
                                       allowUnencryptedOutput: true)
         let result = try OpenedPDF(url: output)
         XCTAssertFalse(result.document.isEncrypted)
@@ -1532,7 +1532,7 @@ final class ReaderTests: XCTestCase {
         let displayMark = try XCTUnwrap(tab.marks.first)
         XCTAssertEqual(displayMark.bounds.width, rawMark.width * 2, accuracy: 0.01)
         let copy = directory.file("edited.pdf")
-        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: copy)
+        try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: copy)
         let result = try XCTUnwrap(PDFDocument(url: copy))
         let exported = try XCTUnwrap(result.page(at: 2))
         XCTAssertEqual(exported.annotations.first?.bounds, rectangle.applying(.init(scaleX: 0.5, y: 0.5)))
@@ -2607,7 +2607,7 @@ final class ReaderTests: XCTestCase {
         workspace.redoMark()
         XCTAssertEqual(tab.marks.first?.id, draft.id)
         let output = directory.file("stamped.pdf")
-        try workspace.writeMarkedCopy(of: tab, to: output)
+        try waitForMarkedCopy(in: workspace, of: tab, to: output)
         let marked = try OpenedPDF(url: output)
         XCTAssertTrue(marked.document.page(at: 0)?.annotations.isEmpty == true)
         let annotation = try XCTUnwrap(marked.document.page(at: 1)?.annotations.first)
@@ -2801,6 +2801,73 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(stamp.bounds.width * 2 * 25.4 / 72, 41, accuracy: 0.02)
     }
 
+    func testDraftExportKeepsNewEditsAndProtectsPDFsOpenedDuringSave() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("draft.pdf")
+        let other = directory.file("other.pdf")
+        let protected = directory.file("protected.pdf")
+        let original = fixture(pages: 2)
+        let existing = fixture(pages: 1, repeats: 7)
+        try original.write(to: input)
+        try existing.write(to: other)
+        try existing.write(to: protected)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Signature", widthMM: 29,
+                           opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        let marked = directory.file("marked.pdf")
+        try waitForExport { done in
+            try workspace.writeMarkedCopy(of: tab, to: marked, completion: done)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marked.path))
+            try tab.replaceMark(at: 0, with: mark.positioned(at: CGPoint(x: 0.5, y: 0.4), width: 44), sourcePage: page)
+            workspace.openFiles([other])
+        }
+        XCTAssertEqual(workspace.active?.opened.url, other)
+        XCTAssertEqual(tab.savedCopy, marked)
+        XCTAssertEqual(tab.marks.first?.placement.mark.widthMM, 44)
+        XCTAssertTrue(tab.canUndoMark)
+        let markedDocument = try XCTUnwrap(PDFDocument(url: marked))
+        let stamp = try XCTUnwrap(markedDocument.page(at: 0)?.annotations.first)
+        XCTAssertEqual(stamp.bounds.width * 25.4 / 72, 29, accuracy: 0.01)
+
+        workspace.select(tab)
+        let review = try tab.review.get()
+        try review.addRemark(kind: .note, text: "First note", rectangle: CGRect(x: 120, y: 400, width: 24, height: 24),
+                             on: page, to: tab.view)
+        XCTAssertThrowsError(try waitForExport { done in
+            try workspace.writeMarkedCopy(of: tab, to: protected, completion: done)
+            workspace.openFiles([protected])
+        })
+        XCTAssertEqual(try Data(contentsOf: protected), existing)
+        XCTAssertEqual(tab.savedCopy, marked)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["First note"])
+        XCTAssertEqual(tab.marks.first?.placement.mark.widthMM, 44)
+
+        workspace.select(tab)
+        let mixed = directory.file("mixed.pdf")
+        try waitForExport { done in
+            try workspace.writeMarkedCopy(of: tab, to: mixed, completion: done)
+            let remark = try XCTUnwrap(review.visibleRemarks.first)
+            try review.editRemark(remark, replacingText: "Newer note", in: tab.view)
+        }
+        let mixedDocument = try XCTUnwrap(PDFDocument(url: mixed))
+        let writtenReview = try ReviewRevisions(document: mixedDocument, requireVerifiedThreads: true)
+        XCTAssertEqual(writtenReview.visibleRemarks.map(\.text), ["First note"])
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Newer note"])
+        XCTAssertEqual(tab.marks.first?.placement.mark.widthMM, 44)
+        XCTAssertTrue(tab.hasReviewDraft)
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
     func testDraftMarksStayWithTheirTabAndExportTogether() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2916,10 +2983,10 @@ final class ReaderTests: XCTestCase {
         workspace.redoMark()
         XCTAssertEqual(tab.marks[1].placement.mark.widthMM, 44)
 
-        XCTAssertThrowsError(try workspace.writeMarkedCopy(of: tab, to: input))
+        XCTAssertThrowsError(try waitForMarkedCopy(in: workspace, of: tab, to: input))
         XCTAssertEqual(tab.marks.count, 3)
         let output = directory.file("marked.pdf")
-        try workspace.writeMarkedCopy(of: tab, to: output)
+        try waitForMarkedCopy(in: workspace, of: tab, to: output)
         XCTAssertTrue(tab.marks.isEmpty)
         XCTAssertFalse(tab.canUndoMark)
         XCTAssertTrue(tab.opened.document.page(at: 0)?.annotations.isEmpty == true)
@@ -3021,7 +3088,7 @@ final class ReaderTests: XCTestCase {
         workspace.undoMark()
         XCTAssertEqual(tab.marks.first?.bounds, resized.bounds)
         let output = directory.file("moved.pdf")
-        try workspace.writeMarkedCopy(of: tab, to: output)
+        try waitForMarkedCopy(in: workspace, of: tab, to: output)
         let reopened = try OpenedPDF(url: output)
         let annotation = try XCTUnwrap(reopened.document.page(at: 1)?.annotations.first)
         XCTAssertEqual(annotation.bounds.height * 2 * 25.4 / 72, 39, accuracy: 0.1)
@@ -3122,7 +3189,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(recovered.isAspectLocked)
 
         let output = directory.file("resized.pdf")
-        try workspace.writeMarkedCopy(of: tab, to: output)
+        try waitForMarkedCopy(in: workspace, of: tab, to: output)
         let exported = try OpenedPDF(url: output)
         let annotation = try XCTUnwrap(exported.document.page(at: 1)?.annotations.first)
         XCTAssertEqual(annotation.bounds.width, 16 * 72 / 25.4 / 2, accuracy: 0.01)
@@ -3278,10 +3345,10 @@ final class ReaderTests: XCTestCase {
         let mark = try XCTUnwrap(tab.marks.first?.placement.mark)
         XCTAssertEqual(mark.heightMM, 24)
         XCTAssertEqual(mark.center.x, 0.65)
-        XCTAssertThrowsError(try workspace.writeMarkedCopy(of: tab, to: original))
+        XCTAssertThrowsError(try waitForMarkedCopy(in: workspace, of: tab, to: original))
         XCTAssertEqual(try recovery.entries().map(\.id), [id])
         let output = directory.file("recovered-export.pdf")
-        try workspace.writeMarkedCopy(of: tab, to: output)
+        try waitForMarkedCopy(in: workspace, of: tab, to: output)
         XCTAssertTrue(try recovery.entries().isEmpty)
         XCTAssertEqual(try Data(contentsOf: original), replacement)
         let exported = try OpenedPDF(url: output)
@@ -3793,10 +3860,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Recovered note"])
         XCTAssertEqual(review.state.filter, .selected([2]))
         XCTAssertFalse(review.canUndo)
-        XCTAssertThrowsError(try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: input))
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: restored, review: review, state: review.state, to: input))
         XCTAssertEqual(try recovery.entries().map(\.id), [id])
         let output = directory.file("recovered.pdf")
-        try workspace.writeReviewCopy(of: restored, review: review, state: review.state, to: output)
+        try waitForReviewCopy(in: workspace, of: restored, review: review, state: review.state, to: output)
         XCTAssertTrue(try recovery.entries().isEmpty)
         let opened = try OpenedPDF(url: output)
         XCTAssertEqual(opened.document.page(at: 1)?.annotations.map(\.type), ["Text", "Stamp"])
@@ -3885,7 +3952,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(list.numberOfRows, 1)
         XCTAssertEqual(list.selectedRow, -1)
         let output = directory.file("edited-review.pdf")
-        try workspace.writeReviewCopy(of: tab, review: review, state: state, to: output)
+        try waitForReviewCopy(in: workspace, of: tab, review: review, state: state, to: output)
         let saved = try XCTUnwrap(PDFDocument(url: output))
         let exported = try ReviewRevisions(document: saved, requireVerifiedThreads: true)
         XCTAssertEqual(exported.visibleRemarks.map(\.text), ["New follow-up\nSecond line"])
@@ -3954,7 +4021,7 @@ final class ReaderTests: XCTestCase {
                                 heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
         try tab.addMark(signature, pageIndex: 1, sourcePage: page, protecting: [otherTab.opened.source])
         let clean = directory.file("clean-marked.pdf")
-        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, clean: true, to: clean)
+        try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, clean: true, to: clean)
         XCTAssertTrue(tab.hasReviewDraft)
         XCTAssertEqual(tab.marks.count, 1)
         let cleanCopy = try OpenedPDF(url: clean)
@@ -3963,10 +4030,10 @@ final class ReaderTests: XCTestCase {
         workspace.select(tab)
 
         let output = directory.file("reviewed.pdf")
-        XCTAssertThrowsError(try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: other))
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: other))
         XCTAssertTrue(tab.hasReviewDraft)
         XCTAssertEqual(tab.marks.count, 1)
-        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: output)
+        try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
         XCTAssertFalse(tab.hasReviewDraft)
         XCTAssertTrue(tab.marks.isEmpty)
         XCTAssertFalse(review.canUndo)
@@ -3998,7 +4065,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(area["y"]), (200 - 18) / 576, accuracy: 0.001)
         let markedAgain = directory.file("reviewed-with-stamp.pdf")
         let reviewedTab = try XCTUnwrap(workspace.active)
-        try workspace.writeMarkedCopy(of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
+        try waitForMarkedCopy(in: workspace, of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
                                       to: markedAgain)
         let secondCopy = try OpenedPDF(url: markedAgain)
         XCTAssertEqual(try ReviewRevisions(document: secondCopy.document).visibleRemarks.count, 3)
@@ -4296,6 +4363,33 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: output), existing)
+    }
+
+    private func waitForExport(file: StaticString = #filePath, line: UInt = #line,
+                               _ start: (@escaping (Result<Void, Error>) -> Void) throws -> Void) throws {
+        var result: Result<Void, Error>?
+        try start { result = $0 }
+        let deadline = Date().addingTimeInterval(10)
+        while result == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        try XCTUnwrap(result, "Expected export completion", file: file, line: line).get()
+    }
+
+    private func waitForMarkedCopy(in workspace: Workspace, of tab: ReaderTab, appending mark: PlacedPDFMark? = nil,
+                                   to destination: URL, allowUnencryptedOutput: Bool = false) throws {
+        try waitForExport { completion in
+            try workspace.writeMarkedCopy(of: tab, appending: mark, to: destination,
+                                          allowUnencryptedOutput: allowUnencryptedOutput, completion: completion)
+        }
+    }
+
+    private func waitForReviewCopy(in workspace: Workspace, of tab: ReaderTab, review: ReviewRevisions, state: ReviewState,
+                                   clean: Bool = false, to destination: URL, allowUnencryptedOutput: Bool = false) throws {
+        try waitForExport { completion in
+            try workspace.writeReviewCopy(of: tab, review: review, state: state, clean: clean, to: destination,
+                                           allowUnencryptedOutput: allowUnencryptedOutput, completion: completion)
+        }
     }
 
     private func makeSharedPDF(in directory: TestDirectory, pages: Int, arguments: [String] = []) throws -> URL {
