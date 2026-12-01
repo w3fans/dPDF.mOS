@@ -397,7 +397,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    @objc func printDocument() {
+    @objc func printDocument() { choosePrintSettings(quick: false) }
+
+    @objc func quickPrintDocument() { choosePrintSettings(quick: true) }
+
+    private func choosePrintSettings(quick: Bool) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         guard active.marks.isEmpty, !active.hasReviewDraft else {
             presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
@@ -414,16 +418,31 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         ranges.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
         let scaling = NSPopUpButton()
         scaling.addItems(withTitles: ["Fit to Paper", "Actual Size"])
+        let queues = quick ? NSPrinter.printerNames.sorted() : []
+        let queue = NSPopUpButton()
+        if quick {
+            guard !queues.isEmpty else {
+                presentError("Could not print", error: PrintError.unsupportedDestination)
+                return
+            }
+            queue.setAccessibilityLabel("Printer")
+            queue.addItems(withTitles: queues)
+            let preferred = RecentPrinter().name(among: queues) ?? NSPrintInfo.shared.printer.name
+            if queues.contains(preferred) {
+                queue.selectItem(withTitle: preferred)
+            }
+        }
         let settings = NSAlert()
-        settings.messageText = "Print \(active.opened.url.lastPathComponent)"
-        settings.informativeText = "Choose pages and scaling before opening the macOS print dialog."
-        let controls = NSStackView(views: [scope, ranges, scaling])
+        settings.messageText = (quick ? "Quick Print " : "Print ") + active.opened.url.lastPathComponent
+        settings.informativeText = quick ? "Choose a printer, pages, and scaling."
+            : "Choose pages and scaling before opening the macOS print dialog."
+        let controls = NSStackView(views: (quick ? [queue] : []) + [scope, ranges, scaling])
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.spacing = 8
         settings.accessoryView = controls
         controls.frame.size = controls.fittingSize
-        settings.addButton(withTitle: "Continue")
+        settings.addButton(withTitle: quick ? "Print" : "Continue")
         settings.addButton(withTitle: "Cancel")
 
         while settings.runModal() == .alertFirstButtonReturn {
@@ -435,6 +454,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             do {
                 let reviewState = active.hasReview ? try? active.review.get().state : nil
+                if quick, let name = queue.titleOfSelectedItem {
+                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
+                                             queue: name, reviewState: reviewState)
+                    submitQuickPrint(job, to: name, among: queues)
+                    return
+                }
                 let print = try NativePrint(opened: active.opened, pages: pages, fit: scaling.indexOfSelectedItem == 0,
                                             recentPrinter: RecentPrinter(), reviewState: reviewState)
                 guard print.chooseDestination() else { return }
@@ -456,6 +481,29 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             } catch {
                 presentError("Could not print", error: error)
                 return
+            }
+        }
+    }
+
+    private func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [String]) {
+        activeSaves += 1
+        refreshControls()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try job.submit() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                activeSaves -= 1
+                refreshControls()
+                do {
+                    let id = try result.get()
+                    try RecentPrinter().submit(to: queue, among: queues) {}
+                    let alert = NSAlert()
+                    alert.messageText = "Print job submitted"
+                    alert.informativeText = "\(queue) accepted job \(id)."
+                    alert.beginSheetModal(for: window)
+                } catch {
+                    presentError("Quick Print could not confirm submission", error: error)
+                }
             }
         }
     }
@@ -1233,7 +1281,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
         case #selector(removeLastMark), #selector(editDraftMarks):
             return !modalInProgress && active?.marks.isEmpty == false
-        case #selector(savePanel), #selector(sharePDF), #selector(printDocument), #selector(editPages), #selector(placeMark),
+        case #selector(savePanel), #selector(sharePDF), #selector(printDocument), #selector(quickPrintDocument),
+             #selector(editPages), #selector(placeMark),
              #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil

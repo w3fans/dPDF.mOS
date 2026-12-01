@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m10 - 2026-12-01
+
+- Send PDF data directly to an installed macOS print queue with Quick Print. Choose the printer, page range, and scaling before submitting.
+
 ## 0.1.58-m9 - 2026-12-01
 
 - Select text in a rectangle with Option-drag or Edit → Select Text in Area. Copy the selected text with the native Copy command.

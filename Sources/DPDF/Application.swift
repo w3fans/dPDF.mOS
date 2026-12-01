@@ -76,6 +76,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Save As…", to: file, action: #selector(Workspace.savePanel), key: "s",
             modifiers: [.command, .shift], target: workspace).isAlternate = true
         add("Print…", to: file, action: #selector(Workspace.printDocument), key: "p", target: workspace)
+        add("Quick Print…", to: file, action: #selector(Workspace.quickPrintDocument), target: workspace)
         add("Edit Pages…", to: file, action: #selector(Workspace.editPages), target: workspace)
         add("Marks…", to: file, action: #selector(Workspace.placeMark), target: workspace)
         add("Saved Marks…", to: file, action: #selector(Workspace.placeSavedMark), target: workspace)

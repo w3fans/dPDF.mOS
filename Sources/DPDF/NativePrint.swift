@@ -5,6 +5,8 @@ enum PrintError: LocalizedError {
     case invalidRange(Int)
     case restricted
     case customActualSize
+    case quickRequiresUnencrypted
+    case unconfirmed(String)
     case unavailable
     case unsupportedDestination
     case failed
@@ -14,6 +16,10 @@ enum PrintError: LocalizedError {
         case .invalidRange(let count): return "Enter up to 64 page ranges within 1–\(count), such as 1–3,7."
         case .restricted: return "This PDF does not allow printing."
         case .customActualSize: return "Actual Size is unavailable for custom page units. Choose Fit to Paper."
+        case .quickRequiresUnencrypted: return "Choose Print for password-protected PDFs."
+        case .unconfirmed(let response):
+            let message = "CUPS did not confirm the job. Check the print queue before sending it again."
+            return response.isEmpty ? message : message + "\n\n" + response
         case .unavailable: return "macOS could not prepare the print job."
         case .unsupportedDestination: return "Choose a printer, Preview, or Save as PDF."
         case .failed: return "The print operation did not complete."

@@ -570,6 +570,44 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testQuickPrintUsesTheOpenedPDFSnapshotAndCanonicalPageRanges() throws {
+        let directory = try TestDirectory()
+        let input = try makeSharedPDF(in: directory, pages: 6)
+        let source = try Data(contentsOf: input)
+        let opened = try OpenedPDF(url: input)
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: input, options: .atomic)
+        let job = try QuickPrint(opened: opened, pages: .ranges("6,2–3,2"), fit: true, queue: "Test_Queue")
+        XCTAssertEqual(job.data, source)
+        XCTAssertEqual(job.arguments, [
+            "-d", "Test_Queue", "-t", "shared", "-n", "1", "-o", "document-format=application/pdf",
+            "-o", "print-scaling=fit", "-o", "number-up=1", "-o", "job-sheets=none", "-P", "2-3,6", "-",
+        ])
+        let full = try QuickPrint(opened: opened, pages: .all, fit: false, queue: "Test_Queue")
+        XCTAssertTrue(full.arguments.contains("print-scaling=none"))
+        XCTAssertFalse(full.arguments.contains("-P"))
+        XCTAssertThrowsError(try QuickPrint(opened: opened, pages: .current(7), fit: true, queue: "Test_Queue"))
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
+    }
+
+    func testPhysicalQuickPrintOnePage() throws {
+        guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queue.isEmpty else {
+            throw XCTSkip("Quick Print hardware verification requires an explicitly selected queue")
+        }
+        let directory = try TestDirectory()
+        let fixture = try makeSharedPDF(in: directory, pages: 3)
+        let input = directory.file("dPDF Quick Print test page two.pdf")
+        try FileManager.default.moveItem(at: fixture, to: input)
+        let bytes = try Data(contentsOf: input)
+        let opened = try OpenedPDF(url: input)
+        let job = try QuickPrint(opened: opened, pages: .current(2), fit: true, queue: queue)
+        let started = Date()
+        let id = try job.submit()
+        print("DPDF_QUICK_PRINT_JOB=\(id) DPDF_QUICK_PRINT_SUBMISSION_SECONDS=\(Date().timeIntervalSince(started))")
+        XCTAssertTrue(id.hasPrefix(queue + "-"))
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testPhysicalNativePrintOnePage() throws {
         guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_PRINTER"], !queue.isEmpty else {
             throw XCTSkip("Physical printing requires an explicitly selected queue")
