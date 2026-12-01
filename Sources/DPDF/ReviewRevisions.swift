@@ -420,7 +420,8 @@ final class ReviewRevisions {
     }
 
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
-                          protecting additional: [PDFSource], including authoring: ReviewRevisions? = nil) throws {
+                          protecting additional: [PDFSource], including authoring: ReviewRevisions? = nil,
+                          marks: [PlacedPDFMark] = []) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing(allowReviewMetadata: true)
@@ -438,6 +439,7 @@ final class ReviewRevisions {
         }
         let generated = try review.prepareAnnotations(for: draft, in: document)
         for item in generated { item.page.addAnnotation(item.annotation) }
+        let identifiers = try PDFMark.add(marks, to: document)
         for item in retained + generated {
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
@@ -471,11 +473,20 @@ final class ReviewRevisions {
                   let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
                   return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
               }) else { throw ReviewError.outputUnavailable }
+        try PDFMark.verify(identifiers, in: reopened)
         try PDFSource.write(output, to: destination, protecting: protected)
     }
 
     static func writeCleanCopy(of source: OpenedPDF, to destination: URL,
-                               protecting additional: [PDFSource]) throws {
+                               protecting additional: [PDFSource], marks: [PlacedPDFMark] = []) throws {
+        guard hasMetadata(in: source.document) else {
+            if marks.isEmpty {
+                try source.saveAs(destination, protecting: additional)
+            } else {
+                try PDFMark.write(marks, from: source, to: destination, protecting: additional)
+            }
+            return
+        }
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing(allowReviewMetadata: true)
@@ -484,14 +495,19 @@ final class ReviewRevisions {
         let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }
         remove(owned.map { ($0.page, $0.annotation) })
         let expected = (0..<document.pageCount).map { annotationSignatures(on: document.page(at: $0)) }
+        let identifiers = try PDFMark.add(marks, to: document)
         guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
         let output = try ReviewCatalog.removingMetadata(in: serialized)
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount,
               !hasMetadata(in: reopened),
-              (0..<reopened.pageCount).map({ annotationSignatures(on: reopened.page(at: $0)) }) == expected,
+              (0..<reopened.pageCount).map({
+                  let names = identifiers[$0] ?? []
+                  return annotationSignatures(on: reopened.page(at: $0)).filter { !names.contains($0.name ?? "") }
+              }) == expected,
               try ReviewAnnotationGraph.owned(in: reopened, matching: { $0.hasPrefix(review.workspacePrefix) }).isEmpty else {
             throw ReviewError.outputUnavailable
         }
+        try PDFMark.verify(identifiers, in: reopened)
         try PDFSource.write(output, to: destination, protecting: protected)
     }
 

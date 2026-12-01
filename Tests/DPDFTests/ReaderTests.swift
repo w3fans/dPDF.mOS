@@ -1865,11 +1865,30 @@ final class ReaderTests: XCTestCase {
         workspace.redoReviewEdit()
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Checked §2", "Read", "Verify"])
 
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(NSColor.systemBlue.cgColor)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let signature = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Signature", widthMM: 29,
+                                heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(signature, pageIndex: 1, sourcePage: page, protecting: [otherTab.opened.source])
+        let clean = directory.file("clean-marked.pdf")
+        try workspace.writeReviewCopy(of: tab, review: review, state: review.state, clean: true, to: clean)
+        XCTAssertTrue(tab.hasReviewDraft)
+        XCTAssertEqual(tab.marks.count, 1)
+        let cleanCopy = try OpenedPDF(url: clean)
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanCopy.document))
+        XCTAssertEqual(cleanCopy.document.page(at: 1)?.annotations.map(\.type), ["Stamp"])
+        workspace.select(tab)
+
         let output = directory.file("reviewed.pdf")
         XCTAssertThrowsError(try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: other))
         XCTAssertTrue(tab.hasReviewDraft)
+        XCTAssertEqual(tab.marks.count, 1)
         try workspace.writeReviewCopy(of: tab, review: review, state: review.state, to: output)
         XCTAssertFalse(tab.hasReviewDraft)
+        XCTAssertTrue(tab.marks.isEmpty)
         XCTAssertFalse(review.canUndo)
         XCTAssertEqual(tab.savedCopy, output)
         XCTAssertEqual(workspace.active?.pageNumber, 2)
@@ -1881,8 +1900,9 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(loaded.visibleRemarks.map(\.pageNumber), [2, 2, 2])
         let savedPage = try XCTUnwrap(saved.document.page(at: 1))
         let marks = savedPage.annotations
-        XCTAssertEqual(marks.map(\.type), ["Text", "Highlight", "Underline"])
+        XCTAssertEqual(marks.map(\.type), ["Text", "Highlight", "Underline", "Stamp"])
         XCTAssertTrue(marks.allSatisfy(\.shouldPrint))
+        XCTAssertTrue(marks[3].hasAppearanceStream)
         XCTAssertEqual(marks[1].quadrilateralPoints?.count, 4)
         XCTAssertEqual(marks[2].quadrilateralPoints?.count, 4)
         XCTAssertEqual(marks[1].bounds.minX, 200, accuracy: 0.1)
@@ -1896,6 +1916,13 @@ final class ReaderTests: XCTestCase {
         let area = try XCTUnwrap(entries[1]["bounds"] as? [String: Double])
         XCTAssertEqual(try XCTUnwrap(area["x"]), (400 - 22) / 748, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(area["y"]), (200 - 18) / 576, accuracy: 0.001)
+        let markedAgain = directory.file("reviewed-with-stamp.pdf")
+        let reviewedTab = try XCTUnwrap(workspace.active)
+        try workspace.writeMarkedCopy(of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
+                                      to: markedAgain)
+        let secondCopy = try OpenedPDF(url: markedAgain)
+        XCTAssertEqual(try ReviewRevisions(document: secondCopy.document).visibleRemarks.count, 3)
+        XCTAssertEqual(secondCopy.document.page(at: 1)?.annotations.filter { $0.type == "Stamp" }.count, 2)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: other), otherBytes)
     }

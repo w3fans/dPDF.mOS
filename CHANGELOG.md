@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m6 - 2026-12-01
+
+- Export review remarks together with signatures and stamps. Clean copies keep the marks while leaving both kinds of drafts available in the source tab.
+
 ## 0.1.58-m5 - 2026-12-01
 
 - Update or remove a visible review remark. Reopen exported edits with their popup and replies intact, or export a removal that also deletes the owned thread.

@@ -70,6 +70,16 @@ struct PDFMark {
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing()
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
+        let identifiers = try add(marks, to: document)
+        guard let bytes = document.dataRepresentation(),
+              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
+            throw PDFMarkError.outputUnavailable
+        }
+        try verify(identifiers, in: result)
+        try PDFSource.write(bytes, to: destination, protecting: protected)
+    }
+
+    static func add(_ marks: [PlacedPDFMark], to document: PDFDocument) throws -> [Int: Set<String>] {
         var identifiers: [Int: Set<String>] = [:]
         for placement in marks {
             let index = placement.pageIndex
@@ -80,10 +90,10 @@ struct PDFMark {
             page.addAnnotation(try placement.mark.annotation(on: page, identifier: identifier))
             identifiers[index, default: []].insert(identifier)
         }
-        guard let bytes = document.dataRepresentation(),
-              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
-            throw PDFMarkError.outputUnavailable
-        }
+        return identifiers
+    }
+
+    static func verify(_ identifiers: [Int: Set<String>], in result: PDFDocument) throws {
         for (index, required) in identifiers {
             let saved = result.page(at: index)?.annotations.compactMap { annotation -> String? in
                 guard annotation.hasAppearanceStream, annotation.shouldDisplay, annotation.shouldPrint else { return nil }
@@ -91,7 +101,6 @@ struct PDFMark {
             } ?? []
             guard required.isSubset(of: saved) else { throw PDFMarkError.outputUnavailable }
         }
-        try PDFSource.write(bytes, to: destination, protecting: protected)
     }
 
     func pageGeometry(on page: PDFPage, rotation sourceRotation: Int? = nil) throws -> (bounds: CGRect, rotation: Int) {

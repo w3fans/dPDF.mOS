@@ -374,6 +374,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func savePanel() {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
+        if active.hasReviewDraft {
+            exportReviewCopy()
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
@@ -623,7 +627,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let opened = active.opened
         let pageNumber = active.pageNumber
         do {
-            let document = try opened.documentForEditing()
+            let document = try opened.documentForEditing(allowReviewMetadata: true)
             guard document.allowsCommenting else { throw PDFMarkError.restricted }
             guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
             guard let input = try load() else { return }
@@ -659,6 +663,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func writeMarkedCopy(of tab: ReaderTab, appending mark: PlacedPDFMark? = nil,
                          to destination: URL, protecting extraSources: [PDFSource] = []) throws {
+        if tab.hasReview {
+            let review = try tab.review.get()
+            try writeReviewCopy(of: tab, review: review, state: review.state, to: destination,
+                                appending: mark, protecting: extraSources)
+            return
+        }
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let pageNumber = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
@@ -704,6 +714,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             self.reviewPlacementHint.superview?.isHidden = true
             do {
                 try review.addRemark(kind: kind, text: contents, rectangle: rectangle, on: page, to: tab.view)
+                self.refreshControls()
             } catch {
                 self.presentError("Could not place review remark", error: error)
             }
@@ -761,10 +772,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func exportReviewCopy() {
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
-            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions"])
-            if ReviewRevisions.hasMetadata(in: tab.opened.document) {
-                choices.addItem(withTitle: "Clean Copy (Remove Review Remarks)")
-            }
+            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions", "Clean Copy (Remove Review Remarks)"])
             choices.setAccessibilityLabel("Review copy visibility")
             choices.frame.size = choices.fittingSize
             let alert = NSAlert()
@@ -791,15 +799,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func writeReviewCopy(of tab: ReaderTab, review: ReviewRevisions, state: ReviewState, clean: Bool = false,
-                         to destination: URL) throws {
-        let currentPage = tab.pageNumber
-        let protected = tabs.map { $0.opened.source }
+                         to destination: URL, appending mark: PlacedPDFMark? = nil,
+                         protecting extraSources: [PDFSource] = []) throws {
+        let currentPage = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
+        let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
+        let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         if clean {
-            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected)
+            try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected, marks: placements)
         } else {
             try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected,
-                                          including: review)
+                                          including: review, marks: placements)
             try review.retireDraft(in: tab.view)
+            tab.clearMarks()
         }
         tab.savedCopy = destination
         openFiles([destination])
@@ -812,7 +823,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard let tab = active, !modalInProgress, activeSaves == 0, allowNew || tab.hasReview else { return }
         cancelReviewPlacement()
         modalInProgress = true
-        defer { modalInProgress = false }
+        defer {
+            modalInProgress = false
+            refreshControls()
+        }
         do {
             tab.reviewWasOpened = true
             let review = try tab.review.get()
@@ -851,7 +865,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             tab.removeMark(at: index)
         } else {
             do {
-                let source = try tab.opened.documentForEditing()
+                let source = try tab.opened.documentForEditing(allowReviewMetadata: true)
                 guard let page = source.page(at: selected.pageIndex) else { throw PDFMarkError.invalidPlacement }
                 let others = tab.marks.enumerated().compactMap { position, item in
                     position != index && item.placement.pageIndex == selected.pageIndex ? item.placement.mark : nil
@@ -1144,7 +1158,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         documentControls.forEach { $0.isEnabled = hasDocument }
         saveButton?.isEnabled = hasDocument && activeSaves == 0
         shareButton?.isEnabled = hasDocument && activeSaves == 0
-        saveButton?.title = active?.marks.isEmpty == false ? "Save Marked Copy…" : "Save As…"
+        if active?.hasReviewDraft == true {
+            saveButton?.title = "Export Review Copy…"
+        } else {
+            saveButton?.title = active?.marks.isEmpty == false ? "Save Marked Copy…" : "Save As…"
+        }
         empty.isHidden = hasDocument
         sidebar.isHidden = !hasDocument || !sidebarVisible
         tabStrip.isHidden = !hasDocument
