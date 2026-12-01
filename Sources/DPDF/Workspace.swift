@@ -49,6 +49,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let thumbnails = PDFThumbnailView()
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
+    private let reviewSidebar = ReviewSidebar(frame: .zero)
     private let searchBar = NSStackView()
     private let pageGestureHint = NSTextField(labelWithString: "")
     let searchField = NSSearchField()
@@ -217,11 +218,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         sidebar.orientation = .vertical
         sidebar.alignment = .leading
         sidebar.spacing = 0
-        sidebar.widthAnchor.constraint(equalToConstant: 166).isActive = true
+        sidebar.widthAnchor.constraint(equalToConstant: 190).isActive = true
         let selector = NSSegmentedControl(
-            labels: ["Pages", "Bookmarks"], trackingMode: .selectOne,
+            labels: ["Pages", "Bookmarks", "Review"], trackingMode: .selectOne,
             target: self, action: #selector(changeSidebar)
         )
+        selector.controlSize = .small
+        selector.setAccessibilityLabel("Reader sidebar section")
         selector.selectedSegment = 0
         addRow(row([selector]), to: sidebar)
         separator(in: sidebar)
@@ -247,6 +250,25 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         outlineScroll.hasVerticalScroller = true
         outlineScroll.isHidden = true
         addRow(outlineScroll, to: sidebar)
+        reviewSidebar.isHidden = true
+        addRow(reviewSidebar, to: sidebar)
+        reviewSidebar.didSelectRemark = { [weak self] remark in
+            guard let self, let active, remark.page.document === active.opened.document else { return }
+            cancelPageGesture()
+            revealReviewRemark(remark, in: active)
+        }
+        reviewSidebar.didEditRemark = { [weak self] remark, text in
+            self?.withReview { tab, review in
+                try review.editRemark(remark, replacingText: text, in: tab.view)
+            }
+        }
+        reviewSidebar.didToggleVisibility = { [weak self] isVisible in
+            self?.withReview { tab, review in
+                var state = review.state
+                state.visible = isVisible
+                review.apply(state, to: tab.view)
+            }
+        }
     }
 
     func openFiles(_ urls: [URL]) {
@@ -280,6 +302,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tab.didChangeDraft = { [weak self, weak tab] in
             guard let self, let tab else { return }
             self.checkpoint(tab)
+            if self.active === tab { self.refreshReviewSidebar() }
         }
         tab.search.didUpdate = { [weak self, weak tab] selection in
             guard let self, let tab, active === tab else { return }
@@ -876,8 +899,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func goToReviewRemark() {
         withReview { tab, review in
             if let remark = ReviewPanel.chooseRemark(in: review) {
-                tab.go(to: remark.pageNumber)
-                tab.view.go(to: remark.bounds, on: remark.page)
+                revealReviewRemark(remark, in: tab)
             }
         }
     }
@@ -885,8 +907,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func editReviewRemark() {
         withReview { tab, review in
             guard let remark = ReviewPanel.chooseRemark(in: review, editing: true) else { return }
-            tab.go(to: remark.pageNumber)
-            tab.view.go(to: remark.bounds, on: remark.page)
+            revealReviewRemark(remark, in: tab)
             if let edit = ReviewPanel.editRemark(remark) {
                 switch edit {
                 case .text(let text): try review.editRemark(remark, replacingText: text, in: tab.view)
@@ -894,6 +915,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
             }
         }
+    }
+
+    private func revealReviewRemark(_ remark: ReviewRevisions.RemarkLocation, in tab: ReaderTab) {
+        tab.go(to: remark.pageNumber)
+        tab.view.go(to: remark.bounds, on: remark.page)
     }
 
     @objc func exportReviewCopy() {
@@ -1332,6 +1358,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         pageActions.isHidden = !showsPages
         thumbnails.isHidden = !showsPages
         outlineScroll.isHidden = selector.selectedSegment != 1
+        reviewSidebar.isHidden = selector.selectedSegment != 2
+        refreshReviewSidebar()
+    }
+
+    private func refreshReviewSidebar() {
+        guard !reviewSidebar.isHidden else { return }
+        let review = active.flatMap { $0.hasReview ? try? $0.review.get() : nil }
+        reviewSidebar.show(review, in: active?.recoveryID, canEdit: active?.opened.document.allowsCommenting == true,
+                           isBusy: activeSaves > 0)
     }
 
     @objc private func viewDidChange(_ notification: Notification) {
@@ -1354,6 +1389,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         sidebar.isHidden = !hasDocument || !sidebarVisible
         tabStrip.isHidden = !hasDocument
         searchBar.isHidden = !hasDocument || !searchVisible
+        refreshReviewSidebar()
         if let active {
             layoutMenu.selectItem(at: Self.layoutModes.firstIndex(of: active.view.displayMode) ?? 1)
         }

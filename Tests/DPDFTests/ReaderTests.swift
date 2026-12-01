@@ -2960,6 +2960,94 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
+    func testReviewSidebarNavigatesEditsAndFiltersRemarksInItsOwnTab() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("review.pdf")
+        let other = directory.file("other.pdf")
+        let bytes = fixture(pages: 3, rotations: true)
+        try bytes.write(to: source)
+        try fixture(pages: 1).write(to: other)
+
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        workspace.openFiles([source, other])
+        let tab = try XCTUnwrap(workspace.tabs.first)
+        let otherTab = try XCTUnwrap(workspace.tabs.last)
+        workspace.select(tab)
+        tab.setLayout(.singlePage)
+        let review = try tab.review.get()
+        let bounds = CGRect(x: 125, y: 430, width: 40, height: 20)
+        let second = try XCTUnwrap(tab.opened.document.page(at: 1))
+        let third = try XCTUnwrap(tab.opened.document.page(at: 2))
+        try review.addRemark(kind: .note, text: "First note", rectangle: bounds, on: second, to: tab.view)
+        try review.addRevision(label: "Follow-up", to: tab.view)
+        try review.addRemark(kind: .highlight, text: "Follow-up text", rectangle: bounds, on: third, to: tab.view)
+        tab.go(to: 1)
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let selector = try XCTUnwrap(views(in: content).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "Reader sidebar section" })
+        XCTAssertEqual(selector.label(forSegment: 2), "Review")
+        selector.selectedSegment = 2
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(selector.action), to: selector.target, from: selector))
+        workspace.window.setContentSize(workspace.window.contentMinSize)
+        content.layoutSubtreeIfNeeded()
+        let sidebar = try XCTUnwrap(views(in: content).compactMap { $0 as? ReviewSidebar }.first)
+        let list = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSTableView }.first)
+        let editor = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSTextView }.first)
+        func button(_ title: String) throws -> NSButton {
+            try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSButton }.first { $0.title == title })
+        }
+        let update = try button("Update Text")
+        let remove = try button("Remove")
+        let visibility = try button("Show Remarks")
+        XCTAssertFalse(sidebar.isHidden)
+        XCTAssertGreaterThan(list.enclosingScrollView?.frame.height ?? 0, 60)
+        XCTAssertEqual(list.numberOfRows, 2)
+        XCTAssertFalse(update.isEnabled)
+
+        list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertEqual(tab.pageNumber, 3)
+        XCTAssertEqual(editor.string, "Follow-up text")
+        editor.string = "New follow-up\nSecond line"
+        update.performClick(nil)
+        XCTAssertEqual(review.visibleRemarks.last?.text, editor.string)
+        XCTAssertEqual(list.selectedRow, 1)
+        remove.performClick(nil)
+        XCTAssertEqual(list.numberOfRows, 1)
+        XCTAssertTrue(editor.string.isEmpty)
+        workspace.undoReviewEdit()
+        XCTAssertEqual(list.numberOfRows, 2)
+
+        visibility.performClick(nil)
+        XCTAssertEqual(list.numberOfRows, 0)
+        XCTAssertFalse(review.state.visible)
+        visibility.performClick(nil)
+        XCTAssertEqual(list.numberOfRows, 2)
+        var state = review.state
+        state.filter = .current
+        review.apply(state, to: tab.view)
+        XCTAssertEqual(list.numberOfRows, 1)
+        list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertEqual(editor.string, "New follow-up\nSecond line")
+
+        workspace.select(otherTab)
+        XCTAssertEqual(list.numberOfRows, 0)
+        XCTAssertTrue(editor.string.isEmpty)
+        XCTAssertFalse(update.isEnabled)
+        workspace.select(tab)
+        XCTAssertEqual(list.numberOfRows, 1)
+        XCTAssertEqual(list.selectedRow, -1)
+        let output = directory.file("edited-review.pdf")
+        try workspace.writeReviewCopy(of: tab, review: review, state: state, to: output)
+        let saved = try XCTUnwrap(PDFDocument(url: output))
+        let exported = try ReviewRevisions(document: saved, requireVerifiedThreads: true)
+        XCTAssertEqual(exported.visibleRemarks.map(\.text), ["New follow-up\nSecond line"])
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
     func testNativeReviewAuthoringExportsRemarksAndRevisionsWithoutChangingSources() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

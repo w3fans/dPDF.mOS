@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m14 - 2026-12-01
+
+- Add a native Review sidebar that lists visible remarks, jumps to a selected remark, updates its text, removes it with undo, and toggles remark visibility in the active tab.
+
 ## 0.1.59-m13 - 2026-12-01
 
 - Extract selected pages into a fresh PDF with their page annotations, matching Fedora's page-only export. Other page edits retain the source catalog.
