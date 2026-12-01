@@ -6,6 +6,21 @@ enum ReviewCatalog {
     static func replacingMetadata(in data: Data, with metadata: Data) throws -> Data {
         guard let json = String(data: metadata, encoding: .utf8),
               let utf16 = json.data(using: .utf16BigEndian) else { throw ReviewError.outputUnavailable }
+        let hexDigits = Array("0123456789ABCDEF".utf8)
+        var encoded = Data("/dPDFReview <FEFF".utf8)
+        for byte in utf16 {
+            encoded.append(hexDigits[Int(byte >> 4)])
+            encoded.append(hexDigits[Int(byte & 15)])
+        }
+        encoded.append(62)
+        return try rewritingMetadata(in: data, with: encoded)
+    }
+
+    static func removingMetadata(in data: Data) throws -> Data {
+        try rewritingMetadata(in: data, with: Data())
+    }
+
+    private static func rewritingMetadata(in data: Data, with encoded: Data) throws -> Data {
         let tail = String(decoding: data.suffix(1024), as: UTF8.self)
         guard let match = groups(#"startxref\s+(\d+)\s+%%EOF\s*$"#, in: tail),
               let xref = Int(match[0]), xref > 0, xref < data.count else { throw ReviewError.outputUnavailable }
@@ -35,32 +50,28 @@ enum ReviewCatalog {
               objectText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("endobj") else {
             throw ReviewError.outputUnavailable
         }
-        let value = try metadataRange(in: objectText)
-        let hexDigits = Array("0123456789ABCDEF".utf8)
-        var encoded = Data("<FEFF".utf8)
-        for byte in utf16 {
-            encoded.append(hexDigits[Int(byte >> 4)])
-            encoded.append(hexDigits[Int(byte & 15)])
+        let field = try metadataRange(in: objectText)
+        let range = (entry.offset + field.lowerBound)..<(entry.offset + field.upperBound)
+        let delta = encoded.count - range.count
+        var tableLines = lines[..<trailerLine].map(String.init)
+        for item in entries.values {
+            let offset = item.offset >= next ? item.offset + delta : item.offset
+            guard offset > 0, offset <= 9_999_999_999 else { throw ReviewError.outputUnavailable }
+            tableLines[item.line] = String(format: "%010lld %05d n ", Int64(offset), item.generation)
         }
-        encoded.append(62)
-        var updated = Data(rawObject)
-        updated.replaceSubrange(value, with: encoded)
-        var result = data
-        result.append(10)
-        let offset = result.count
-        guard offset <= 9_999_999_999 else { throw ReviewError.outputUnavailable }
-        result.append(updated)
-        result.append(10)
+        var result = Data(data[..<range.lowerBound])
+        result.append(encoded)
+        result.append(data[range.upperBound..<xref])
         let newXref = result.count
-        let reference = String(format: "%010lld %05d n \n", Int64(offset), generation)
-        let previous = String(trailer.dropLast(2)) + " /Prev \(xref) >>"
-        result.append(Data("xref\n\(object) 1\n\(reference)trailer\n\(previous)\nstartxref\n\(newXref)\n%%EOF\n".utf8))
+        result.append(Data((tableLines.joined(separator: "\n")
+                           + "\ntrailer\n\(trailer)\nstartxref\n\(newXref)\n%%EOF\n").utf8))
         return result
     }
 
     private struct Entry {
         let offset: Int
         let generation: Int
+        let line: Int
     }
 
     private static func entries(in lines: [Substring], before trailer: Int) throws -> [Int: Entry] {
@@ -78,7 +89,8 @@ enum ReviewCatalog {
                       fields[2] == "n" || fields[2] == "f" else { throw ReviewError.outputUnavailable }
                 if fields[2] == "n" {
                     guard offset > 0, parsed[first + index] == nil else { throw ReviewError.outputUnavailable }
-                    parsed[first + index] = Entry(offset: offset, generation: generation)
+                    guard (0...65_535).contains(generation) else { throw ReviewError.outputUnavailable }
+                    parsed[first + index] = Entry(offset: offset, generation: generation, line: line + index)
                 }
             }
             line += count
@@ -96,7 +108,7 @@ enum ReviewCatalog {
         if raw[start] == 60, let end = raw[(start + 1)...].firstIndex(of: 62),
            raw[(start + 1)..<end].allSatisfy({ (48...57).contains($0) || (65...70).contains($0)
                || (97...102).contains($0) || [9, 10, 12, 13, 32].contains($0) }) {
-            return start..<(end + 1)
+            return match.range.location..<(end + 1)
         }
         guard raw[start] == 40 else { throw ReviewError.outputUnavailable }
         var index = start + 1
@@ -107,7 +119,7 @@ enum ReviewCatalog {
             case 40: depth += 1
             case 41:
                 depth -= 1
-                if depth == 0 { return start..<(index + 1) }
+                if depth == 0 { return match.range.location..<(index + 1) }
             default: break
             }
             index += 1

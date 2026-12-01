@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.58-m2 - 2026-12-01
+
+- Export a clean PDF copy that removes the dPDF review catalog, remarks, popups, and replies while retaining unrelated annotations.
+
 ## 0.1.58-m1 - 2026-12-01
 
 - Share the last saved PDF copy directly from its source tab using the macOS share sheet.

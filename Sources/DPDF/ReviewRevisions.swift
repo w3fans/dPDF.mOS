@@ -126,6 +126,7 @@ final class ReviewRevisions {
     private let annotations: [Managed]
     private let locations: [RemarkLocation]
     private let sourceMetadata: Data
+    private let workspacePrefix: String
     var count: Int { annotations.count }
     var visibleRemarks: [RemarkLocation] { locations.filter { state.shows($0.revision) } }
 
@@ -184,6 +185,7 @@ final class ReviewRevisions {
         annotations = items
         self.locations = locations
         sourceMetadata = bytes
+        workspacePrefix = prefix
     }
 
     private static func name(of annotation: PDFAnnotation) -> String? {
@@ -250,6 +252,43 @@ final class ReviewRevisions {
                   return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
               }) else { throw ReviewError.outputUnavailable }
         try PDFSource.write(output, to: destination, protecting: protected)
+    }
+
+    static func writeCleanCopy(of source: OpenedPDF, to destination: URL,
+                               protecting additional: [PDFSource]) throws {
+        let protected = [source.source] + additional
+        try PDFSource.check(destination, against: protected)
+        let document = try source.documentForEditing(allowReviewMetadata: true)
+        guard document.allowsCommenting else { throw PDFMarkError.restricted }
+        let review = try ReviewRevisions(document: document)
+        let owned = try ReviewAnnotationGraph.owned(in: document, prefix: review.workspacePrefix)
+        // Removing the note first can leave its popup in PDFKit's saved page.
+        for item in owned where item.annotation.type == "Popup" { item.page.removeAnnotation(item.annotation) }
+        for item in owned where item.annotation.type != "Popup" { item.page.removeAnnotation(item.annotation) }
+        let expected = (0..<document.pageCount).map { annotationSignatures(on: document.page(at: $0)) }
+        guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
+        let output = try ReviewCatalog.removingMetadata(in: serialized)
+        guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount,
+              !hasMetadata(in: reopened),
+              (0..<reopened.pageCount).map({ annotationSignatures(on: reopened.page(at: $0)) }) == expected,
+              try ReviewAnnotationGraph.owned(in: reopened, prefix: review.workspacePrefix).isEmpty else {
+            throw ReviewError.outputUnavailable
+        }
+        try PDFSource.write(output, to: destination, protecting: protected)
+    }
+
+    private struct AnnotationSignature: Equatable {
+        let name: String?
+        let kind: String?
+        let content: String?
+        let flags: Int
+    }
+
+    private static func annotationSignatures(on page: PDFPage?) -> [AnnotationSignature] {
+        (page?.annotations ?? []).map {
+            AnnotationSignature(name: name(of: $0), kind: $0.type, content: $0.contents,
+                                flags: ($0.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0)
+        }
     }
 
     private func metadata(with state: ReviewState) throws -> Data {

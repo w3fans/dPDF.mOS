@@ -1,0 +1,104 @@
+import PDFKit
+
+// PDFKit exposes popup annotations but does not expose every /IRT link.
+// Resolve ownership from Core Graphics' native PDF dictionaries before editing.
+enum ReviewAnnotationGraph {
+    struct Owned {
+        let page: PDFPage
+        let annotation: PDFAnnotation
+    }
+
+    private struct PageNodes {
+        let page: PDFPage
+        let nodes: [CGPDFDictionaryRef]
+    }
+
+    static func owned(in document: PDFDocument, prefix: String) throws -> [Owned] {
+        var roots: [CGPDFDictionaryRef] = []
+        var children: [CGPDFDictionaryRef: [CGPDFDictionaryRef]] = [:]
+        var pages: [PageNodes] = []
+        var names = Set<String>()
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index), let dictionary = page.pageRef?.dictionary else {
+                throw ReviewError.outputUnavailable
+            }
+            var entries: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(dictionary, "Annots", &entries), let entries else { continue }
+            var nodes: [CGPDFDictionaryRef] = []
+            for item in 0..<CGPDFArrayGetCount(entries) {
+                var node: CGPDFDictionaryRef?
+                guard CGPDFArrayGetDictionary(entries, item, &node), let node else {
+                    throw ReviewError.outputUnavailable
+                }
+                nodes.append(node)
+                if let name = string(in: node, key: "NM"), name.hasPrefix(prefix) {
+                    guard names.insert(name).inserted else { throw ReviewError.invalid }
+                    roots.append(node)
+                }
+                for key in ["Parent", "IRT"] {
+                    var parent: CGPDFDictionaryRef?
+                    if CGPDFDictionaryGetDictionary(node, key, &parent), let parent {
+                        children[parent, default: []].append(node)
+                    }
+                }
+                var popup: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(node, "Popup", &popup), let popup {
+                    children[node, default: []].append(popup)
+                }
+            }
+            pages.append(PageNodes(page: page, nodes: nodes))
+        }
+
+        var owned = Set<CGPDFDictionaryRef>()
+        var queue = roots
+        while let node = queue.popLast() {
+            if owned.insert(node).inserted {
+                guard owned.count <= 10_000 else { throw ReviewError.outputUnavailable }
+                queue.append(contentsOf: children[node] ?? [])
+            }
+        }
+        let nameKey = PDFAnnotationKey(rawValue: "/NM")
+        var result: [Owned] = []
+        for record in pages where record.nodes.contains(where: { owned.contains($0) }) {
+            let native = record.page.annotations
+            guard native.count == record.nodes.count else { throw ReviewError.outputUnavailable }
+            for (node, annotation) in zip(record.nodes, native) {
+                var subtype: UnsafePointer<CChar>?
+                guard CGPDFDictionaryGetName(node, "Subtype", &subtype), let subtype,
+                      annotation.type == String(cString: subtype),
+                      (annotation.value(forAnnotationKey: nameKey) as? String) == string(in: node, key: "NM"),
+                      matchesBounds(annotation, in: node) else { throw ReviewError.outputUnavailable }
+                if owned.contains(node) { result.append(Owned(page: record.page, annotation: annotation)) }
+            }
+        }
+        return result
+    }
+
+    private static func string(in dictionary: CGPDFDictionaryRef, key: String) -> String? {
+        var value: CGPDFStringRef?
+        guard CGPDFDictionaryGetString(dictionary, key, &value), let value else { return nil }
+        return CGPDFStringCopyTextString(value) as String?
+    }
+
+    private static func matchesBounds(_ annotation: PDFAnnotation, in node: CGPDFDictionaryRef) -> Bool {
+        var rect: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(node, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4 else {
+            return false
+        }
+        var values = [CGPDFReal](repeating: 0, count: 4)
+        for index in values.indices {
+            if !CGPDFArrayGetNumber(rect, index, &values[index]) { return false }
+        }
+        let expected = [min(values[0], values[2]), min(values[1], values[3]),
+                        max(values[0], values[2]), max(values[1], values[3])]
+        let bounds = annotation.bounds
+        if annotation.type == "Text" {
+            // PDFKit draws note icons at its own size, anchored at the upper left.
+            return abs(expected[0] - bounds.minX) < 0.01 && abs(expected[3] - bounds.maxY) < 0.01
+                && annotation.contents == string(in: node, key: "Contents")
+        }
+        return zip(expected, [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).allSatisfy {
+            abs($0.0 - $0.1) < 0.01
+        }
+    }
+}

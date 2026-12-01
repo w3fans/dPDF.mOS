@@ -1811,6 +1811,41 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testCleanReviewCopyRemovesOwnedThreadAndCatalogAndKeepsForeignAnnotations() throws {
+        let directory = try TestDirectory()
+        let path = directory.file("review.pdf")
+        let id = "58a7f023-3805-486d-bdb3-fcfd80e9c2ca"
+        let metadata = """
+        {"schema_version":2,"workspace":"\(id)","current":1,"visible":true,"filter":"all",
+         "revisions":[{"id":1,"label":"Confidential review"}],
+         "remarks":[{"id":1,"page":0,"revision":1,"kind":"note",
+          "bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"Private root"}]}
+        """
+        let bytes = fixture(pages: 1, reviewMetadata: metadata, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [45 430 70 455] /F 4 /NM (dpdf-review:\(id):1) /Popup 9 0 R /Contents (Private root) >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [72 430 200 550] /F 4 /Parent 8 0 R >>",
+            "<< /Type /Annot /Subtype /Text /Rect [75 430 100 455] /F 4 /IRT 8 0 R /RT /R /Contents (Private reply) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [105 430 130 455] /F 4 /IRT 10 0 R /RT /R /Contents (Private nested reply) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [135 430 160 455] /F 4 /NM (dpdf-review:\(id):999) /Contents (Private orphan) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [165 430 190 455] /F 4 /NM (foreign) /Contents (Foreign root) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [195 430 220 455] /F 4 /IRT 13 0 R /RT /R /Contents (Foreign reply) >>",
+        ]])
+        try bytes.write(to: path)
+        let source = try OpenedPDF(url: path)
+        let output = directory.file("clean.pdf")
+        XCTAssertThrowsError(try ReviewRevisions.writeCleanCopy(of: source, to: path, protecting: []))
+        try ReviewRevisions.writeCleanCopy(of: source, to: output, protecting: [])
+        let clean = try OpenedPDF(url: output)
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: clean.document))
+        XCTAssertEqual(clean.document.page(at: 0)?.annotations.compactMap(\.contents), ["Foreign root", "Foreign reply"])
+        XCTAssertEqual(clean.document.string, source.document.string)
+        XCTAssertEqual(clean.document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        let cleanedBytes = try Data(contentsOf: output)
+        XCTAssertNil(cleanedBytes.range(of: Data("/dPDFReview".utf8)))
+        XCTAssertNil(cleanedBytes.range(of: Data("Private reply".utf8)))
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+    }
+
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
         let directory = try TestDirectory()
         let input = directory.file("review.pdf")

@@ -685,7 +685,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func exportReviewCopy() {
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
-            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions"])
+            choices.addItems(withTitles: ["Current Tab Filter", "Show All Revisions", "Clean Copy (Remove Review Remarks)"])
             choices.setAccessibilityLabel("Review copy visibility")
             choices.frame.size = choices.fittingSize
             let alert = NSAlert()
@@ -695,6 +695,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             alert.addButton(withTitle: "Continue")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let clean = choices.indexOfSelectedItem == 2
             var state = review.state
             if choices.indexOfSelectedItem == 1 {
                 state.visible = true
@@ -703,11 +704,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = tab.opened.url.deletingLastPathComponent()
-            panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent + " review.pdf"
+            panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent
+                + (clean ? " clean.pdf" : " review.pdf")
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let currentPage = tab.pageNumber
-            try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination,
-                                          protecting: tabs.map { $0.opened.source })
+            let protected = tabs.map { $0.opened.source }
+            if clean {
+                try ReviewRevisions.writeCleanCopy(of: tab.opened, to: destination, protecting: protected)
+            } else {
+                try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination, protecting: protected)
+            }
             tab.savedCopy = destination
             openFiles([destination])
             active?.go(to: currentPage)

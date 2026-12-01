@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.58.
 
-The current Mac preview is `v0.1.58-m1`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.58-m2`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -65,7 +65,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   jumps to the selected annotation.
 - **File → Export Review Copy** writes a separate review PDF using the current
   tab filter or showing all revisions. The copy keeps the revision settings and
-  uses the chosen visibility for display and printing.
+  uses the chosen visibility for display and printing. Choose **Clean Copy
+  (Remove Review Remarks)** to remove dPDF review data, including popups and
+  replies, while keeping unrelated annotations.
   **Save to Library** keeps the original and prepared images, cleanup settings,
   width, opacity, and optional notes on this Mac. Choose **Saved Marks** in the
   toolbar to reuse it or reopen the original in **Crop & Clean**.
