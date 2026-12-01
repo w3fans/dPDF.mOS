@@ -1190,6 +1190,98 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: other), bytes)
     }
 
+    func testReaderDragsAndResizesDraftMarkAndGroupsEachGestureForUndo() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        try fixture(pages: 2, rotations: true, userUnit: 2).write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.fit(.page)
+        tab.go(to: 2)
+        let source = try tab.opened.documentForEditing()
+        let page = try XCTUnwrap(source.page(at: 1))
+        let live = try XCTUnwrap(tab.opened.document.page(at: 1))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let stamp = PDFMark(image: try XCTUnwrap(context.makeImage()), label: "Stamp", widthMM: 29,
+                            heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(stamp, pageIndex: 1, sourcePage: page, protecting: [])
+        tab.rotate()
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        let overlay = try XCTUnwrap(tab.view.pdfView(tab.view, overlayViewFor: live))
+        XCTAssertNotNil(overlay.superview)
+        let content = try XCTUnwrap(workspace.window.contentView)
+
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+            let location = tab.view.convert(tab.view.convert(point, from: live), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func drag(from start: CGPoint, to end: CGPoint) throws {
+            let down = try mouse(.leftMouseDown, at: start)
+            let point = content.superview?.convert(down.locationInWindow, from: nil) ?? down.locationInWindow
+            XCTAssertTrue(content.hitTest(point) === overlay)
+            workspace.window.sendEvent(down)
+            try workspace.window.sendEvent(mouse(.leftMouseDragged, at: end))
+            try workspace.window.sendEvent(mouse(.leftMouseUp, at: end))
+        }
+        let original = tab.marks[0]
+        let crop = page.bounds(for: .cropBox)
+        let start = CGPoint(x: original.bounds.midX, y: original.bounds.midY)
+        try drag(from: start, to: CGPoint(x: start.x - crop.width * 0.06, y: start.y + crop.height * 0.08))
+        let moved = tab.marks[0]
+        XCTAssertEqual(tab.view.selectedDraft, moved.id)
+        XCTAssertEqual(moved.placement.mark.center.x, 0.68, accuracy: 0.002)
+        XCTAssertEqual(moved.placement.mark.center.y, 0.46, accuracy: 0.002)
+        XCTAssertEqual(moved.placement.mark.widthMM, 29)
+
+        let handle = CGPoint(x: moved.bounds.minX, y: moved.bounds.maxY)
+        let pointsPerMillimetre = 72 / (2 * 25.4)
+        try drag(from: handle, to: CGPoint(x: handle.x - 8 * pointsPerMillimetre,
+                                         y: handle.y + 10 * pointsPerMillimetre))
+        XCTAssertEqual(tab.marks[0].placement.mark.widthMM, 39, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(tab.marks[0].placement.mark.heightMM), 30, accuracy: 0.1)
+        workspace.undoMark()
+        XCTAssertEqual(try XCTUnwrap(tab.marks.first).bounds, moved.bounds)
+        workspace.undoMark()
+        XCTAssertEqual(try XCTUnwrap(tab.marks.first).bounds, original.bounds)
+        workspace.redoMark()
+        workspace.redoMark()
+        let resized = try XCTUnwrap(tab.marks.first)
+        XCTAssertEqual(resized.placement.mark.widthMM, 39, accuracy: 0.1)
+        func key(_ character: String, _ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                           context: nil, characters: character, charactersIgnoringModifiers: character,
+                                           isARepeat: false, keyCode: code))
+        }
+        let selected = CGPoint(x: resized.bounds.midX, y: resized.bounds.midY)
+        let displaced = CGPoint(x: selected.x - 20, y: selected.y + 20)
+        try workspace.window.sendEvent(mouse(.leftMouseDown, at: selected))
+        try workspace.window.sendEvent(mouse(.leftMouseDragged, at: displaced))
+        try tab.view.keyDown(with: key("\u{001b}", 53))
+        try workspace.window.sendEvent(mouse(.leftMouseUp, at: displaced))
+        XCTAssertEqual(tab.marks.first?.bounds, resized.bounds)
+        XCTAssertNil(tab.view.selectedDraft)
+        try drag(from: selected, to: selected)
+        try tab.view.keyDown(with: key("\u{007f}", 51))
+        XCTAssertTrue(tab.marks.isEmpty)
+        workspace.undoMark()
+        XCTAssertEqual(tab.marks.first?.bounds, resized.bounds)
+        let output = directory.file("moved.pdf")
+        try workspace.writeMarkedCopy(of: tab, to: output)
+        let reopened = try OpenedPDF(url: output)
+        let annotation = try XCTUnwrap(reopened.document.page(at: 1)?.annotations.first)
+        XCTAssertEqual(annotation.bounds.height * 2 * 25.4 / 72, 39, accuracy: 0.1)
+        XCTAssertEqual(annotation.bounds.width * 2 * 25.4 / 72, 30, accuracy: 0.1)
+    }
+
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])

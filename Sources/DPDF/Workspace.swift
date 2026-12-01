@@ -237,6 +237,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tab.view.registerForDraggedTypes([.fileURL])
         tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
         tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
+        tab.view.didCommitDraft = { [weak tab, weak self] draft in
+            guard let self, let tab, !self.modalInProgress else { return }
+            tab.commitReaderEdit(draft)
+            self.rebuildTabs()
+            self.refreshControls()
+        }
+        tab.view.didRemoveDraft = { [weak tab, weak self] id in
+            guard let self, let tab, !self.modalInProgress,
+                  let index = tab.marks.firstIndex(where: { $0.id == id }) else { return }
+            tab.removeMark(at: index)
+            self.rebuildTabs()
+            self.refreshControls()
+        }
         tabs.append(tab)
         select(tab)
         return tab
@@ -932,6 +945,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
 final class ReaderWindow: NSWindow {
     weak var workspace: Workspace?
+
+    override func sendEvent(_ event: NSEvent) {
+        if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

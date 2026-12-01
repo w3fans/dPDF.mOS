@@ -8,6 +8,7 @@ enum ZoomMode: Equatable {
 }
 
 struct DraftMark {
+    var id = UUID()
     let placement: PlacedPDFMark
     let sources: [PDFSource]
     let bounds: CGRect
@@ -42,10 +43,18 @@ final class ReaderTab {
         guard marks.indices.contains(index) else { throw PDFMarkError.invalidPlacement }
         let previous = marks[index]
         var updated = marks
-        let replacement = try makeDraft(mark, pageIndex: previous.placement.pageIndex, sourcePage: sourcePage,
+        var replacement = try makeDraft(mark, pageIndex: previous.placement.pageIndex, sourcePage: sourcePage,
                                         protecting: previous.sources)
+        replacement.id = previous.id
         updated[index] = replacement
         try commitMarks(updated)
+    }
+
+    func commitReaderEdit(_ draft: DraftMark) {
+        guard let index = marks.firstIndex(where: { $0.id == draft.id }) else { return }
+        var updated = marks
+        updated[index] = draft
+        changeMarks(to: updated)
     }
 
     private func makeDraft(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage,
@@ -232,16 +241,60 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     var didRequestZoom: ((CGFloat, NSPoint) -> Void)?
     var didDropFiles: (([URL]) -> Void)?
     var didRequestPage: ((Int) -> Void)?
+    var didCommitDraft: ((DraftMark) -> Void)?
+    var didRemoveDraft: ((UUID) -> Void)?
+    private(set) var selectedDraft: UUID?
     private var draftsByPage: [Int: [DraftMark]] = [:]
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
+    private weak var trackingOverlay: DraftPageOverlay?
     override var acceptsFirstResponder: Bool { true }
 
     func updateDrafts(_ marks: [DraftMark]) {
+        if !marks.contains(where: { $0.id == selectedDraft }) { selectDraft(nil) }
         draftsByPage = Dictionary(grouping: marks, by: { $0.placement.pageIndex })
         guard let document else { return }
         for (page, overlay) in draftOverlays {
             overlay.marks = draftsByPage[document.index(for: page)] ?? []
         }
+    }
+
+    func selectDraft(_ id: UUID?) {
+        selectedDraft = id
+        for overlay in draftOverlays.values {
+            if id == nil { overlay.cancelDrag() }
+            overlay.needsDisplay = true
+        }
+    }
+
+    func handleDraftEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            trackingOverlay = nil
+            let location = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(location) else { return false }
+            if let content = window?.contentView,
+               let overlay = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil)
+                                             ?? event.locationInWindow) as? DraftPageOverlay {
+                trackingOverlay = overlay
+                overlay.mouseDown(with: event)
+                return true
+            }
+            selectDraft(nil)
+        case .leftMouseDragged:
+            if let trackingOverlay {
+                trackingOverlay.mouseDragged(with: event)
+                return true
+            }
+        case .leftMouseUp:
+            if let overlay = trackingOverlay {
+                trackingOverlay = nil
+                overlay.mouseUp(with: event)
+                return true
+            }
+        default:
+            break
+        }
+        return false
     }
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> NSView? {
@@ -276,6 +329,10 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
+        case 51, 117:
+            if let selectedDraft { didRemoveDraft?(selectedDraft) } else { super.keyDown(with: event) }
+        case 53 where selectedDraft != nil:
+            selectDraft(nil)
         case 116: didRequestPage?(-1)
         case 121: didRequestPage?(1)
         default: super.keyDown(with: event)
@@ -328,11 +385,20 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 }
 
 private final class DraftPageOverlay: NSView {
-    private weak var reader: PDFView?
-    private let page: PDFPage
-    var marks: [DraftMark] = [] { didSet { needsDisplay = true } }
+    private struct Drag {
+        let draft: DraftMark
+        let start: CGPoint
+        let frame: CGRect
+        let resizing: Bool
+    }
 
-    init(reader: PDFView, page: PDFPage) {
+    private weak var reader: ReaderPageView?
+    private let page: PDFPage
+    private var drag: Drag?
+    private var candidate: DraftMark?
+    var marks: [DraftMark] = [] { didSet { cancelDrag(); needsDisplay = true } }
+
+    init(reader: ReaderPageView, page: PDFPage) {
         self.reader = reader
         self.page = page
         super.init(frame: .zero)
@@ -340,21 +406,125 @@ private final class DraftPageOverlay: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        mark(at: convert(point, from: superview)) == nil ? nil : self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard let reader, let draft = mark(at: local),
+              let frame = try? draft.placement.mark.placement(on: page, rotation: draft.rotation) else { return }
+        let resize = reader.selectedDraft == draft.id && nearHandle(local, of: draft)
+        reader.selectDraft(draft.id)
+        reader.clearSelection()
+        window?.makeFirstResponder(reader)
+        drag = Drag(draft: draft, start: normalized(local, rotation: draft.rotation), frame: frame, resizing: resize)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let drag else { return }
+        let point = normalized(convert(event.locationInWindow, from: nil), rotation: drag.draft.rotation)
+        let dx = point.x - drag.start.x
+        let dy = point.y - drag.start.y
+        if dx == 0, dy == 0 {
+            candidate = nil
+            needsDisplay = true
+            return
+        }
+        let frame = drag.frame
+        let original = drag.draft.placement.mark
+        let updated: PDFMark
+        if drag.resizing {
+            let area = PDFMark.pageSizeMM(on: page, rotation: drag.draft.rotation)
+            let ratio = original.heightMM == nil ? Double(original.image.height) / Double(original.image.width) : nil
+            let pointer = CGPoint(x: frame.maxX + dx, y: frame.maxY + dy)
+            let size = PDFMark.resized(from: frame, to: pointer, area: area, ratio: ratio)
+            updated = original.positioned(at: CGPoint(x: frame.minX + size.width / (2 * area.width),
+                                                      y: frame.minY + size.height / (2 * area.height)),
+                                          width: size.width, height: ratio == nil ? Double(size.height) : nil)
+        } else {
+            let center = CGPoint(x: min(1 - frame.width / 2, max(frame.width / 2, frame.midX + dx)),
+                                 y: min(1 - frame.height / 2, max(frame.height / 2, frame.midY + dy)))
+            updated = original.positioned(at: center)
+        }
+        guard let geometry = try? updated.pageGeometry(on: page, rotation: drag.draft.rotation) else { return }
+        candidate = DraftMark(id: drag.draft.id,
+                              placement: PlacedPDFMark(mark: updated, pageIndex: drag.draft.placement.pageIndex),
+                              sources: drag.draft.sources, bounds: geometry.bounds, rotation: geometry.rotation)
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let updated = candidate
+        let previous = drag?.draft.bounds
+        cancelDrag()
+        if let updated, updated.bounds != previous { reader?.didCommitDraft?(updated) }
+    }
+
+    func cancelDrag() {
+        guard drag != nil || candidate != nil else { return }
+        drag = nil
+        candidate = nil
+        needsDisplay = true
+    }
+
+    private func localPoint(_ point: CGPoint) -> CGPoint {
+        guard let reader else { return .zero }
+        return convert(reader.convert(point, from: page), from: reader)
+    }
+
+    private func pagePoint(_ local: CGPoint) -> CGPoint {
+        guard let reader else { return .zero }
+        return reader.convert(convert(local, to: reader), to: page)
+    }
+
+    private func normalized(_ local: CGPoint, rotation: Int) -> CGPoint {
+        let crop = page.bounds(for: .cropBox)
+        let point = pagePoint(local)
+        let x = (point.x - crop.minX) / crop.width
+        let y = (point.y - crop.minY) / crop.height
+        switch rotation {
+        case 90: return CGPoint(x: y, y: 1 - x)
+        case 180: return CGPoint(x: 1 - x, y: 1 - y)
+        case 270: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+
+    private func mark(at point: CGPoint) -> DraftMark? {
+        if let selected = marks.first(where: { $0.id == reader?.selectedDraft }), nearHandle(point, of: selected) {
+            return selected
+        }
+        let coordinate = pagePoint(point)
+        return marks.last { $0.bounds.contains(coordinate) }
+    }
+
+    private func nearHandle(_ point: CGPoint, of draft: DraftMark) -> Bool {
+        let corner = handle(of: draft)
+        return abs(point.x - corner.x) <= 8 && abs(point.y - corner.y) <= 8
+    }
+
+    private func handle(of draft: DraftMark) -> CGPoint {
+        let bounds = draft.bounds
+        switch draft.rotation {
+        case 90: return localPoint(CGPoint(x: bounds.minX, y: bounds.maxY))
+        case 180: return localPoint(CGPoint(x: bounds.minX, y: bounds.minY))
+        case 270: return localPoint(CGPoint(x: bounds.maxX, y: bounds.minY))
+        default: return localPoint(CGPoint(x: bounds.maxX, y: bounds.maxY))
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard !marks.isEmpty, let reader, let context = NSGraphicsContext.current?.cgContext else { return }
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            convert(reader.convert(CGPoint(x: x, y: y), from: page), from: reader)
-        }
-        let origin = point(0, 0)
-        let x = point(1, 0)
-        let y = point(0, 1)
+        let origin = localPoint(.zero)
+        let x = localPoint(CGPoint(x: 1, y: 0))
+        let y = localPoint(CGPoint(x: 0, y: 1))
         context.saveGState()
         context.concatenate(CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y,
                                               c: y.x - origin.x, d: y.y - origin.y,
                                               tx: origin.x, ty: origin.y))
-        for draft in marks {
+        let displayed = marks.map { $0.id == candidate?.id ? candidate ?? $0 : $0 }
+        for draft in displayed {
             let mark = draft.placement.mark
             let sideways = draft.rotation % 180 != 0
             let width = sideways ? draft.bounds.height : draft.bounds.width
@@ -367,6 +537,16 @@ private final class DraftPageOverlay: NSView {
             context.restoreGState()
         }
         context.restoreGState()
+        if let selected = displayed.first(where: { $0.id == reader.selectedDraft }) {
+            let a = localPoint(selected.bounds.origin)
+            let b = localPoint(CGPoint(x: selected.bounds.maxX, y: selected.bounds.maxY))
+            NSColor.controlAccentColor.setStroke()
+            NSBezierPath(rect: CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                      width: abs(a.x - b.x), height: abs(a.y - b.y))).stroke()
+            NSColor.controlAccentColor.setFill()
+            let corner = handle(of: selected)
+            CGRect(x: corner.x - 3, y: corner.y - 3, width: 6, height: 6).fill()
+        }
     }
 }
 

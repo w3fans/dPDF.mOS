@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
 
-The current Mac preview is `v0.1.57-m11`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.57-m12`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -48,7 +48,9 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   either direction, and adjust black and white levels while previewing the result.
   **Save Marked Copy** opens a separate PDF with a printable stamp
   annotation. Use **Add to Draft** to place several marks on the same PDF
-  before exporting. A dot identifies the tab with unsaved marks. Use
+  before exporting. A dot identifies the tab with unsaved marks. Click a draft
+  mark in the reader to select it, drag it or its resize handle, or press Delete
+  to remove it. Escape cancels a drag. Use
   **Edit → Edit Draft Marks** to select a mark to edit or remove, and use
   **Edit** to undo or redo additions, edits, and removals. Save
   the marked copy before printing or editing pages.

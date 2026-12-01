@@ -180,21 +180,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     private func resize(from rect: CGRect, to pointer: CGPoint) {
         let pageSize = PDFMark.pageSizeMM(on: page)
-        let maximumWidth = (1 - rect.minX) * pageSize.width
-        let maximumHeight = (1 - rect.minY) * pageSize.height
-        let requestedWidth = (pointer.x - rect.minX) * pageSize.width
-        let requestedHeight = (pointer.y - rect.minY) * pageSize.height
-        let ratio = imageRatio
-        let size: CGSize
-        if lockAspect.state == .on {
-            let projected = (requestedWidth + ratio * requestedHeight) / (1 + ratio * ratio)
-            let maxWidth = min(maximumWidth, maximumHeight / ratio)
-            let resizedWidth = min(max(0.1, projected), maxWidth)
-            size = CGSize(width: resizedWidth, height: resizedWidth * ratio)
-        } else {
-            size = CGSize(width: min(max(0.1, requestedWidth), maximumWidth),
-                          height: min(max(0.1, requestedHeight), maximumHeight))
-        }
+        let size = PDFMark.resized(from: rect, to: pointer, area: pageSize,
+                                   ratio: lockAspect.state == .on ? imageRatio : nil)
         width.stringValue = String(Double(size.width))
         height.stringValue = String(Double(size.height))
         setCenter(CGPoint(x: rect.minX + size.width / (2 * pageSize.width),

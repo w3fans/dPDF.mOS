@@ -31,20 +31,20 @@ struct PDFMark {
     // Position in the displayed crop box, measured from its lower left.
     let center: CGPoint
 
-    static func pageSizeMM(on page: PDFPage) -> CGSize {
+    static func pageSizeMM(on page: PDFPage, rotation: Int? = nil) -> CGSize {
         let crop = page.bounds(for: .cropBox)
         var unit: CGPDFReal = 1
         if let dictionary = page.pageRef?.dictionary {
             _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
         }
-        let sideways = page.rotation % 180 != 0
+        let sideways = (rotation ?? page.rotation) % 180 != 0
         let area = sideways ? CGSize(width: crop.height, height: crop.width) : crop.size
         let millimetres = 25.4 * unit / 72
         return CGSize(width: area.width * millimetres, height: area.height * millimetres)
     }
 
-    func placement(on page: PDFPage) throws -> CGRect {
-        let area = Self.pageSizeMM(on: page)
+    func placement(on page: PDFPage, rotation: Int? = nil) throws -> CGRect {
+        let area = Self.pageSizeMM(on: page, rotation: rotation)
         let width = widthMM
         let height = heightMM.map { CGFloat($0) } ?? width * CGFloat(image.height) / CGFloat(image.width)
         guard width.isFinite, height.isFinite, width > 0, height > 0,
@@ -94,10 +94,10 @@ struct PDFMark {
         try PDFSource.write(bytes, to: destination, protecting: protected)
     }
 
-    func pageGeometry(on page: PDFPage) throws -> (bounds: CGRect, rotation: Int) {
+    func pageGeometry(on page: PDFPage, rotation sourceRotation: Int? = nil) throws -> (bounds: CGRect, rotation: Int) {
         let crop = page.bounds(for: .cropBox)
-        let normalized = try placement(on: page)
-        let rotation = (page.rotation % 360 + 360) % 360
+        let rotation = ((sourceRotation ?? page.rotation) % 360 + 360) % 360
+        let normalized = try placement(on: page, rotation: rotation)
         let origin: CGPoint
         switch rotation {
         case 90: origin = CGPoint(x: 1 - normalized.maxY, y: normalized.minX)
@@ -110,6 +110,25 @@ struct PDFMark {
                             width: (sideways ? normalized.height : normalized.width) * crop.width,
                             height: (sideways ? normalized.width : normalized.height) * crop.height)
         return (bounds, rotation)
+    }
+
+    func positioned(at point: CGPoint, width: CGFloat? = nil, height: Double? = nil) -> PDFMark {
+        PDFMark(image: image, label: label, widthMM: width ?? widthMM, heightMM: height ?? heightMM,
+                opacity: opacity, center: point)
+    }
+
+    static func resized(from rect: CGRect, to pointer: CGPoint, area: CGSize, ratio: Double?) -> CGSize {
+        let maximumWidth = (1 - rect.minX) * area.width
+        let maximumHeight = (1 - rect.minY) * area.height
+        let requestedWidth = (pointer.x - rect.minX) * area.width
+        let requestedHeight = (pointer.y - rect.minY) * area.height
+        if let ratio {
+            let projected = (requestedWidth + ratio * requestedHeight) / (1 + ratio * ratio)
+            let width = min(max(0.1, projected), min(maximumWidth, maximumHeight / ratio))
+            return CGSize(width: width, height: width * ratio)
+        }
+        return CGSize(width: min(max(0.1, requestedWidth), maximumWidth),
+                      height: min(max(0.1, requestedHeight), maximumHeight))
     }
 
     func annotation(on page: PDFPage, identifier: String) throws -> PDFAnnotation {
