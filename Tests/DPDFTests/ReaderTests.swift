@@ -1003,6 +1003,55 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(spread.view.scaleFactor, 2, accuracy: 0.001)
     }
 
+    func testNativeReaderKeepsThePointerAndReadingAnchorAcrossZoomLayoutAndRotation() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("anchored.pdf")
+        let bytes = fixture(pages: 3)
+        try bytes.write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.singlePage)
+        tab.go(to: 2)
+        tab.setZoom(2.5)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let view = tab.view
+        let page = try XCTUnwrap(view.currentPage)
+        let scroll = try XCTUnwrap(view.documentView?.enclosingScrollView)
+        let clip = scroll.contentView
+        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let focal = CGPoint(x: 310, y: 390)
+        let difference = clip.convert(view.convert(focal, from: page), from: view)
+        let original = clip.convert(center, from: view)
+        var viewport = clip.bounds
+        viewport.origin.x += difference.x - original.x
+        viewport.origin.y += difference.y - original.y
+        clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
+        scroll.reflectScrolledClipView(clip)
+        let pointer = CGPoint(x: center.x + 64, y: center.y - 47)
+        let pointerAnchor = view.convert(pointer, to: page)
+        tab.setZoom(3, at: pointer)
+        func assertAnchor(_ expected: CGPoint, at location: CGPoint, file: StaticString = #filePath, line: UInt = #line) {
+            let actual = view.convert(location, to: page)
+            XCTAssertEqual(actual.x, expected.x, accuracy: 1.5, file: file, line: line)
+            XCTAssertEqual(actual.y, expected.y, accuracy: 1.5, file: file, line: line)
+        }
+        assertAnchor(pointerAnchor, at: pointer)
+        let readingAnchor = view.convert(center, to: page)
+        tab.setLayout(.singlePageContinuous)
+        assertAnchor(readingAnchor, at: center)
+        XCTAssertEqual(tab.pageNumber, 2)
+        tab.rotate()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        assertAnchor(readingAnchor, at: center)
+        XCTAssertEqual(tab.pageNumber, 2)
+        XCTAssertEqual(page.rotation, 90)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

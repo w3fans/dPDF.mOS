@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m3 - 2026-12-01
+
+- Keep the reading position through a layout change or view rotation at fixed zoom.
+
 ## 0.1.59-m2 - 2026-12-01
 
 - Honor each page's physical units at 100% and fixed zoom in Single Page view. Continuous and facing-page layouts honor physical units when all pages use the same value.

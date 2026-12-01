@@ -197,21 +197,26 @@ final class ReaderTab {
     }
 
     func setLayout(_ layout: PDFDisplayMode) {
+        guard view.displayMode != layout else { return }
         let page = pageNumber
-        view.displayMode = layout
-        go(to: page)
+        view.preservingViewport(on: view.currentPage) {
+            view.displayMode = layout
+            go(to: page)
+        }
     }
 
     func rotate() {
         let number = pageNumber
-        // This is a display-only document. Save As never serializes it.
-        for index in 0..<opened.document.pageCount {
-            if let page = opened.document.page(at: index) {
-                page.rotation = (page.rotation + 90) % 360
+        view.preservingViewport(on: view.currentPage) {
+            // This is a display-only document. Save As uses the original bytes.
+            for index in 0..<opened.document.pageCount {
+                if let page = opened.document.page(at: index) {
+                    page.rotation = (page.rotation + 90) % 360
+                }
             }
+            view.layoutDocumentView()
+            go(to: number)
         }
-        view.layoutDocumentView()
-        go(to: number)
     }
 
     func fit(_ mode: ZoomMode) {
@@ -543,11 +548,16 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     func scale(to factor: CGFloat, at location: NSPoint? = nil) {
         let candidate = min(maxScaleFactor, max(minScaleFactor, factor))
         guard candidate.isFinite, abs(scaleFactor - candidate) > 0.0001 else { return }
+        preservingViewport(at: location) { scaleFactor = candidate }
+    }
+
+    func preservingViewport(on preferredPage: PDFPage? = nil, at location: NSPoint? = nil,
+                            changing change: () -> Void) {
         let point = location ?? NSPoint(x: bounds.midX, y: bounds.midY)
-        let page = self.page(for: point, nearest: true)
+        let page = preferredPage ?? self.page(for: point, nearest: true)
         let anchor = page.map { convert(point, to: $0) }
 
-        scaleFactor = candidate
+        change()
 
         guard let page, let anchor, let scroll = documentView?.enclosingScrollView else { return }
         let clip = scroll.contentView
