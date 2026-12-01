@@ -271,9 +271,10 @@ final class ReaderTab {
 }
 
 final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
-    private struct ReviewGesture {
+    private struct PageGesture {
         let isNote: Bool
         let place: (PDFPage, CGRect) -> Void
+        let isTemporary: Bool
         var start: (PDFPage, CGPoint)?
     }
 
@@ -287,27 +288,61 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var draftsByPage: [Int: [DraftMark]] = [:]
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
     private weak var trackingOverlay: DraftPageOverlay?
-    private var reviewGesture: ReviewGesture?
-    private var reviewRectangle: CALayer?
+    private var pageGesture: PageGesture?
+    private var gestureOutline: CALayer?
+    private weak var rectangularSelection: PDFSelection?
     override var acceptsFirstResponder: Bool { true }
 
-    func armReviewPlacement(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
-        cancelReviewPlacement()
-        reviewGesture = ReviewGesture(isNote: isNote, place: place)
+    func armPageGesture(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
+        cancelPageGesture()
+        pageGesture = PageGesture(isNote: isNote, place: place, isTemporary: false)
+    }
+
+    func armTextSelection(completion: @escaping () -> Void) {
+        armPageGesture(isNote: false) { [weak self] page, rectangle in
+            self?.selectText(in: rectangle, on: page)
+            completion()
+        }
+    }
+
+    private func selectText(in rectangle: CGRect, on page: PDFPage) {
+        window?.makeFirstResponder(self)
+        setCurrentSelection(page.selection(for: rectangle), animate: false)
+        rectangularSelection = currentSelection
+    }
+
+    override func copy(_ sender: Any?) {
+        if !copyRectangularSelection(to: .general) { super.copy(sender) }
+    }
+
+    func copyRectangularSelection(to pasteboard: NSPasteboard) -> Bool {
+        guard document?.allowsCopying == true, let selection = rectangularSelection,
+              selection === currentSelection else { return false }
+        let lines = selection.selectionsByLine().compactMap(\.string)
+        let text = lines.isEmpty ? selection.string ?? "" : lines.joined(separator: "\n")
+        guard !text.isEmpty else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 
     @discardableResult
-    func cancelReviewPlacement() -> Bool {
-        let wasArmed = reviewGesture != nil
-        reviewGesture = nil
-        reviewRectangle?.removeFromSuperlayer()
-        reviewRectangle = nil
+    func cancelPageGesture() -> Bool {
+        let wasArmed = pageGesture != nil
+        pageGesture = nil
+        gestureOutline?.removeFromSuperlayer()
+        gestureOutline = nil
         return wasArmed
     }
 
-    func handleReviewEvent(_ event: NSEvent) -> Bool {
-        guard let gesture = reviewGesture else { return false }
+    func handlePageGesture(_ event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
+        if pageGesture == nil, event.type == .leftMouseDown, event.modifierFlags.contains(.option),
+           bounds.contains(point), page(for: point, nearest: false) != nil {
+            pageGesture = PageGesture(isNote: false, place: { [weak self] page, rectangle in
+                self?.selectText(in: rectangle, on: page)
+            }, isTemporary: true)
+        }
+        guard let gesture = pageGesture else { return false }
         if event.type == .leftMouseDown, bounds.contains(point), let page = page(for: point, nearest: false) {
             let native = convert(point, to: page)
             if gesture.isNote {
@@ -317,10 +352,10 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                 let rect = CGRect(x: min(max(native.x, crop.minX), crop.maxX - width),
                                   y: min(max(native.y - height, crop.minY), crop.maxY - height),
                                   width: width, height: height)
-                cancelReviewPlacement()
+                cancelPageGesture()
                 gesture.place(page, rect)
             } else {
-                reviewGesture?.start = (page, native)
+                pageGesture?.start = (page, native)
             }
             return true
         }
@@ -332,25 +367,28 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                           width: abs(end.x - start.x), height: abs(end.y - start.y))
             .intersection(page.bounds(for: .cropBox))
         if event.type == .leftMouseUp {
-            reviewRectangle?.removeFromSuperlayer()
-            reviewRectangle = nil
-            reviewGesture?.start = nil
-            guard rect.width >= 1, rect.height >= 1 else { return true }
-            cancelReviewPlacement()
+            gestureOutline?.removeFromSuperlayer()
+            gestureOutline = nil
+            pageGesture?.start = nil
+            guard !rect.isEmpty, rect.width >= 1, rect.height >= 1 else {
+                if gesture.isTemporary { cancelPageGesture() }
+                return true
+            }
+            cancelPageGesture()
             gesture.place(page, rect)
         } else {
-            if reviewRectangle == nil {
+            if gestureOutline == nil {
                 wantsLayer = true
                 let shape = CALayer()
                 shape.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
                 shape.borderColor = NSColor.controlAccentColor.cgColor
                 shape.borderWidth = 1
                 layer?.addSublayer(shape)
-                reviewRectangle = shape
+                gestureOutline = shape
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            reviewRectangle?.frame = convert(rect, from: page)
+            gestureOutline?.frame = convert(rect, from: page)
             CATransaction.commit()
         }
         return true
@@ -440,6 +478,8 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
             if let selectedDraft { didRemoveDraft?(selectedDraft) } else { super.keyDown(with: event) }
         case 53 where selectedDraft != nil:
             selectDraft(nil)
+        case 53 where currentSelection != nil:
+            clearSelection()
         case 116: didRequestPage?(-1)
         case 121: didRequestPage?(1)
         default: super.keyDown(with: event)

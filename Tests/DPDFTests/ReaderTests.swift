@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import PDFKit
 import XCTest
 @testable import DPDF
@@ -617,6 +618,73 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.active?.opened.url, original)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.file("shared copy.pdf").path))
+    }
+
+    func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("columns.pdf")
+        var media = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(input as CFURL, mediaBox: &media, nil))
+        context.beginPDFPage(nil)
+        for (text, x, y) in [("Left first", 48, 650), ("Right first", 300, 650),
+                             ("Left second", 48, 615), ("Right second", 300, 615)] {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 16),
+                .foregroundColor: NSColor.black,
+            ]))
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, context)
+        }
+        context.endPDFPage()
+        context.closePDF()
+        let original = try Data(contentsOf: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        tab.fit(.page)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        func select(modifiers: NSEvent.ModifierFlags) throws -> String {
+            func dispatch(_ type: NSEvent.EventType, at point: CGPoint) throws {
+                let windowPoint = tab.view.convert(tab.view.convert(point, from: page), to: nil)
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: windowPoint, modifierFlags: modifiers,
+                                                             timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                workspace.window.sendEvent(event)
+            }
+            try dispatch(.leftMouseDown, at: CGPoint(x: 41, y: 672))
+            try dispatch(.leftMouseDragged, at: CGPoint(x: 165, y: 600))
+            try dispatch(.leftMouseUp, at: CGPoint(x: 165, y: 600))
+            XCTAssertTrue(tab.view.copyRectangularSelection(to: pasteboard))
+            return try XCTUnwrap(pasteboard.string(forType: .string))
+        }
+
+        workspace.selectTextArea()
+        XCTAssertEqual(try select(modifiers: []), "Left first\nLeft second")
+        tab.setZoom(tab.view.scaleFactor * 1.1)
+        tab.rotate()
+        XCTAssertTrue(tab.view.currentSelection?.string?.contains("Left first") == true)
+        tab.fit(.page)
+        workspace.window.displayIfNeeded()
+        XCTAssertTrue(tab.view.copyRectangularSelection(to: pasteboard))
+        XCTAssertEqual(pasteboard.string(forType: .string), "Left first\nLeft second")
+        XCTAssertEqual(try select(modifiers: .option), "Left first\nLeft second")
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: workspace.window.windowNumber, context: nil,
+                                                    characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                                                    isARepeat: false, keyCode: 53))
+        workspace.window.sendEvent(escape)
+        XCTAssertNil(tab.view.currentSelection)
+        XCTAssertFalse(tab.view.copyRectangularSelection(to: pasteboard))
+        tab.view.selectAll(nil)
+        XCTAssertFalse(tab.view.copyRectangularSelection(to: pasteboard))
+        XCTAssertEqual(try Data(contentsOf: input), original)
     }
 
     func testNativeClipboardRoundTripOnIsolatedHost() throws {
@@ -1976,7 +2044,7 @@ final class ReaderTests: XCTestCase {
         try workspace.armReviewPlacement(.note, contents: "Cancelled", tab: tab, review: review)
         workspace.select(otherTab)
         workspace.select(tab)
-        XCTAssertFalse(tab.view.cancelReviewPlacement())
+        XCTAssertFalse(tab.view.cancelPageGesture())
         XCTAssertTrue(review.visibleRemarks.isEmpty)
         try workspace.armReviewPlacement(.note, contents: "Checked §2", tab: tab, review: review)
         try workspace.window.sendEvent(mouse(.leftMouseDown, at: CGPoint(x: 125, y: 430)))

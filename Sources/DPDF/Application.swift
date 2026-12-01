@@ -95,6 +95,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Paste", to: edit, action: #selector(NSText.paste(_:)), key: "v")
         add("Paste Signature or Stamp…", to: edit, action: #selector(Workspace.pasteMark), target: workspace)
         add("Select All", to: edit, action: #selector(NSText.selectAll(_:)), key: "a")
+        add("Select Text in Area…", to: edit, action: #selector(Workspace.selectTextArea), target: workspace)
         edit.addItem(.separator())
         add("Find…", to: edit, action: #selector(Workspace.showFind), key: "f", target: workspace)
         add("Find Next", to: edit, action: #selector(Workspace.nextMatch), key: "g", target: workspace)

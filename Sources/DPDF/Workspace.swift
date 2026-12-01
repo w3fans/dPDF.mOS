@@ -31,7 +31,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
     private let searchBar = NSStackView()
-    private let reviewPlacementHint = NSTextField(labelWithString: "")
+    private let pageGestureHint = NSTextField(labelWithString: "")
     let searchField = NSSearchField()
     private let searchStatus = NSTextField(labelWithString: "")
     let pageField = NSTextField()
@@ -142,8 +142,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         configureRow(searchBar, items: [searchField] + searchControls +
                      [searchStatus, icon("xmark", label: "Close find bar", action: #selector(hideFind))])
         addRow(searchBar, to: root)
-        reviewPlacementHint.textColor = .secondaryLabelColor
-        let placementRow = row([reviewPlacementHint, spacer()])
+        pageGestureHint.textColor = .secondaryLabelColor
+        let placementRow = row([pageGestureHint, spacer()])
         placementRow.isHidden = true
         addRow(placementRow, to: root)
 
@@ -283,7 +283,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if active !== tab {
             let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
             if let active {
-                cancelReviewPlacement()
+                cancelPageGesture()
                 active.view.removeFromSuperview()
             }
             active = tab
@@ -305,7 +305,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard !modalInProgress, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         if (!tab.marks.isEmpty || tab.hasReviewDraft),
            !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
-        if tab === active { cancelReviewPlacement() }
+        if tab === active { cancelPageGesture() }
         draftRecovery?.discard(tab.recoveryID)
         tab.search.cancel()
         tabs.remove(at: index)
@@ -684,6 +684,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func undoMark() { changeDraft { $0.undoMark() } }
 
+    @objc func selectTextArea() {
+        guard let tab = active, !modalInProgress else { return }
+        cancelPageGesture()
+        tab.view.armTextSelection { [weak self] in self?.pageGestureHint.superview?.isHidden = true }
+        pageGestureHint.stringValue = "Drag over the text to select it. Press Esc to cancel."
+        pageGestureHint.superview?.isHidden = false
+        window.makeFirstResponder(tab.view)
+    }
+
     @objc func newReviewRevision() {
         withReview(allowNew: true) { tab, review in
             if let label = ReviewPanel.newRevisionLabel() {
@@ -706,9 +715,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
               kind != .note || !contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ReviewError.invalidRemark
         }
-        tab.view.armReviewPlacement(isNote: kind == .note) { [weak self, weak tab] page, rectangle in
+        tab.view.armPageGesture(isNote: kind == .note) { [weak self, weak tab] page, rectangle in
             guard let self, let tab, self.active === tab else { return }
-            self.reviewPlacementHint.superview?.isHidden = true
+            self.pageGestureHint.superview?.isHidden = true
             do {
                 try review.addRemark(kind: kind, text: contents, rectangle: rectangle, on: page, to: tab.view)
                 self.refreshControls()
@@ -716,17 +725,17 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 self.presentError("Could not place review remark", error: error)
             }
         }
-        reviewPlacementHint.stringValue = kind == .note
+        pageGestureHint.stringValue = kind == .note
             ? "Click the page to place the note. Press Esc to cancel."
             : "Drag on the page to mark an area. Press Esc to cancel."
-        reviewPlacementHint.superview?.isHidden = false
+        pageGestureHint.superview?.isHidden = false
         window.makeFirstResponder(tab.view)
     }
 
     @discardableResult
-    func cancelReviewPlacement() -> Bool {
-        reviewPlacementHint.superview?.isHidden = true
-        return active?.view.cancelReviewPlacement() == true
+    func cancelPageGesture() -> Bool {
+        pageGestureHint.superview?.isHidden = true
+        return active?.view.cancelPageGesture() == true
     }
 
     @objc func undoReviewEdit() {
@@ -818,7 +827,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                             allowNew: Bool = false,
                             _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
         guard let tab = active, !modalInProgress, activeSaves == 0, allowNew || tab.hasReview else { return }
-        cancelReviewPlacement()
+        cancelPageGesture()
         modalInProgress = true
         defer {
             modalInProgress = false
@@ -1297,8 +1306,8 @@ final class ReaderWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if attachedSheet == nil, let workspace {
-            if event.type == .keyDown, event.keyCode == 53, workspace.cancelReviewPlacement() { return }
-            if workspace.active?.view.handleReviewEvent(event) == true { return }
+            if event.type == .keyDown, event.keyCode == 53, workspace.cancelPageGesture() { return }
+            if workspace.active?.view.handlePageGesture(event) == true { return }
         }
         if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }
         super.sendEvent(event)
