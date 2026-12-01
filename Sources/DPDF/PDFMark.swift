@@ -1,0 +1,117 @@
+import AppKit
+import PDFKit
+
+enum PDFMarkError: LocalizedError {
+    case restricted
+    case invalidClipboard
+    case invalidPlacement
+    case outputUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .restricted: return "This PDF does not allow annotations."
+        case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
+        case .invalidPlacement: return "Choose a positive width that fits on the page and opacity from 1 to 100 percent."
+        case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
+        }
+    }
+}
+
+struct PDFMark {
+    let image: CGImage
+    let label: String
+    let widthMM: CGFloat
+    let opacity: CGFloat
+    // Position in the displayed crop box, measured from its lower left.
+    let center: CGPoint
+
+    func placement(on page: PDFPage) throws -> CGRect {
+        let crop = page.bounds(for: .cropBox)
+        var unit: CGPDFReal = 1
+        if let dictionary = page.pageRef?.dictionary {
+            _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
+        }
+        let sideways = page.rotation % 180 != 0
+        let area = sideways ? CGSize(width: crop.height, height: crop.width) : crop.size
+        let width = widthMM * 72 / (25.4 * unit)
+        let height = width * CGFloat(image.height) / CGFloat(image.width)
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              width <= area.width, height <= area.height,
+              (0.01...1).contains(opacity), (0...1).contains(center.x), (0...1).contains(center.y) else {
+            throw PDFMarkError.invalidPlacement
+        }
+        let x = min(max(center.x * area.width - width / 2, 0), area.width - width)
+        let y = min(max(center.y * area.height - height / 2, 0), area.height - height)
+        return CGRect(x: x / area.width, y: y / area.height,
+                      width: width / area.width, height: height / area.height)
+    }
+
+    func write(_ source: OpenedPDF, page index: Int, to destination: URL,
+               protecting additional: [PDFSource]) throws {
+        let protected = [source.source] + additional
+        try PDFSource.check(destination, against: protected)
+        let document = try source.documentForEditing()
+        guard document.allowsCommenting else { throw PDFMarkError.restricted }
+        guard (0..<document.pageCount).contains(index), let page = document.page(at: index) else {
+            throw PDFMarkError.invalidPlacement
+        }
+        let crop = page.bounds(for: .cropBox)
+        let normalized = try placement(on: page)
+        let rotation = (page.rotation % 360 + 360) % 360
+        let origin: CGPoint
+        switch rotation {
+        case 90: origin = CGPoint(x: 1 - normalized.maxY, y: normalized.minX)
+        case 180: origin = CGPoint(x: 1 - normalized.maxX, y: 1 - normalized.maxY)
+        case 270: origin = CGPoint(x: normalized.minY, y: 1 - normalized.maxX)
+        default: origin = normalized.origin
+        }
+        let sideways = rotation % 180 != 0
+        let bounds = CGRect(x: crop.minX + origin.x * crop.width, y: crop.minY + origin.y * crop.height,
+                            width: (sideways ? normalized.height : normalized.width) * crop.width,
+                            height: (sideways ? normalized.width : normalized.height) * crop.height)
+        let identifier = UUID().uuidString
+        let annotation = ImageStamp(mark: self, bounds: bounds, rotation: rotation)
+        guard annotation.setValue(identifier, forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) else {
+            throw PDFMarkError.outputUnavailable
+        }
+        page.addAnnotation(annotation)
+
+        guard let bytes = document.dataRepresentation(),
+              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount,
+              let saved = result.page(at: index)?.annotations.first(where: {
+                  $0.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) as? String == identifier
+              }), saved.hasAppearanceStream, saved.shouldDisplay, saved.shouldPrint else {
+            throw PDFMarkError.outputUnavailable
+        }
+        try PDFSource.write(bytes, to: destination, protecting: protected)
+    }
+}
+
+private final class ImageStamp: PDFAnnotation {
+    private let mark: PDFMark
+    private let rotation: Int
+
+    init(mark: PDFMark, bounds: CGRect, rotation: Int) {
+        self.mark = mark
+        self.rotation = rotation
+        super.init(bounds: bounds, forType: .stamp, withProperties: nil)
+        contents = mark.label
+        shouldDisplay = true
+        shouldPrint = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        // PDFKit records this drawing in the stamp's portable appearance stream.
+        let sideways = rotation % 180 != 0
+        let width = sideways ? bounds.height : bounds.width
+        let height = sideways ? bounds.width : bounds.height
+        context.saveGState()
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.rotate(by: CGFloat(rotation) * .pi / 180)
+        context.setAlpha(mark.opacity)
+        context.draw(mark.image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
+        context.restoreGState()
+    }
+}

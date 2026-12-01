@@ -439,6 +439,57 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
+    @objc func placeMark() {
+        runMarkPlacement {
+            let input = NSOpenPanel()
+            input.title = "Choose a Signature or Stamp Image"
+            input.allowedContentTypes = [.png, .jpeg]
+            guard input.runModal() == .OK, let imageURL = input.url else { return nil }
+            let image = try ImagePageSource(url: imageURL)
+            return (try image.decodedImage(), [image.source])
+        }
+    }
+
+    @objc func pasteMark() {
+        runMarkPlacement {
+            let clipboard = NSPasteboard.general
+            for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
+                if let data = clipboard.data(forType: type),
+                   let image = try? ImagePageSource.decodePastedImage(data) {
+                    return (image, [])
+                }
+            }
+            throw PDFMarkError.invalidClipboard
+        }
+    }
+
+    private func runMarkPlacement(load: () throws -> (CGImage, [PDFSource])?) {
+        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        modalInProgress = true
+        defer { modalInProgress = false }
+        let opened = active.opened
+        let pageNumber = active.pageNumber
+        do {
+            let document = try opened.documentForEditing()
+            guard document.allowsCommenting else { throw PDFMarkError.restricted }
+            guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
+            guard let (image, imageSources) = try load() else { return }
+            let placement = MarkPlacementPanel(image: image, page: page)
+            guard let mark = placement.run(pageNumber: pageNumber) else { return }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.directoryURL = opened.url.deletingLastPathComponent()
+            panel.nameFieldStringValue = opened.url.deletingPathExtension().lastPathComponent + " marked.pdf"
+            guard panel.runModal() == .OK, let destination = panel.url else { return }
+            try mark.write(opened, page: pageNumber - 1, to: destination,
+                           protecting: tabs.map { $0.opened.source } + imageSources)
+            openFiles([destination])
+            self.active?.go(to: pageNumber)
+        } catch {
+            presentError("Could not place mark", error: error)
+        }
+    }
+
     @objc func revealSavedFile() {
         guard let url = active?.opened.url else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -592,7 +643,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(openPanel), #selector(closeDocument): return true
-        case #selector(savePanel), #selector(printDocument), #selector(editPages):
+        case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark), #selector(pasteMark):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil
         }

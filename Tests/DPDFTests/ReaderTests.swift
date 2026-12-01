@@ -576,6 +576,101 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), originalBytes)
     }
 
+    func testSignatureAndStampExportOnCroppedAndRotatedPDF() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("original.pdf")
+        let bytes = fixture(pages: 4, rotations: true)
+        try bytes.write(to: input)
+        let source = try OpenedPDF(url: input)
+        let png = directory.file("mark.png")
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 120, height: 60, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let pngBytes = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try pngBytes.write(to: png)
+        let asset = try ImagePageSource(url: png)
+        let markImage = try asset.decodedImage()
+        let tiff = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .tiff, properties: [:]))
+        let clipboardImage = try ImagePageSource.decodePastedImage(tiff)
+        XCTAssertEqual(clipboardImage.width, markImage.width)
+        XCTAssertEqual(clipboardImage.height, markImage.height)
+        XCTAssertThrowsError(try ImagePageSource.decodePastedImage(bytes))
+        let center = CGPoint(x: 0.6, y: 0.35)
+        var current = source
+
+        for index in 0..<4 {
+            let label = index.isMultiple(of: 2) ? "Signature" : "Stamp"
+            let mark = PDFMark(image: index.isMultiple(of: 2) ? markImage : clipboardImage,
+                               label: label, widthMM: 80, opacity: 0.6, center: center)
+            let output = directory.file("marked-\(index).pdf")
+            XCTAssertThrowsError(try mark.write(current, page: index, to: input, protecting: [source.source]))
+            XCTAssertThrowsError(try mark.write(current, page: index, to: png, protecting: [asset.source]))
+            try mark.write(current, page: index, to: output, protecting: [asset.source])
+            current = try OpenedPDF(url: output)
+
+            let page = try XCTUnwrap(current.document.page(at: index))
+            let stamp = try XCTUnwrap(page.annotations.first)
+            XCTAssertEqual(stamp.type, "Stamp")
+            XCTAssertEqual(stamp.contents, label)
+            XCTAssertTrue(stamp.hasAppearanceStream)
+            XCTAssertTrue(stamp.shouldPrint)
+            XCTAssertEqual(index.isMultiple(of: 2) ? stamp.bounds.width : stamp.bounds.height,
+                           80 * 72 / 25.4, accuracy: 0.01)
+        }
+
+        for index in 0..<4 {
+            let page = try XCTUnwrap(current.document.page(at: index))
+            let original = try XCTUnwrap(source.document.page(at: index))
+            XCTAssertEqual(page.string, original.string)
+            XCTAssertEqual(page.rotation, original.rotation)
+            XCTAssertEqual(page.bounds(for: .cropBox), original.bounds(for: .cropBox))
+            let thumb = page.thumbnail(of: CGSize(width: 350, height: 350), for: .cropBox)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(thumb.tiffRepresentation)))
+            let x = Double(bitmap.pixelsWide)
+            let y = Double(bitmap.pixelsHigh)
+            let ink = try XCTUnwrap(bitmap.colorAt(x: Int(0.52 * x), y: Int(0.65 * y))?.usingColorSpace(.deviceRGB))
+            let clear = try XCTUnwrap(bitmap.colorAt(x: Int(0.68 * x), y: Int(0.65 * y))?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(ink.redComponent, 0.85, "Page \(index + 1)")
+            XCTAssertGreaterThan(ink.greenComponent, 0.2, "Page \(index + 1)")
+            XCTAssertLessThan(ink.greenComponent, 0.7, "Page \(index + 1)")
+            XCTAssertGreaterThan(clear.greenComponent, 0.9, "Page \(index + 1)")
+        }
+        XCTAssertEqual(current.document.pageCount, 4)
+        XCTAssertEqual(current.document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: png), pngBytes)
+    }
+
+    func testMarkWidthUsesPDFUserUnit() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("custom-unit.pdf")
+        try fixture(pages: 1, userUnit: 2).write(to: input)
+        let source = try OpenedPDF(url: input)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 10, height: 6, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 25.4,
+                           opacity: 1, center: CGPoint(x: 0, y: 1))
+        let output = directory.file("marked.pdf")
+        try mark.write(source, page: 0, to: output, protecting: [])
+        let result = try OpenedPDF(url: output)
+        let page = try XCTUnwrap(result.document.page(at: 0))
+        let crop = page.bounds(for: .cropBox)
+        let stamp = try XCTUnwrap(page.annotations.first)
+        var unit: CGPDFReal = 0
+        let dictionary = try XCTUnwrap(page.pageRef?.dictionary)
+        XCTAssertTrue(CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit))
+        XCTAssertEqual(unit, 2)
+        XCTAssertEqual(stamp.bounds.width * unit, 72, accuracy: 0.01)
+        XCTAssertEqual(stamp.bounds.minX, crop.minX, accuracy: 0.01)
+        XCTAssertEqual(stamp.bounds.maxY, crop.maxY, accuracy: 0.01)
+    }
+
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {
         let directory = try TestDirectory()
         let input = directory.file("review.pdf")
@@ -635,7 +730,8 @@ private final class TestDirectory {
 
 // Small uncompressed, original fixtures. Object 3 is the shared font;
 // each page then adds a page dictionary and its content stream.
-private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false) -> Data {
+private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
+                     userUnit: Int = 1) -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
     let reviewEntry = review ? " /dPDFReview ({})" : ""
@@ -649,7 +745,7 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         let content = 5 + index * 2
         objects.append("""
             << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [18 22 594 770]
-            /Rotate \(rotation) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+            /Rotate \(rotation) /UserUnit \(userUnit) /Contents \(content) 0 R /Resources << /Font << /F1 3 0 R >> >> >>
             """)
         var line = "BT /F1 14 Tf 52 680 Td 18 TL "
         for start in stride(from: 0, to: repeats, by: 7) {

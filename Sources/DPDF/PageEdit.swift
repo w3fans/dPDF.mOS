@@ -160,6 +160,7 @@ enum PageInput {
 }
 
 struct ImagePageSource {
+    private static let byteLimit = 64 * 1024 * 1024
     let source: PDFSource
     private let bytes: Data
 
@@ -167,8 +168,7 @@ struct ImagePageSource {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         self.source = try PDFSource(url: url, descriptor: handle.fileDescriptor)
-        let limit = 64 * 1024 * 1024
-        guard let data = try handle.read(upToCount: limit + 1), data.count <= limit else {
+        guard let data = try handle.read(upToCount: Self.byteLimit + 1), data.count <= Self.byteLimit else {
             throw PageEditError.invalidImage
         }
         self.bytes = data
@@ -176,25 +176,8 @@ struct ImagePageSource {
 
     func document(size: CGSize) throws -> PDFDocument {
         let side = max(size.width, size.height)
-        guard size.width > 0, size.height > 0, side.isFinite,
-              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-              let type = CGImageSourceGetType(source) as String?,
-              [UTType.png.identifier, UTType.jpeg.identifier].contains(type),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 32_000_000 / height else {
-            throw PageEditError.invalidImage
-        }
-        let maxPixels = max(1, Int(min(4096, ceil(side * 300 / 72))))
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            throw PageEditError.invalidImage
-        }
+        guard size.width > 0, size.height > 0, side.isFinite else { throw PageEditError.invalidImage }
+        let image = try decodedImage(maxPixels: max(1, Int(min(4096, ceil(side * 300 / 72)))))
         var media = CGRect(origin: .zero, size: size)
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
@@ -215,5 +198,35 @@ struct ImagePageSource {
             throw PageEditError.outputUnavailable
         }
         return result
+    }
+
+    func decodedImage(maxPixels: Int = 4096) throws -> CGImage {
+        try Self.decode(bytes, types: [.png, .jpeg], maxPixels: maxPixels)
+    }
+
+    static func decodePastedImage(_ bytes: Data) throws -> CGImage {
+        try decode(bytes, types: [.png, .jpeg, .tiff], maxPixels: 4096)
+    }
+
+    private static func decode(_ bytes: Data, types: [UTType], maxPixels: Int) throws -> CGImage {
+        guard bytes.count <= byteLimit,
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              types.contains(where: { $0.identifier == type }),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 32_000_000 / height else {
+            throw PageEditError.invalidImage
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw PageEditError.invalidImage
+        }
+        return image
     }
 }

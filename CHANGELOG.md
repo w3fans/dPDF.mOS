@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.54-m5 - 2026-12-01
+
+- Place a visual signature or stamp from a PNG, JPEG or clipboard image using the current-page preview, millimetre sizing and opacity controls. Export a separate PDF with a printable stamp annotation and an embedded appearance.
+- Cover crop and rotation, transparent pixels, physical width on custom PDF units, appearance preservation, and source-file protection with PDF fixtures.
+
 ## 0.1.54-m4 - 2026-11-30
 
 - Protect PDFs with dPDF review revisions from page editing until revision page references can be carried forward. The regression test verifies that the source and an existing destination remain byte-identical.

@@ -67,6 +67,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             modifiers: [.command, .shift], target: workspace).isAlternate = true
         add("Print…", to: file, action: #selector(Workspace.printDocument), key: "p", target: workspace)
         add("Edit Pages…", to: file, action: #selector(Workspace.editPages), target: workspace)
+        add("Marks…", to: file, action: #selector(Workspace.placeMark), target: workspace)
         add("Show in Finder", to: file, action: #selector(Workspace.revealSavedFile), target: workspace)
         add("Copy File Path", to: file, action: #selector(Workspace.copySavedFilePath), target: workspace)
         file.addItem(.separator())
@@ -76,6 +77,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Cut", to: edit, action: #selector(NSText.cut(_:)), key: "x")
         add("Copy", to: edit, action: #selector(NSText.copy(_:)), key: "c")
         add("Paste", to: edit, action: #selector(NSText.paste(_:)), key: "v")
+        add("Paste Signature or Stamp…", to: edit, action: #selector(Workspace.pasteMark), target: workspace)
         add("Select All", to: edit, action: #selector(NSText.selectAll(_:)), key: "a")
         edit.addItem(.separator())
         add("Find…", to: edit, action: #selector(Workspace.showFind), key: "f", target: workspace)
