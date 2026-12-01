@@ -1196,6 +1196,58 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    func testQPDFPageAssemblyPreservesRawStreamsAndCatalogAcrossPageOperations() throws {
+        let directory = try TestDirectory()
+        let path = directory.file("source.pdf")
+        let donor = directory.file("donor.pdf")
+        let bytes = fixture(pages: 3, rotations: true)
+        let donorBytes = fixture(pages: 2, repeats: 4)
+        try bytes.write(to: path)
+        try donorBytes.write(to: donor)
+        let opened = try OpenedPDF(url: path, protectedPDFTool: qpdfTool())
+        func contents(_ document: PDFDocument, _ index: Int) throws -> Data {
+            let dictionary = try XCTUnwrap(document.page(at: index)?.pageRef?.dictionary)
+            var stream: CGPDFStreamRef?
+            XCTAssertTrue(CGPDFDictionaryGetStream(dictionary, "Contents", &stream))
+            let content = try XCTUnwrap(stream)
+            var filter: CGPDFObjectRef?
+            XCTAssertFalse(CGPDFDictionaryGetObject(try XCTUnwrap(CGPDFStreamGetDictionary(content)), "Filter", &filter))
+            var format = CGPDFDataFormat.raw
+            return try XCTUnwrap(CGPDFStreamCopyData(content, &format)) as Data
+        }
+        func edit(_ mode: PageEditMode, _ pages: String, _ inputs: [PageInput] = []) throws -> PDFDocument {
+            let output = directory.file(mode.rawValue + ".pdf")
+            try PageEdit(mode: mode, pages: pages, sourcePages: "2", inputs: inputs)
+                .write(opened, to: output, protecting: [])
+            return try XCTUnwrap(PDFDocument(url: output))
+        }
+        let rotated = try edit(.rotate, "2")
+        XCTAssertEqual(rotated.page(at: 1)?.rotation, 180)
+        XCTAssertEqual(try contents(rotated, 1), try contents(opened.document, 1))
+        let reordered = try edit(.reorder, "3,1,2")
+        XCTAssertEqual(reordered.outlineRoot?.child(at: 0)?.label, "Last clause")
+        let target = try XCTUnwrap(reordered.outlineRoot?.child(at: 0)?.destination?.page)
+        XCTAssertEqual(reordered.index(for: target), 0)
+        for (index, original) in [2, 0, 1].enumerated() {
+            XCTAssertEqual(try contents(reordered, index), try contents(opened.document, original))
+        }
+        let extracted = try edit(.extract, "2–3")
+        XCTAssertEqual(extracted.pageCount, 2)
+        XCTAssertEqual(try contents(extracted, 0), try contents(opened.document, 1))
+        let removed = try edit(.remove, "1")
+        XCTAssertEqual(try contents(removed, 0), try contents(opened.document, 1))
+        let incoming = [try PageInput(url: donor)]
+        let inserted = try edit(.insert, "2", incoming)
+        let donorDocument = try XCTUnwrap(PDFDocument(data: donorBytes))
+        XCTAssertEqual(try contents(inserted, 1), try contents(donorDocument, 1))
+        XCTAssertEqual(try contents(inserted, 2), try contents(opened.document, 1))
+        let appended = try edit(.append, "", incoming)
+        XCTAssertEqual(appended.pageCount, 5)
+        XCTAssertEqual(try contents(appended, 3), try contents(donorDocument, 0))
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
     func testNativePageReorderPanelExportsPreviewedOrderAndKeepsSource() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

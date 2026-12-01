@@ -59,6 +59,14 @@ final class OpenedPDF {
 
     func documentForEditing(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false,
                             requiresAssembly: Bool = true) throws -> PDFDocument {
+        try editingSnapshot(allowReviewMetadata: allowReviewMetadata, allowEncrypted: allowEncrypted,
+                            requiresAssembly: requiresAssembly).document
+    }
+
+    var assemblyTool: URL? { protectedPDFTool ?? ProtectedPDF.installedTool }
+
+    func editingSnapshot(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false,
+                         requiresAssembly: Bool = true) throws -> (document: PDFDocument, bytes: Data) {
         let copy = try requiresAssembly ? unlockedSnapshot() : documentForAnnotationPreview()
         guard !copy.isLocked, !copy.isEncrypted || allowEncrypted,
               !requiresAssembly || copy.allowsDocumentAssembly else { throw PageEditError.restricted }
@@ -67,13 +75,13 @@ final class OpenedPDF {
            CGPDFDictionaryGetObject(catalog, "dPDFReview", &review) {
             throw PageEditError.reviewMetadata
         }
-        if !copy.isEncrypted { return copy }
+        if !copy.isEncrypted { return (copy, snapshot) }
         let bytes = try ProtectedPDF.decrypt(snapshot, password: password ?? "", tool: protectedPDFTool)
         guard let unencrypted = PDFDocument(data: bytes), !unencrypted.isEncrypted,
               unencrypted.pageCount == copy.pageCount, copy.pageCount > 0 else {
             throw ProtectedPDFError.decryptionFailed
         }
-        return unencrypted
+        return (unencrypted, bytes)
     }
 
     func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {

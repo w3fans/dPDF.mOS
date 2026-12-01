@@ -20,6 +20,12 @@ enum ProtectedPDFError: LocalizedError {
 enum ProtectedPDF {
     private static let limit = 256 * 1024 * 1024
 
+    static var installedTool: URL? {
+        ["/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
     static func canSendPassword(_ password: String) -> Bool {
         password.utf8.count <= 4096 && !password.utf8.contains { [0, 10, 13].contains($0) }
     }
@@ -28,9 +34,7 @@ enum ProtectedPDF {
         guard encrypted.count <= limit else { throw ProtectedPDFError.sizeLimit }
         guard canSendPassword(password) else { throw ProtectedPDFError.invalidPassword }
         let files = FileManager.default
-        let candidates = ["/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
-        guard let executable = tool ?? candidates.first(where: { files.isExecutableFile(atPath: $0) })
-            .map({ URL(fileURLWithPath: $0) }) else { throw ProtectedPDFError.toolUnavailable }
+        guard let executable = tool ?? installedTool else { throw ProtectedPDFError.toolUnavailable }
 
         let directory = files.temporaryDirectory.appendingPathComponent("dpdf-encrypted-" + UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

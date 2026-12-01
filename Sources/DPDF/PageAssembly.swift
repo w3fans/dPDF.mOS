@@ -1,0 +1,76 @@
+import Foundation
+import PDFKit
+
+enum PageAssembly {
+    struct Selection {
+        let source: Int
+        let pages: [Int]
+    }
+
+    static func write(sources: [Data], selections: [Selection], rotations: IndexSet = [],
+                      tool: URL, to destination: URL, protecting protected: [PDFSource]) throws {
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: temporary) }
+        let urls = try sources.enumerated().map { index, bytes in
+            let url = temporary.appendingPathComponent("source-\(index).pdf")
+            try bytes.write(to: url)
+            return url
+        }
+        let result = temporary.appendingPathComponent("result.pdf")
+        var job: [String: Any] = [
+            "inputFile": urls[0].path,
+            "outputFile": result.path,
+            "pages": selections.filter { !$0.pages.isEmpty }.map {
+                ["file": urls[$0.source].path, "range": range($0.pages)]
+            },
+            "streamData": "preserve",
+            "objectStreams": "preserve",
+        ]
+        if !rotations.isEmpty { job["rotate"] = ["+90:" + range(Array(rotations))] }
+        let jobURL = temporary.appendingPathComponent("assembly.json")
+        try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
+        try run(tool, arguments: ["--job-json-file=" + jobURL.path])
+        try run(tool, arguments: ["--check", result.path])
+        let data = try Data(contentsOf: result, options: .mappedIfSafe)
+        let count = selections.reduce(0) { $0 + $1.pages.count }
+        guard let document = PDFDocument(data: data), count > 0, document.pageCount == count, !document.isEncrypted else {
+            throw PageEditError.assemblyFailed
+        }
+        try PDFSource.write(data, to: destination, protecting: protected)
+    }
+
+    private static func range(_ pages: [Int]) -> String {
+        guard let first = pages.first else { return "" }
+        var segments: [String] = []
+        var start = first
+        var previous = first
+        for page in pages.dropFirst() {
+            if page != previous + 1 {
+                segments.append(start == previous ? String(start + 1) : "\(start + 1)-\(previous + 1)")
+                start = page
+            }
+            previous = page
+        }
+        segments.append(start == previous ? String(start + 1) : "\(start + 1)-\(previous + 1)")
+        return segments.joined(separator: ",")
+    }
+
+    private static func run(_ tool: URL, arguments: [String]) throws {
+        let task = Process()
+        task.executableURL = tool
+        task.arguments = arguments
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let timeout = DispatchWorkItem {
+            if task.isRunning { task.terminate() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60, execute: timeout)
+        defer { timeout.cancel() }
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw PageEditError.assemblyFailed }
+    }
+}

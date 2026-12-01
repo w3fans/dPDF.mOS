@@ -12,6 +12,7 @@ enum PageEditError: LocalizedError {
     case invalidTarget
     case invalidImage
     case outputUnavailable
+    case assemblyFailed
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +24,7 @@ enum PageEditError: LocalizedError {
         case .invalidTarget: return "Enter a valid target page number."
         case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
+        case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         }
     }
 }
@@ -61,12 +63,22 @@ struct PageEdit {
                allowUnencryptedOutput: Bool = false) throws {
         let protected = [source.source] + inputs.map(\.source) + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowEncrypted: allowUnencryptedOutput)
+        let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput)
+        let document = snapshot.document
+        let assembler = source.assemblyTool
         let count = document.pageCount
 
         switch mode {
         case .extract, .remove, .rotate:
             let selected = try PDFPageSelection.ranges(pages).indices(count: count)
+            let all = IndexSet(integersIn: 0..<count)
+            let retained = mode == .extract ? selected : mode == .remove ? all.subtracting(selected) : all
+            guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
+            if let assembler {
+                return try PageAssembly.write(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
+                                              rotations: mode == .rotate ? selected : [], tool: assembler,
+                                              to: destination, protecting: protected)
+            }
             if mode == .rotate {
                 for index in selected {
                     guard let page = document.page(at: index) else { throw PageEditError.outputUnavailable }
@@ -79,6 +91,10 @@ struct PageEdit {
             }
         case .reorder:
             let order = try Self.pageOrder(pages, count: count)
+            if let assembler {
+                return try PageAssembly.write(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
+                                              tool: assembler, to: destination, protecting: protected)
+            }
             var originals = Array(0..<count)
             var positions = originals
             for (output, page) in order.enumerated() {
@@ -115,11 +131,21 @@ struct PageEdit {
             } else {
                 photoSize = CGSize(width: 595.28, height: 841.89)
             }
+            let insertionStart = insertion
+            var inputSnapshots = [snapshot.bytes]
+            var inserted: [PageAssembly.Selection] = []
+            let preserveWithQPDF = assembler != nil && mode != .replace
             for input in inputs {
-                let other = try input.document(photoSize: photoSize)
+                let prepared = try input.editingSnapshot(photoSize: photoSize)
+                let other = prepared.document
                 let selected = try (mode == .append ? PDFPageSelection.all : .ranges(sourcePages))
                     .indices(count: other.pageCount)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
+                if preserveWithQPDF {
+                    inserted.append(.init(source: inputSnapshots.count, pages: Array(selected)))
+                    inputSnapshots.append(prepared.bytes)
+                    continue
+                }
                 for index in selected {
                     guard let page = other.page(at: index)?.copy() as? PDFPage else {
                         throw PageEditError.outputUnavailable
@@ -127,6 +153,12 @@ struct PageEdit {
                     document.insert(page, at: insertion)
                     insertion += 1
                 }
+            }
+            if preserveWithQPDF, let assembler {
+                let selection = [.init(source: 0, pages: Array(0..<insertionStart))] + inserted
+                    + [.init(source: 0, pages: Array(insertionStart..<count))]
+                return try PageAssembly.write(sources: inputSnapshots, selections: selection, tool: assembler,
+                                              to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }
         }
@@ -158,10 +190,10 @@ enum PageInput {
         }
     }
 
-    func document(photoSize: CGSize) throws -> PDFDocument {
+    func editingSnapshot(photoSize: CGSize) throws -> (document: PDFDocument, bytes: Data) {
         switch self {
-        case .pdf(let pdf): return try pdf.documentForEditing()
-        case .image(let image): return try image.document(size: photoSize)
+        case .pdf(let pdf): return try pdf.editingSnapshot()
+        case .image(let image): return try image.editingSnapshot(size: photoSize)
         }
     }
 }
@@ -181,7 +213,7 @@ struct ImagePageSource {
         self.bytes = data
     }
 
-    func document(size: CGSize) throws -> PDFDocument {
+    func editingSnapshot(size: CGSize) throws -> (document: PDFDocument, bytes: Data) {
         let side = max(size.width, size.height)
         guard size.width > 0, size.height > 0, side.isFinite else { throw PageEditError.invalidImage }
         let image = try decodedImage(maxPixels: max(1, Int(min(4096, ceil(side * 300 / 72)))))
@@ -204,7 +236,7 @@ struct ImagePageSource {
         guard let result = PDFDocument(data: data as Data), result.pageCount == 1 else {
             throw PageEditError.outputUnavailable
         }
-        return result
+        return (result, data as Data)
     }
 
     func decodedImage(maxPixels: Int = 4096) throws -> CGImage {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m4 - 2026-12-01
+
+- Preserve original PDF streams and objects when rotating, reordering, extracting, removing, inserting, or appending pages with qpdf installed.
+
 ## 0.1.59-m3 - 2026-12-01
 
 - Keep the reading position through a layout change or view rotation at fixed zoom.
