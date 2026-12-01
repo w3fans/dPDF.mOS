@@ -14,6 +14,11 @@ extension PageAssembly {
         let destination: [Any]
     }
 
+    private struct NamedTarget: Hashable {
+        let name: String
+        let legacy: Bool
+    }
+
     private struct DocumentMetadata {
         let pages: [[String: Any]]
         let outlines: [[String: Any]]
@@ -131,6 +136,119 @@ extension PageAssembly {
             return updated
         }
 
+        func namedDestinations(replacing replacements: [NamedTarget: [Any]] = [:]) throws
+            -> (destinations: [NamedTarget: [Any]], changes: [String: Any]) {
+            var destinations: [NamedTarget: [Any]] = [:]
+            var changes: [String: Any] = [:]
+            guard let trailer = objects["trailer"] as? [String: Any],
+                  let trailerValue = trailer["value"] as? [String: Any], let root = trailerValue["/Root"] else {
+                throw PageEditError.assemblyFailed
+            }
+
+            func editDictionary(_ value: Any, updating update: (inout [String: Any]) throws -> Bool)
+                throws -> (value: Any, changed: Bool) {
+                guard var dictionary = try resolveReferences(value) as? [String: Any],
+                      try update(&dictionary) else { return (value, false) }
+                if let reference = value as? String, reference.hasSuffix(" R") {
+                    changes["obj:" + reference] = ["value": dictionary]
+                    return (value, false)
+                }
+                return (dictionary, true)
+            }
+
+            func visitValue(_ value: Any, key: NamedTarget) throws -> (value: Any, changed: Bool) {
+                let resolved = try resolveReferences(value)
+                let dictionary = resolved as? [String: Any]
+                let destination = try resolveReferences(dictionary?["/D"] ?? resolved) as? [Any]
+                guard let destination else { return (value, false) }
+                guard destinations.updateValue(destination, forKey: key) == nil else { throw PageEditError.assemblyFailed }
+                guard let replacement = replacements[key] else { return (value, false) }
+                if dictionary != nil {
+                    return try editDictionary(value) { $0["/D"] = replacement; return true }
+                }
+                if let reference = value as? String, reference.hasSuffix(" R") {
+                    changes["obj:" + reference] = ["value": replacement]
+                    return (value, false)
+                }
+                return (replacement, true)
+            }
+
+            var nodes = 0
+            func visitTree(_ tree: Any, depth: Int) throws -> (value: Any, changed: Bool) {
+                nodes += 1
+                guard depth < 64, nodes <= 10_000 else { throw PageEditError.assemblyFailed }
+                return try editDictionary(tree) { dictionary in
+                    var changed = false
+                    if let original = dictionary["/Names"],
+                       var pairs = try resolveReferences(original) as? [Any], pairs.count.isMultiple(of: 2) {
+                        var updated = false
+                        for index in stride(from: 0, to: pairs.count, by: 2) {
+                            guard let name = pairs[index] as? String else { throw PageEditError.assemblyFailed }
+                            let result = try visitValue(pairs[index + 1], key: NamedTarget(name: name, legacy: false))
+                            if result.changed {
+                                pairs[index + 1] = result.value
+                                updated = true
+                            }
+                        }
+                        if updated {
+                            dictionary["/Names"] = pairs
+                            changed = true
+                        }
+                    }
+                    if let original = dictionary["/Kids"], var kids = try resolveReferences(original) as? [Any] {
+                        var updated = false
+                        for index in kids.indices {
+                            let result = try visitTree(kids[index], depth: depth + 1)
+                            if result.changed {
+                                kids[index] = result.value
+                                updated = true
+                            }
+                        }
+                        if updated {
+                            dictionary["/Kids"] = kids
+                            changed = true
+                        }
+                    }
+                    return changed
+                }
+            }
+
+            _ = try editDictionary(root) { dictionary in
+                var changed = false
+                if let legacy = dictionary["/Dests"] {
+                    let result = try editDictionary(legacy) { entries in
+                        var updated = false
+                        for (name, value) in entries {
+                            let result = try visitValue(value, key: NamedTarget(name: name, legacy: true))
+                            if result.changed {
+                                entries[name] = result.value
+                                updated = true
+                            }
+                        }
+                        return updated
+                    }
+                    if result.changed {
+                        dictionary["/Dests"] = result.value
+                        changed = true
+                    }
+                }
+                if let names = dictionary["/Names"] {
+                    let result = try editDictionary(names) { tree in
+                        guard let dests = tree["/Dests"] else { return false }
+                        let updated = try visitTree(dests, depth: 0)
+                        if updated.changed { tree["/Dests"] = updated.value }
+                        return updated.changed
+                    }
+                    if result.changed {
+                        dictionary["/Names"] = result.value
+                        changed = true
+                    }
+                }
+                return changed
+            }
+            return (destinations, changes)
+        }
+
         func targets(for page: Int) throws -> [BookmarkTarget] {
             var targets: [BookmarkTarget] = []
             var count = 0
@@ -158,12 +276,17 @@ extension PageAssembly {
         let original = try DocumentMetadata(from: primary, into: temporary.appendingPathComponent("source-metadata.json"), tool: tool)
         let targets = try original.targets(for: page)
         let links = try original.linkTargets(for: page)
-        guard !targets.isEmpty || !links.isEmpty else { return assembled }
+        guard original.pages.indices.contains(page), let originalPage = original.pages[page]["object"] as? String else {
+            throw PageEditError.assemblyFailed
+        }
+        let named = try original.namedDestinations().destinations.filter { $0.value.first as? String == originalPage }
+        guard !targets.isEmpty || !links.isEmpty || !named.isEmpty else { return assembled }
         let edited = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("result-metadata.json"), tool: tool)
         guard edited.pages.indices.contains(page), let ref = edited.pages[page]["object"] as? String else {
             throw PageEditError.assemblyFailed
         }
-        var changes: [String: Any] = [:]
+        let namedReplacements = try named.mapValues { [ref as Any] + (try original.normalized($0)).dropFirst() }
+        var changes = try edited.namedDestinations(replacing: namedReplacements).changes
         for target in targets {
             let node = try edited.outline(at: target.route)
             guard node["title"] as? String == target.title, let object = node["object"] as? String,
@@ -200,6 +323,10 @@ extension PageAssembly {
                   try verified.destination(in: annotations[target.link].dictionary)?.first as? String == finalReference else {
                 throw PageEditError.assemblyFailed
             }
+        }
+        let finalDestinations = try verified.namedDestinations().destinations
+        for key in named.keys {
+            guard finalDestinations[key]?.first as? String == finalReference else { throw PageEditError.assemblyFailed }
         }
         return patched
     }

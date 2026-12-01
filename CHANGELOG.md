@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m9 - 2026-12-01
+
+- Retarget named PDF destinations when replacing their page through qpdf. Preserve the destination mode and coordinates.
+
 ## 0.1.59-m8 - 2026-12-01
 
 - Keep direct internal page links working when their destination page is replaced through qpdf. Verify that retained form fields and external links survive the edit.
