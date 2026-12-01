@@ -581,7 +581,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
         let alert = NSAlert()
         alert.messageText = "Edit Pages"
-        alert.informativeText = "Enter ranges such as 1–3,7, a comma-separated order, or one target page. An edited copy may invalidate digital signatures."
+        alert.informativeText = "Enter ranges such as 1–3,7, a comma-separated order, or one target page."
         alert.accessoryView = controls
         controls.frame.size = controls.fittingSize
         alert.addButton(withTitle: "Continue")
@@ -617,11 +617,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func confirmEditedCopy(of source: OpenedPDF) -> Bool {
-        guard source.document.isEncrypted else { return true }
+    func confirmEditedCopy(of source: OpenedPDF) -> Bool {
+        let encrypted = source.document.isEncrypted
+        let signed = PDFSignatures.hasSignedFields(in: source.document)
+        guard encrypted || signed else { return true }
         let alert = NSAlert()
-        alert.messageText = "Save an unencrypted edited copy?"
-        alert.informativeText = "The edited PDF will open without a password. The original keeps its password protection."
+        if signed {
+            alert.messageText = "Existing digital signatures"
+            alert.informativeText = "Edits can invalidate existing digital signatures in the copy. The original PDF is preserved."
+            if encrypted {
+                alert.informativeText += " The edited copy will open without a password."
+            }
+        } else {
+            alert.messageText = "Save an unencrypted edited copy?"
+            alert.informativeText = "The edited PDF will open without a password. The original keeps its password protection."
+        }
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -894,7 +904,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             choices.frame.size = choices.fittingSize
             let alert = NSAlert()
             alert.messageText = "Export Review Copy"
-            alert.informativeText = "Choose which remarks the copy will show. Editing a PDF can invalidate its existing digital signatures."
+            alert.informativeText = "Choose which remarks the copy will show."
             alert.accessoryView = choices
             alert.addButton(withTitle: "Continue")
             alert.addButton(withTitle: "Cancel")

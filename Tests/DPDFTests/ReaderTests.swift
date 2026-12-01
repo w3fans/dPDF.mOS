@@ -99,6 +99,53 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(try OpenedPDF(url: copy).document.isLocked)
     }
 
+    func testEditedCopyWarnsForExistingSignatureAndSkipsBlankFields() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("signed.pdf")
+        let validShape = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 40 56 50] /Contents <30010203> >>"
+        let widget = "<< /Type /Annot /Subtype /Widget /Parent 9 0 R /Rect [45 355 260 380] /P 4 0 R >>"
+        let signatureField = "<< /FT /Sig /T (Signed Field) /Kids [8 0 R] /V 10 0 R >>"
+        let signed = fixture(pages: 1, pageAnnotations: [[widget]], catalogEntries: " /AcroForm << /Fields [9 0 R] >>",
+                             extraObjects: [signatureField, validShape])
+        try signed.write(to: source)
+        let opened = try OpenedPDF(url: source)
+        XCTAssertTrue(PDFSignatures.hasSignedFields(in: opened.document))
+        let blank = fixture(pages: 1, pageAnnotations: [[widget]], catalogEntries: " /AcroForm << /Fields [9 0 R] >>",
+                            extraObjects: ["<< /FT /Sig /T (Blank Field) /Kids [8 0 R] >>"])
+        XCTAssertFalse(PDFSignatures.hasSignedFields(in: try XCTUnwrap(PDFDocument(data: blank))))
+        let certified = fixture(pages: 1, catalogEntries: " /Perms << /DocMDP 8 0 R >>", extraObjects: [validShape])
+        XCTAssertTrue(PDFSignatures.hasSignedFields(in: try XCTUnwrap(PDFDocument(data: certified))))
+
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+            guard let window = NSApp.modalWindow, let content = window.contentView else {
+                XCTFail("Expected the existing signature warning")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            let controls = views(in: content)
+            XCTAssertTrue(controls.compactMap { $0 as? NSTextField }.contains {
+                $0.stringValue == "Existing digital signatures"
+            })
+            if let cancel = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Cancel" }) {
+                cancel.performClick(nil)
+            } else {
+                XCTFail("Expected Cancel in the signature warning")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        XCTAssertFalse(workspace.confirmEditedCopy(of: opened))
+        XCTAssertEqual(try Data(contentsOf: source), signed)
+        let copy = directory.file("unchanged-copy.pdf")
+        try opened.saveAs(copy)
+        XCTAssertEqual(try Data(contentsOf: copy), signed)
+    }
+
     func testProtectedPageEditingUsesUnlockedSnapshotAndChecksPermissions() throws {
         let directory = try TestDirectory()
         let tool = try qpdfTool()

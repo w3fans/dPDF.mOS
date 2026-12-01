@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m10 - 2026-12-01
+
+- Ask before exporting page edits, signatures, stamps, or remarks from a PDF containing existing digital signatures.
+
 ## 0.1.59-m9 - 2026-12-01
 
 - Retarget named PDF destinations when replacing their page through qpdf. Preserve the destination mode and coordinates.
