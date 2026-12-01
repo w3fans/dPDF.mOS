@@ -4150,7 +4150,9 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(replaced.page(at: 2)?.string, PDFDocument(url: donor)?.page(at: 0)?.string)
         let extracted = try edit(.extract, "1,3")
         XCTAssertFalse(ReviewRevisions.hasMetadata(in: extracted))
-        XCTAssertTrue(extracted.page(at: 0)?.annotations.contains { $0.contents == "Review reply" } == true)
+        let extractedThread = try ReviewAnnotationGraph.owned(in: extracted) { $0 == prefix + "1" }
+        XCTAssertEqual(extractedThread.map { extracted.index(for: $0.page) }, [0, 0, 0])
+        XCTAssertEqual(Set(extractedThread.compactMap { $0.annotation.contents }), ["First note", "Review reply"])
         XCTAssertEqual(extracted.page(at: 1)?.annotations.first?.contents, "Other revision")
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
@@ -4210,6 +4212,45 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try ReviewAnnotationGraph.owned(in: result) { $0 == originalName }.count, 3)
         XCTAssertEqual(try Data(contentsOf: primary), primaryBytes)
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
+    func testPageAssemblyKeepsOrdinaryPDFReplyLinksAcrossPages() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let source = directory.file("threaded.pdf")
+        let bytes = fixture(pages: 3, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /NM (ordinary-note) /Popup 13 0 R /Contents (Ordinary note) >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [65 500 200 580] /Parent 12 0 R /F 4 >>",
+        ], [], [
+            "<< /Type /Annot /Subtype /Text /Rect [45 440 65 460] /IRT 12 0 R /RT /R /F 4 /Contents (Cross-page reply) >>",
+        ]])
+        try bytes.write(to: source)
+        let opened = try OpenedPDF(url: source, protectedPDFTool: tool)
+
+        func checkThread(at url: URL, on expectedPages: [Int]) throws {
+            let result = try XCTUnwrap(PDFDocument(url: url))
+            XCTAssertFalse(ReviewRevisions.hasMetadata(in: result))
+            let thread = try ReviewAnnotationGraph.owned(in: result) { $0 == "ordinary-note" }
+            XCTAssertEqual(thread.map { result.index(for: $0.page) }, expectedPages)
+            XCTAssertEqual(Set(thread.compactMap { $0.annotation.contents }), ["Ordinary note", "Cross-page reply"])
+        }
+
+        let extracted = directory.file("extracted.pdf")
+        try PageEdit(mode: .extract, pages: "1,3", sourcePages: "", inputs: [])
+            .write(opened, to: extracted, protecting: [])
+        try checkThread(at: extracted, on: [0, 0, 1])
+        XCTAssertEqual(PDFDocument(url: extracted)?.pageCount, 2)
+
+        let primary = directory.file("primary.pdf")
+        let primaryBytes = fixture(pages: 2)
+        try primaryBytes.write(to: primary)
+        let inserted = directory.file("inserted.pdf")
+        try PageEdit(mode: .insert, pages: "2", sourcePages: "1,3", inputs: [PageInput(url: source)])
+            .write(OpenedPDF(url: primary, protectedPDFTool: tool), to: inserted, protecting: [])
+        try checkThread(at: inserted, on: [1, 1, 2])
+        XCTAssertEqual(PDFDocument(url: inserted)?.pageCount, 4)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: primary), primaryBytes)
     }
 
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {

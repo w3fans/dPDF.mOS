@@ -336,17 +336,17 @@ extension PageAssembly {
         return patched
     }
 
-    static func restoreDonorThreads(from sources: [URL], reviewedDonors: Set<Int>, selections: [Selection],
-                                    in assembled: URL, temporary: URL, tool: URL) throws -> URL {
+    static func restoreCopiedAnnotationThreads(from sources: [URL], copiedThreads: Set<Int>, selections: [Selection],
+                                               in assembled: URL, temporary: URL, tool: URL) throws -> URL {
         let output = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("assembled-annots.json"),
                                           tool: tool)
         var changes: [String: [String: [String: Any]]] = [:]
         var outputPage = 0
         for selection in selections {
             defer { outputPage += selection.pages.count }
-            guard reviewedDonors.contains(selection.source) else { continue }
+            guard copiedThreads.contains(selection.source) else { continue }
             let source = try DocumentMetadata(from: sources[selection.source],
-                                              into: temporary.appendingPathComponent("donor-\(selection.source)-annots.json"),
+                                              into: temporary.appendingPathComponent("source-\(selection.source)-annots.json"),
                                               tool: tool)
             // qpdf may copy a linked annotation separately from its copy in /Annots.
             var imported: [String: String] = [:]
@@ -377,8 +377,8 @@ extension PageAssembly {
             }
         }
         guard !changes.isEmpty else { return assembled }
-        let patch = temporary.appendingPathComponent("donor-threads-update.json")
-        let patched = temporary.appendingPathComponent("donor-threads.pdf")
+        let patch = temporary.appendingPathComponent("copied-threads-update.json")
+        let patched = temporary.appendingPathComponent("copied-threads.pdf")
         try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
         try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
                                   "--object-streams=preserve", patched.path])

@@ -7,13 +7,34 @@ enum PageAssembly {
         let pages: [Int]
     }
 
+    static func hasAnnotationThreads(in document: PDFDocument, pages: IndexSet) -> Bool {
+        for index in pages {
+            guard let page = document.page(at: index)?.pageRef?.dictionary else { continue }
+            var annotations: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(page, "Annots", &annotations), let annotations else { continue }
+            for entry in 0..<CGPDFArrayGetCount(annotations) {
+                var annotation: CGPDFDictionaryRef?
+                guard CGPDFArrayGetDictionary(annotations, entry, &annotation), let annotation else { continue }
+                var linked: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(annotation, "IRT", &linked)
+                    || CGPDFDictionaryGetDictionary(annotation, "Popup", &linked) { return true }
+                var subtype: UnsafePointer<CChar>?
+                if CGPDFDictionaryGetName(annotation, "Subtype", &subtype), let subtype,
+                   String(cString: subtype) == "Popup",
+                   CGPDFDictionaryGetDictionary(annotation, "Parent", &linked) { return true }
+            }
+        }
+        return false
+    }
+
     static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
                       preserveCatalog: Bool = true, reviewedSource: PDFDocument? = nil,
-                      reviewedDonors: [Int: PDFDocument] = [:],
+                      reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [],
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
         let data = try assemble(sources: sources, selections: selections, rotations: rotations,
                                 replacement: replacement, preserveCatalog: preserveCatalog,
-                                reviewedSource: reviewedSource, reviewedDonors: reviewedDonors, tool: tool)
+                                reviewedSource: reviewedSource, reviewedDonors: reviewedDonors,
+                                copiedThreads: copiedThreads, tool: tool)
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
@@ -24,7 +45,7 @@ enum PageAssembly {
 
     private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
                                  replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil,
-                                 reviewedDonors: [Int: PDFDocument] = [:], tool: URL,
+                                 reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [], tool: URL,
                                  sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
         func verifiedReview(_ source: PDFDocument) throws -> ReviewRevisions {
             do { return try ReviewRevisions(document: source, requireVerifiedThreads: true) }
@@ -68,9 +89,9 @@ enum PageAssembly {
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
         try run(tool, arguments: ["--job-json-file=" + jobURL.path], execution: execution)
-        if !reviewedDonors.isEmpty {
-            result = try restoreDonorThreads(from: urls, reviewedDonors: Set(reviewedDonors.keys), selections: selections,
-                                             in: result, temporary: temporary, tool: tool)
+        if !copiedThreads.isEmpty {
+            result = try restoreCopiedAnnotationThreads(from: urls, copiedThreads: copiedThreads, selections: selections,
+                                                        in: result, temporary: temporary, tool: tool)
         }
         if let replacement {
             result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m27 - 2026-12-01
+
+- Preserve linked annotation replies and popups when extracting or importing PDF pages with qpdf, including replies on a different selected page and annotations created outside dPDF.
+
 ## 0.1.59-m26 - 2026-12-01
 
 - Insert, append, or replace pages using a reviewed PDF. Imported notes, replies, and popups stay on their pages as PDF annotations. The base document retains its own review history, including when a donor is a copy of the same review.

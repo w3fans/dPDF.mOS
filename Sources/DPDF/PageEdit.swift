@@ -83,9 +83,12 @@ struct PageEdit {
             let retained = mode == .extract ? selected : mode == .remove ? all.subtracting(selected) : all
             guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
             if let assembler {
+                let copiedThreads: Set<Int> = mode == .extract && PageAssembly.hasAnnotationThreads(in: document, pages: retained)
+                    ? [0] : []
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
                                               rotations: mode == .rotate ? selected : [],
-                                              preserveCatalog: mode != .extract, reviewedSource: reviewed, tool: assembler,
+                                              preserveCatalog: mode != .extract, reviewedSource: reviewed,
+                                              copiedThreads: copiedThreads, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .extract {
@@ -150,6 +153,7 @@ struct PageEdit {
             let insertionStart = insertion
             var inputSnapshots = [snapshot.bytes]
             var reviewedDonors: [Int: PDFDocument] = [:]
+            var copiedThreads = Set<Int>()
             var inserted: [PageAssembly.Selection] = []
             let preserveWithQPDF = assembler != nil
             for input in inputs {
@@ -159,8 +163,10 @@ struct PageEdit {
                     .indices(count: other.pageCount)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
                 if preserveWithQPDF {
-                    if ReviewRevisions.hasMetadata(in: other) { reviewedDonors[inputSnapshots.count] = other }
-                    inserted.append(.init(source: inputSnapshots.count, pages: Array(selected)))
+                    let sourceIndex = inputSnapshots.count
+                    if ReviewRevisions.hasMetadata(in: other) { reviewedDonors[sourceIndex] = other }
+                    if PageAssembly.hasAnnotationThreads(in: other, pages: selected) { copiedThreads.insert(sourceIndex) }
+                    inserted.append(.init(source: sourceIndex, pages: Array(selected)))
                     inputSnapshots.append(prepared.bytes)
                     continue
                 }
@@ -177,7 +183,8 @@ struct PageEdit {
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
                 let replacement = mode == .replace ? insertionStart : nil
                 return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement,
-                                              reviewedSource: reviewed, reviewedDonors: reviewedDonors, tool: assembler,
+                                              reviewedSource: reviewed, reviewedDonors: reviewedDonors,
+                                              copiedThreads: copiedThreads, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }
