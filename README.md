@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.57.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.58.
 
-The current Mac preview is `v0.1.57-m17`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.58-m1`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -71,6 +71,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   toolbar to reuse it or reopen the original in **Crop & Clean**.
   **Save Default Size** updates the selected library mark. The picker shows
   when the mark was last added to a draft or successfully exported.
+- **Share PDF** opens the macOS share sheet for the source tab’s original or
+  its most recent saved copy.
 - **Show in Finder** and **Copy File Path** help attach the saved PDF in another app.
 - Use ⌘S or ⌘⇧S to write the exact bytes opened to a separate PDF, even after
   rotating the view or unlocking an encrypted PDF.

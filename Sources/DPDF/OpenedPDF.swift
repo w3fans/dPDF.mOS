@@ -58,6 +58,10 @@ final class OpenedPDF {
     func saveAs(_ destination: URL, protecting otherSources: [PDFSource] = []) throws {
         try PDFSource.write(snapshot, to: destination, protecting: [source] + otherSources)
     }
+
+    func stageCopy(to destination: URL, protecting otherSources: [PDFSource]) throws -> PDFStagedWrite {
+        try PDFSource.stage(snapshot, to: destination, protecting: [source] + otherSources)
+    }
 }
 
 struct PDFSource: Codable, Sendable {
@@ -75,6 +79,10 @@ struct PDFSource: Codable, Sendable {
     }
 
     static func write(_ bytes: Data, to destination: URL, protecting sources: [PDFSource]) throws {
+        try stage(bytes, to: destination, protecting: sources).publish(protecting: [])
+    }
+
+    static func stage(_ bytes: Data, to destination: URL, protecting sources: [PDFSource]) throws -> PDFStagedWrite {
         // Fix the parent path before creating the sibling temporary file.
         let parent = try destination.deletingLastPathComponent().pdfCanonicalURL()
         let output = parent.appendingPathComponent(destination.lastPathComponent)
@@ -84,16 +92,13 @@ struct PDFSource: Codable, Sendable {
         let descriptor = mkstemp(&name)
         guard descriptor >= 0 else { throw PDFError.systemError() }
         let temporary = String(cString: name)
-        defer { _ = unlink(temporary) }
+        let staged = PDFStagedWrite(temporary: temporary, output: output, sources: sources)
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try file.write(contentsOf: bytes)
         try file.synchronize()
         try file.close()
 
-        try PDFSource.check(output, against: sources)
-        // Rename replaces the destination directory entry, including a symlink,
-        // without writing through it or editing an existing inode.
-        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
+        return staged
     }
 
     static func check(_ output: URL, against sources: [PDFSource]) throws {
@@ -111,6 +116,26 @@ struct PDFSource: Codable, Sendable {
                 }
             }
         }
+    }
+}
+
+final class PDFStagedWrite: Sendable {
+    private let temporary: String
+    private let output: URL
+    private let sources: [PDFSource]
+
+    fileprivate init(temporary: String, output: URL, sources: [PDFSource]) {
+        self.temporary = temporary
+        self.output = output
+        self.sources = sources
+    }
+
+    deinit { _ = unlink(temporary) }
+
+    func publish(protecting newlyOpened: [PDFSource]) throws {
+        try PDFSource.check(output, against: sources + newlyOpened)
+        // Rename replaces the directory entry without editing an existing inode.
+        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
     }
 }
 

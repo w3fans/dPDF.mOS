@@ -359,6 +359,69 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(workspace.window.firstResponder === secondTab.view)
     }
 
+    func testShareSavedCopyStaysWithSourceTabAndLateOpenedPDFIsProtected() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 2)
+        let neighbor = directory.file("other.pdf")
+        let neighborBytes = fixture(pages: 1)
+        try neighborBytes.write(to: neighbor)
+        let workspace = Workspace()
+        workspace.openFiles([original])
+        defer { workspace.window.orderOut(nil) }
+        workspace.window.setContentSize(workspace.window.contentMinSize)
+        workspace.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(workspace.pageField.visibleRect.isEmpty)
+        XCTAssertFalse(workspace.zoomField.visibleRect.isEmpty)
+        let source = try XCTUnwrap(workspace.active)
+        let copy = directory.file("saved-copy.pdf")
+        workspace.writeCopy(of: source, to: copy)
+        let deadline = Date().addingTimeInterval(8)
+        while source.savedCopy == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(source.savedCopy, copy)
+        XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: copy))
+
+        var offered: URL?
+        workspace.offerShare = { offered = $0 }
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView,
+                  let choice = views(in: root).compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Share Saved Copy" }) else {
+                XCTFail("Expected saved-copy sharing choice")
+                NSApp.stopModal(withCode: .alertThirdButtonReturn)
+                return
+            }
+            choice.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        workspace.sharePDF()
+        XCTAssertEqual(offered, copy)
+
+        // Publication returns to the main thread. This PDF opens before it can commit.
+        workspace.writeCopy(of: source, to: neighbor)
+        workspace.openFiles([neighbor])
+        let refusal = Timer(timeInterval: 0.3, repeats: false) { _ in
+            XCTAssertNotNil(NSApp.modalWindow)
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+        }
+        RunLoop.main.add(refusal, forMode: .modalPanel)
+        defer { refusal.invalidate() }
+        let end = Date().addingTimeInterval(8)
+        while refusal.isValid, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertFalse(refusal.isValid)
+        XCTAssertEqual(try Data(contentsOf: neighbor), neighborBytes)
+        XCTAssertEqual(source.savedCopy, copy)
+        XCTAssertNil(workspace.active?.savedCopy)
+    }
+
     func testNativePrintEngineWritesSelectedPageToPDF() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

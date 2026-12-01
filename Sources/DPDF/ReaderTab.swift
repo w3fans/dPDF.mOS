@@ -24,6 +24,7 @@ final class ReaderTab {
     let opened: OpenedPDF
     let view = ReaderPageView()
     let search: DocumentSearch
+    var savedCopy: URL?
     lazy var review = Result { try ReviewRevisions(document: opened.document) }
     private(set) var zoomMode: ZoomMode = .width
     private weak var activeHighlight: PDFSelection?

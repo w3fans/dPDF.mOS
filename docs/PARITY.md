@@ -1,6 +1,6 @@
-# macOS coverage against dPDF 0.1.57
+# macOS coverage against dPDF 0.1.58
 
-Upstream product version 0.1.57 is pinned to the public development contract in
+Upstream product version 0.1.58 is pinned to the public development contract in
 [ENGINEERING.md](ENGINEERING.md). The public-source README, Cargo
 manifest, workspace UI, application and document operations, licensing, and
 validation fixtures describe a Fedora and Windows reader development preview.
@@ -13,7 +13,7 @@ provides the responder chain and Finder document-open events without bridging a
 SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 [PDFKit document API](https://developer.apple.com/documentation/pdfkit/pdfdocument)
 
-| Workflow | dPDF 0.1.57 reference | macOS development build |
+| Workflow | dPDF 0.1.58 reference | macOS development build |
 | --- | --- | --- |
 | Open and navigate (R-READ-1–3, R-READ-7–9) | File picker, dropped and command-line PDFs, multiple tabs, page entry, thumbnails, bookmarks and password retry. | Native picker, Finder/Launch Services, drop, command-line file paths and password prompt. Each tab retains its own PDFKit view, page, layout, zoom, and search. Picker, multi-file delivery, bookmarks and tab selection exercised in the packaged app. Finder drag and password dialog remain manual acceptance cases. |
 | Render and select (R-READ-4–5, R-READ-13) | PDFium software rendering, viewport and thumbnail caches, rectangular text selection, and three layouts. | PDFKit crop-box rendering, native text selection and copy, thumbnails, single page, continuous and two-page views. Generated crop/rotation fixtures verify a rendered page and match bounds. The shared fixture tests Control-Tab, current-page Select All and control accessibility labels. Clipboard readback runs on isolated CI hosts only. Rectangular selection, renderer equivalence and VoiceOver remain open. |
@@ -30,6 +30,8 @@ SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 | Packaging and integration (R-PLAT-6–7, R-UI-6) | Platform packaging and registration qualification are separate from reader tests. | The static policy check verifies Finder PDF viewer registration. XCTest dispatches Control-Tab through the window and opens and cancels real Open and Save As sheets. Installer execution, real Finder drops and deeper keyboard focus acceptance are separately tracked. |
 
 ## Upstream changes since 0.1.54
+
+For 0.1.58, the Mac shows page and zoom values at the minimum reader size, offers the last saved copy from its source tab through native sharing, and rechecks open files before publishing a staged Save As.
 
 Native tests cover the 0.1.57 Pages sidebar and saved-mark shortcuts, the
 0.1.56 search-limit boundary and printer choice, and the 0.1.55 page and zoom

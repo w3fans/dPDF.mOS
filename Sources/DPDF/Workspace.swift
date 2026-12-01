@@ -42,6 +42,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var recoveryEnabled = true
     private let layoutMenu = NSPopUpButton()
     private weak var saveButton: NSButton?
+    private weak var shareButton: NSButton?
+    private var sharingPicker: NSSharingServicePicker?
+    var offerShare: ((URL) -> Void)?
     private var documentControls: [NSControl] = []
     private var searchControls: [NSButton] = []
     private var searchVisible = false
@@ -85,6 +88,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let open = button("Open…", action: #selector(openPanel))
         let save = button("Save As…", action: #selector(savePanel), needsDocument: true)
         saveButton = save
+        let share = icon("square.and.arrow.up", label: "Share PDF", action: #selector(sharePDF), needsDocument: true)
+        shareButton = share
         let sidebarButton = icon("sidebar.left", label: "Toggle sidebar", action: #selector(toggleSidebar))
         let find = icon("magnifyingglass", label: "Find", action: #selector(showFind), needsDocument: true)
         let previous = icon("chevron.left", label: "Previous page", action: #selector(previousPage), needsDocument: true)
@@ -96,7 +101,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
         let print = button("Print…", action: #selector(printDocument), needsDocument: true)
         let savedMarks = button("Saved Marks…", action: #selector(placeSavedMark), needsDocument: true)
-        let firstRow = row([open, save, print, sidebarButton, find, savedMarks, spacer(),
+        let firstRow = row([open, save, print, share, sidebarButton, find, savedMarks, spacer(),
                             previous, pageField, pageTotal, next])
         addRow(firstRow, to: root)
         separator(in: root)
@@ -497,6 +502,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let edit = PageEdit(mode: mode, pages: pages.stringValue, sourcePages: incoming.stringValue, inputs: inputs)
             try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source })
+            active.savedCopy = destination
             openFiles([destination])
         } catch {
             presentError("Could not edit pages", error: error)
@@ -648,6 +654,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let pageNumber = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
         try PDFMark.write(placements, from: tab.opened, to: destination, protecting: protected)
+        tab.savedCopy = destination
         tab.clearMarks()
         openFiles([destination])
         active?.go(to: pageNumber)
@@ -701,6 +708,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let currentPage = tab.pageNumber
             try ReviewRevisions.writeCopy(of: tab.opened, with: state, to: destination,
                                           protecting: tabs.map { $0.opened.source })
+            tab.savedCopy = destination
             openFiles([destination])
             active?.go(to: currentPage)
         }
@@ -881,6 +889,43 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    @objc func sharePDF() {
+        guard let tab = active, let button = shareButton, !modalInProgress, activeSaves == 0 else { return }
+        var target = tab.opened.url
+        if let copy = tab.savedCopy {
+            let alert = NSAlert()
+            alert.messageText = "Share PDF"
+            alert.informativeText = copy.lastPathComponent
+            alert.addButton(withTitle: "Share Saved Copy")
+            alert.addButton(withTitle: "Share Original File")
+            alert.addButton(withTitle: "Cancel")
+            modalInProgress = true
+            let result = alert.runModal()
+            modalInProgress = false
+            if result == .alertFirstButtonReturn {
+                target = copy
+            } else if result != .alertSecondButtonReturn {
+                return
+            }
+        }
+        guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isReadableFile(atPath: target.path) else {
+            let alert = NSAlert()
+            alert.messageText = "PDF Unavailable"
+            alert.informativeText = "Save a new copy or reopen the file before sharing."
+            alert.runModal()
+            return
+        }
+        if let offerShare {
+            offerShare(target)
+        } else {
+            sharingPicker?.close()
+            let picker = NSSharingServicePicker(items: [target])
+            sharingPicker = picker
+            picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
     @objc func copySavedFilePath() {
         guard let url = active?.opened.url else { return }
         let clipboard = NSPasteboard.general
@@ -888,18 +933,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         clipboard.setString(url.path, forType: .string)
     }
 
-    private func writeCopy(of tab: ReaderTab, to url: URL) {
+    func writeCopy(of tab: ReaderTab, to url: URL) {
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
         activeSaves += 1
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try opened.saveAs(url, protecting: protected) }
+            let result = Result { try opened.stageCopy(to: url, protecting: protected) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 activeSaves -= 1
                 refreshControls()
-                if case .failure(let error) = result {
+                do {
+                    try result.get().publish(protecting: tabs.map { $0.opened.source })
+                    tab.savedCopy = url
+                } catch {
                     presentError("Could not save \(url.lastPathComponent)", error: error)
                 }
             }
@@ -1000,6 +1048,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let hasDocument = active != nil
         documentControls.forEach { $0.isEnabled = hasDocument }
         saveButton?.isEnabled = hasDocument && activeSaves == 0
+        shareButton?.isEnabled = hasDocument && activeSaves == 0
         saveButton?.title = active?.marks.isEmpty == false ? "Save Marked Copy…" : "Save As…"
         empty.isHidden = hasDocument
         sidebar.isHidden = !hasDocument || !sidebarVisible
@@ -1043,7 +1092,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
         case #selector(removeLastMark), #selector(editDraftMarks):
             return !modalInProgress && active?.marks.isEmpty == false
-        case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark),
+        case #selector(savePanel), #selector(sharePDF), #selector(printDocument), #selector(editPages), #selector(placeMark),
              #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil

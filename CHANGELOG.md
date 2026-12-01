@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.58-m1 - 2026-12-01
+
+- Share the last saved PDF copy directly from its source tab using the macOS share sheet.
+- Protect PDFs opened while a Save As copy is being prepared. Verify the page and zoom fields at the minimum reader size.
+
 ## 0.1.57-m17 - 2026-12-01
 
 - Export a separate review PDF that persists the current filter or shows all revisions. The copy keeps the dPDF review catalog and sets display and print flags for owned remarks.

@@ -1,9 +1,9 @@
 # dPDF for macOS engineering contract
 
-**Contract revision 2.** The upstream product version is **0.1.57** and the
+**Contract revision 3.** The upstream product version is **0.1.58** and the
 common rules and fixture below were synchronized from
-[primary dPDF commit `74a7a07af650b3d8315cbd7280c38196a919180a`](https://github.com/w3fans/dPDF/tree/74a7a07af650b3d8315cbd7280c38196a919180a),
-which is also the commit tagged `v0.1.57`. The Mac code, history and release
+[primary dPDF commit `9c6487f9fa366ffe622f184180aa14c5daf71570`](https://github.com/w3fans/dPDF/tree/9c6487f9fa366ffe622f184180aa14c5daf71570),
+which is also the commit tagged `v0.1.58`. The Mac code, history and release
 tags live in the separate `w3fans/dPDF.mOS` repository.
 
 ## Common rules
