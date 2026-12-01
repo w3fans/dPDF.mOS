@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m16 - 2026-12-01
+
+- Navigate to visible review remarks by page, revision, or annotation text. Use each annotation’s current location and contents from the PDF.
+
 ## 0.1.57-m15 - 2026-12-01
 
 - Read Fedora-authored dPDF review metadata and show or hide owned remarks by active or selected revisions in the reader, preserving foreign annotations and source bytes.

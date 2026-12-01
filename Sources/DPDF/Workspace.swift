@@ -661,12 +661,27 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func undoMark() { changeDraft { $0.undoMark() } }
     @objc func reviewRevisions() {
+        withReview { tab, review in
+            if let state = ReviewPanel.run(review) { review.apply(state, to: tab.view) }
+        }
+    }
+
+    @objc func goToReviewRemark() {
+        withReview { tab, review in
+            if let remark = ReviewPanel.chooseRemark(in: review) {
+                tab.go(to: remark.pageNumber)
+                tab.view.go(to: remark.bounds, on: remark.page)
+            }
+        }
+    }
+
+    private func withReview(_ action: (ReaderTab, ReviewRevisions) -> Void) {
         guard let tab = active, !modalInProgress, ReviewRevisions.hasMetadata(in: tab.opened.document) else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         do {
             let review = try tab.review.get()
-            if let state = ReviewPanel.run(review) { review.apply(state, to: tab.view) }
+            action(tab, review)
         } catch {
             presentError("Could not read review revisions", error: error)
         }
@@ -984,7 +999,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(reviewRevisions):
+        case #selector(reviewRevisions), #selector(goToReviewRemark):
             return !modalInProgress && active.map { ReviewRevisions.hasMetadata(in: $0.opened.document) } == true
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off

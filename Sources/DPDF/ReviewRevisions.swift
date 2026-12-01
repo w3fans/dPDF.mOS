@@ -43,6 +43,15 @@ final class ReviewRevisions {
         let label: String
     }
 
+    struct RemarkLocation {
+        let page: PDFPage
+        let pageNumber: Int
+        let revision: Int
+        let kind: String
+        let bounds: CGRect
+        let text: String
+    }
+
     private struct Metadata: Decodable {
         enum Kind: String, Decodable {
             case note, highlight, underline
@@ -115,7 +124,9 @@ final class ReviewRevisions {
     let revisions: [Revision]
     private(set) var state: ReviewState
     private let annotations: [Managed]
+    private let locations: [RemarkLocation]
     var count: Int { annotations.count }
+    var visibleRemarks: [RemarkLocation] { locations.filter { state.shows($0.revision) } }
 
     static func hasMetadata(in document: PDFDocument) -> Bool {
         guard let catalog = document.documentRef?.catalog else { return false }
@@ -141,6 +152,7 @@ final class ReviewRevisions {
         let byName = Dictionary(uniqueKeysWithValues: metadata.remarks.map { ("\(prefix)\($0.id)", $0) })
         var seen = Set<String>()
         var items: [Managed] = []
+        var locations: [RemarkLocation] = []
         var owners: [String: Int] = [:]
         var candidates: [(PDFAnnotation, PDFPage)] = []
         for index in 0..<document.pageCount {
@@ -151,6 +163,9 @@ final class ReviewRevisions {
                     guard seen.insert(name).inserted else { throw ReviewError.invalid }
                     guard let remark = byName[name], annotation.type == remark.kind.annotationType else { continue }
                     items.append(Managed(annotation: annotation, page: page, revision: remark.revision))
+                    locations.append(RemarkLocation(page: page, pageNumber: index + 1, revision: remark.revision,
+                                                    kind: remark.kind.annotationType, bounds: annotation.bounds,
+                                                    text: annotation.contents ?? remark.text))
                     owners[name] = remark.revision
                 }
             }
@@ -165,6 +180,7 @@ final class ReviewRevisions {
         revisions = metadata.revisions
         state = ReviewState(current: metadata.current, visible: metadata.visible, filter: metadata.filter)
         annotations = items
+        self.locations = locations
     }
 
     private static func name(of annotation: PDFAnnotation) -> String? {

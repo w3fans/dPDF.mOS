@@ -106,6 +106,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let view = submenu("View", in: menu)
         add("Review Revisions…", to: view, action: #selector(Workspace.reviewRevisions), target: workspace)
+        add("Go to Review Remark…", to: view, action: #selector(Workspace.goToReviewRemark), target: workspace)
         add("Toggle Sidebar", to: view, action: #selector(Workspace.toggleSidebar), key: "\u{F70C}",
             modifiers: [], target: workspace)
         add("Fit Width", to: view, action: #selector(Workspace.fitWidth), key: "0", target: workspace)

@@ -1,6 +1,35 @@
 import AppKit
 
 enum ReviewPanel {
+    static func chooseRemark(in review: ReviewRevisions) -> ReviewRevisions.RemarkLocation? {
+        let remarks = review.visibleRemarks
+        let alert = NSAlert()
+        alert.messageText = "Go to Review Remark"
+        guard !remarks.isEmpty else {
+            alert.informativeText = "The current review filter shows no remarks."
+            alert.runModal()
+            return nil
+        }
+        let labels = Dictionary(uniqueKeysWithValues: review.revisions.map { ($0.id, $0.label) })
+        let picker = NSPopUpButton()
+        picker.setAccessibilityLabel("Visible review remarks")
+        for (index, remark) in remarks.enumerated() {
+            let excerpt = remark.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let summary = excerpt.isEmpty ? remark.kind : String(excerpt.prefix(72))
+            picker.addItem(withTitle: "\(index + 1). Page \(remark.pageNumber) · \(labels[remark.revision] ?? "") · \(summary)")
+            picker.itemArray.last?.toolTip = remark.text
+        }
+        picker.frame.size = picker.fittingSize
+        picker.frame.size.width = min(435, picker.frame.width)
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Go to Remark")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, remarks.indices.contains(picker.indexOfSelectedItem) else {
+            return nil
+        }
+        return remarks[picker.indexOfSelectedItem]
+    }
+
     static func run(_ review: ReviewRevisions) -> ReviewState? {
         let saved = review.state
         let visible = NSButton(checkboxWithTitle: "Show Review Remarks", target: nil, action: nil)

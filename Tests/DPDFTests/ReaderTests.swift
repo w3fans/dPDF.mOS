@@ -1640,7 +1640,7 @@ final class ReaderTests: XCTestCase {
                 "<< /Type /Annot /Subtype /Text /Rect [90 500 115 525] /F 4 /NM (external-note) /Contents (Foreign) >>",
             ],
             [
-                "<< /Type /Annot /Subtype /Highlight /Rect [50 665 130 685] /QuadPoints [50 685 130 685 50 665 130 665] /F 34 /NM (dpdf-review:\(workspaceID):2) /C [1 0.8 0] >>"
+                "<< /Type /Annot /Subtype /Highlight /Rect [50 665 130 685] /QuadPoints [50 685 130 685 50 665 130 665] /F 34 /NM (dpdf-review:\(workspaceID):2) /Contents (Updated on PDF) /C [1 0.8 0] >>"
             ],
         ])
         try bytes.write(to: path)
@@ -1684,8 +1684,30 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(second.shouldDisplay)
         XCTAssertEqual(foreign.value(forAnnotationKey: flags) as? NSNumber, foreignFlags)
 
+        XCTAssertEqual(review.visibleRemarks.map(\.pageNumber), [2])
+        XCTAssertEqual(review.visibleRemarks.first?.text, "Updated on PDF")
+        let navigate = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView else {
+                XCTFail("Expected review remark navigation")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            let controls = views(in: root)
+            let picker = controls.compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Visible review remarks" }
+            XCTAssertEqual(picker?.numberOfItems, 1)
+            XCTAssertTrue(picker?.titleOfSelectedItem?.contains("Updated on PDF") == true)
+            let button = controls.compactMap { $0 as? NSButton }.first { $0.title == "Go to Remark" }
+            if let button { button.performClick(nil) } else { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
+        }
+        RunLoop.main.add(navigate, forMode: .modalPanel)
+        defer { navigate.invalidate() }
+        workspace.goToReviewRemark()
+        XCTAssertEqual(tab.pageNumber, 2)
+
         review.apply(ReviewState(current: 2, visible: false, filter: .all), to: tab.view)
         XCTAssertEqual((second.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 34)
+        XCTAssertTrue(review.visibleRemarks.isEmpty)
         review.apply(ReviewState(current: 2, visible: true, filter: .selected([1])), to: tab.view)
         XCTAssertEqual((first.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 4)
         XCTAssertEqual((second.value(forAnnotationKey: flags) as? NSNumber)?.intValue, 34)
