@@ -58,6 +58,8 @@ struct QuickPrint: Sendable {
             try execution.checkPreparation()
             if snapshot.isEncrypted {
                 data = try NativePrint.printablePDF(document, selecting: selected,
+                                                    highQuality: snapshot.allowsHighQualityPrinting(in: document,
+                                                                                                    execution: execution),
                                                     checkCancellation: execution.checkPreparation)
             } else if state != nil {
                 guard let updated = document.dataRepresentation(),

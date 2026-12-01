@@ -80,12 +80,16 @@ final class NativePrint {
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, info: NSPrintInfo = .shared,
          recentPrinter: RecentPrinter? = nil, reviewState: ReviewState? = nil) throws {
-        var document = try opened.documentForPrinting()
+        let source = try opened.printSnapshot()
+        var document = try source.documentForPrinting()
         let count = document.pageCount
         let selected = try pages.indices(count: count)
         if let reviewState { try ReviewRevisions.prepareForPrint(document, state: reviewState) }
-        if !fit, selected.contains(where: { Self.userUnit(of: document.page(at: $0)) != 1 }) {
-            let data = try Self.printablePDF(document, selecting: selected)
+        let needsPhysicalUnits = !fit && selected.contains { Self.userUnit(of: document.page(at: $0)) != 1 }
+        // Removing pages from a protected document can be denied independently of printing.
+        if document.isEncrypted || needsPhysicalUnits {
+            let data = try Self.printablePDF(document, selecting: selected,
+                                             highQuality: source.allowsHighQualityPrinting(in: document))
             guard let snapshot = PDFDocument(data: data) else { throw PrintError.unavailable }
             document = snapshot
         } else if selected.count != count {
@@ -118,12 +122,10 @@ final class NativePrint {
 
     // PDFKit's print operation measures PDF coordinates in 1/72-inch points.
     // Put the physical units into its page boxes before sending the job.
-    static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet,
+    static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet, highQuality: Bool,
                              checkCancellation: () throws -> Void = {}) throws -> Data {
         guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
-        let highQuality = !document.isEncrypted || (document.accessPermissions.rawValue
-            & PDFAccessPermissions.allowsHighQualityPrinting.rawValue) != 0
-        let rasterize = !highQuality || !document.allowsCopying
+        let rasterDPI: CGFloat? = !highQuality ? 150 : document.allowsCopying ? nil : 300
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: nil, nil) else {
             throw PrintError.unavailable
@@ -141,8 +143,7 @@ final class NativePrint {
             let media = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
             context.beginPDFPage([kCGPDFContextMediaBox as String: media] as CFDictionary)
             for annotation in page.annotations { annotation.shouldDisplay = annotation.shouldPrint }
-            if rasterize {
-                let dpi: CGFloat = highQuality ? 300 : 150
+            if let dpi = rasterDPI {
                 let pixelScale = min(dpi / 72, 8192 / max(width, height), sqrt(32_000_000 / width / height))
                 let pixelsWide = max(1, Int((width * pixelScale).rounded(.down)))
                 let pixelsHigh = max(1, Int((height * pixelScale).rounded(.down)))

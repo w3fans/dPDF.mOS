@@ -7,11 +7,20 @@ final class OpenedPDF {
         let bytes: Data
         let isEncrypted: Bool
         fileprivate let password: String?
+        fileprivate let tool: URL?
 
         func documentForPrinting() throws -> PDFDocument {
             let document = try OpenedPDF.unlockedDocument(from: bytes, password: password)
             guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
             return document
+        }
+
+        func allowsHighQualityPrinting(in document: PDFDocument, execution: QuickPrintExecution? = nil) -> Bool {
+            if !document.isEncrypted || document.permissionsStatus == .owner { return true }
+            // PDFKit and Core Graphics may report high-quality printing for a low-quality-only PDF.
+            guard let tool else { return false }
+            return (try? ProtectedPDF.allowsHighQualityPrinting(bytes, password: password ?? "", tool: tool,
+                                                                execution: execution)) == true
         }
     }
 
@@ -80,7 +89,7 @@ final class OpenedPDF {
 
     func printSnapshot() throws -> PrintSnapshot {
         guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
-        return PrintSnapshot(bytes: snapshot, isEncrypted: document.isEncrypted, password: password)
+        return PrintSnapshot(bytes: snapshot, isEncrypted: document.isEncrypted, password: password, tool: assemblyTool)
     }
 
     func documentForAnnotationPreview() throws -> PDFDocument {

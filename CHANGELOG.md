@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m23 - 2026-12-01
+
+- System Print and Save as PDF use only the selected pages of protected documents, even when page editing is forbidden. Rasterize at up to 150 dpi for low-quality printing and up to 300 dpi when high-quality printing is allowed but copying is disabled. These resolutions are measured at the source page size. Quick Print and system Print verify high-quality permissions with qpdf for reader passwords and use the 150 dpi raster path when that check is unavailable.
+
 ## 0.1.59-m22 - 2026-12-01
 
 - Prepare password-protected and reviewed Quick Print PDFs in the background so the reader stays available. A print job keeps its original snapshot, page selection, permissions and review filter. Quit cancels preparation at page boundaries before submission.

@@ -683,6 +683,94 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
     }
 
+    func testNativePrintUsesRasterOutputWhenProtectedPDFLimitsQualityOrCopying() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let source = directory.file("permission-fixture.pdf")
+        try fixture(pages: 3, rotations: true, sizeDivisor: 3).write(to: source)
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        info.paperSize = NSSize(width: 612, height: 792)
+
+        func protected(_ name: String, printQuality: String, copying: Bool) throws -> (OpenedPDF, Data) {
+            let input = directory.file(name + ".pdf")
+            try PageAssembly.run(tool, arguments: ["--encrypt", "fixture reader", "fixture owner", "256",
+                                                  "--print=" + printQuality, "--extract=" + (copying ? "y" : "n"),
+                                                  "--modify=none", "--", source.path, input.path])
+            return (try OpenedPDF(url: input, protectedPDFTool: tool), try Data(contentsOf: input))
+        }
+
+        func imageWidths(in dictionary: CGPDFDictionaryRef, depth: Int = 0) -> [Int] {
+            guard depth < 8 else { return [] }
+            var resources: CGPDFDictionaryRef?
+            var objects: CGPDFDictionaryRef?
+            guard CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources), let resources,
+                  CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return [] }
+            var widths: [Int] = []
+            CGPDFDictionaryApplyBlock(objects, { _, value, _ in
+                var stream: CGPDFStreamRef?
+                guard CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                      let item = CGPDFStreamGetDictionary(stream) else { return true }
+                var subtype: UnsafePointer<CChar>?
+                if CGPDFDictionaryGetName(item, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image" {
+                    var width: CGPDFInteger = 0
+                    if CGPDFDictionaryGetInteger(item, "Width", &width) { widths.append(width) }
+                } else {
+                    widths += imageWidths(in: item, depth: depth + 1)
+                }
+                return true
+            }, nil)
+            return widths
+        }
+
+        let cases: [(String, String, Bool, Bool, CGFloat?)] = [
+            ("low-quality", "low", true, true, 150),
+            ("copy-denied", "full", false, false, 300),
+            ("print-and-copy", "full", true, true, nil),
+        ]
+        for (name, quality, copying, fit, dpi) in cases {
+            let (opened, bytes) = try protected(name, printQuality: quality, copying: copying)
+            XCTAssertThrowsError(try NativePrint(opened: opened, pages: .all, fit: fit, info: info))
+            XCTAssertTrue(opened.unlock(withPassword: "fixture reader"))
+            XCTAssertTrue(opened.document.allowsPrinting)
+            XCTAssertEqual(opened.document.allowsCopying, copying)
+            let job = try NativePrint(opened: opened, pages: .current(2), fit: fit, info: info)
+            let output = directory.file(name + "-printed.pdf")
+            try job.run(protecting: [opened.source]) { output }
+            let written = try XCTUnwrap(PDFDocument(url: output))
+            XCTAssertEqual(written.pageCount, 1)
+            XCTAssertTrue(written.findString("clause 1").isEmpty)
+            XCTAssertTrue(written.findString("clause 3").isEmpty)
+            if let dpi {
+                XCTAssertTrue(written.findString("clause 2").isEmpty)
+                let page = try XCTUnwrap(written.page(at: 0))
+                let dictionary = try XCTUnwrap(page.pageRef?.dictionary)
+                let expected = try XCTUnwrap(opened.document.page(at: 1)).bounds(for: .cropBox).height * dpi / 72
+                let widths = imageWidths(in: dictionary)
+                XCTAssertTrue(widths.contains(Int(expected.rounded(.down))), "Unexpected \(name) image widths: \(widths)")
+            } else {
+                XCTAssertEqual(written.findString("clause 2").count, 1)
+            }
+            XCTAssertEqual(try Data(contentsOf: opened.url), bytes)
+        }
+        let fallbackInput = directory.file("print-and-copy.pdf")
+        let fallback = try OpenedPDF(url: fallbackInput, protectedPDFTool: directory.file("missing-qpdf"))
+        XCTAssertTrue(fallback.unlock(withPassword: "fixture reader"))
+        let fallbackJob = try NativePrint(opened: fallback, pages: .current(2), fit: true, info: info)
+        let fallbackOutput = directory.file("fallback-printed.pdf")
+        try fallbackJob.run(protecting: [fallback.source]) { fallbackOutput }
+        let safeCopy = try XCTUnwrap(PDFDocument(url: fallbackOutput))
+        XCTAssertEqual(safeCopy.pageCount, 1)
+        XCTAssertTrue(safeCopy.findString("clause 2").isEmpty)
+        let (denied, bytes) = try protected("print-denied", printQuality: "none", copying: false)
+        XCTAssertTrue(denied.unlock(withPassword: "fixture reader"))
+        XCTAssertThrowsError(try NativePrint(opened: denied, pages: .all, fit: true, info: info)) { error in
+            guard case PrintError.restricted = error else { return XCTFail("Expected print refusal") }
+        }
+        XCTAssertEqual(try Data(contentsOf: denied.url), bytes)
+    }
+
     func testNativePrintProtectsPDFsOpenedWhileChoosingAndRenderingOutput() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -903,6 +991,7 @@ final class ReaderTests: XCTestCase {
 
     func testQuickPrintHonorsProtectedPDFPrintAndCopyPermissions() throws {
         let directory = try TestDirectory()
+        let qualityTool = try? qpdfTool()
         let fixtureDocument = try XCTUnwrap(PDFDocument(data: fixture(pages: 2, rotations: true, userUnit: 2, sizeDivisor: 3)))
         func openProtected(_ name: String, permissions: PDFAccessPermissions? = nil) throws -> (OpenedPDF, Data) {
             var options: [PDFDocumentWriteOption: Any] = [
@@ -912,7 +1001,7 @@ final class ReaderTests: XCTestCase {
             let encrypted = try XCTUnwrap(fixtureDocument.dataRepresentation(options: options))
             let path = directory.file(name + ".pdf")
             try encrypted.write(to: path)
-            return (try OpenedPDF(url: path), encrypted)
+            return (try OpenedPDF(url: path, protectedPDFTool: qualityTool), encrypted)
         }
         func prepare(_ source: OpenedPDF) throws -> QuickPrint.Spool {
             try QuickPrint(opened: source, pages: .current(2), fit: true, queue: "Test_Queue")
@@ -928,7 +1017,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(printed.isEncrypted)
         XCTAssertEqual(printed.pageCount, 1)
         XCTAssertTrue(printed.findString("clause 1").isEmpty)
-        XCTAssertEqual(printed.findString("clause 2").count, 1)
+        XCTAssertEqual(printed.findString("clause 2").count, qualityTool == nil ? 0 : 1)
         XCTAssertEqual(try Data(contentsOf: source.url), encrypted)
 
         let (limited, limitedBytes) = try openProtected("restricted", permissions: .allowsLowQualityPrinting)
@@ -949,7 +1038,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: limited.url), limitedBytes)
         let render = try limited.documentForPrinting()
         var checks = 0
-        XCTAssertThrowsError(try NativePrint.printablePDF(render, selecting: IndexSet(integersIn: 0..<2)) {
+        XCTAssertThrowsError(try NativePrint.printablePDF(render, selecting: IndexSet(integersIn: 0..<2), highQuality: false) {
             checks += 1
             if checks == 2 { throw PrintError.cancelled }
         }) { error in
