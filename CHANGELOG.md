@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m10 - 2026-12-01
+
+- Keep multiple unsaved marks in each tab and preview them in the reader. Undo, redo, or remove draft marks before saving them together in a separate PDF. Failed exports preserve the draft, and closing a marked tab or quitting asks before discarding it.
+
 ## 0.1.57-m9 - 2026-12-01
 
 - Move and resize marks by dragging on the PDF preview. Enter width and height independently or lock the image ratio. Reset the size or save both dimensions as the library default.

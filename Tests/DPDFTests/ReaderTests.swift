@@ -1055,6 +1055,102 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(stamp.bounds.width * 2 * 25.4 / 72, 41, accuracy: 0.02)
     }
 
+    func testDraftMarksStayWithTheirTabAndExportTogether() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let other = directory.file("other.pdf")
+        let bytes = fixture(pages: 2, rotations: true)
+        try bytes.write(to: input)
+        try bytes.write(to: other)
+        let workspace = Workspace()
+        workspace.openFiles([input, other])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.tabs.first)
+        let otherTab = try XCTUnwrap(workspace.active)
+        workspace.select(tab)
+        let source = try tab.opened.documentForEditing()
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let page = try XCTUnwrap(source.page(at: 0))
+        let panel = MarkPlacementPanel(image: image, page: page)
+        func views(in view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views(in:))
+        }
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+            guard let root = NSApp.modalWindow?.contentView,
+                  let button = views(in: root).compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Add to Draft" }) else {
+                XCTFail("Expected Add to Draft in native placement panel")
+                NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                return
+            }
+            button.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        XCTAssertNil(panel.run(pageNumber: 1, addToDraft: {
+            try tab.addMark($0, pageIndex: 0, sourcePage: page, protecting: [])
+        }))
+        let mark = PDFMark(image: image, label: "Stamp", widthMM: 29, opacity: 1,
+                           center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(mark, pageIndex: 1, sourcePage: try XCTUnwrap(source.page(at: 1)), protecting: [])
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        XCTAssertEqual(tab.marks.count, 3)
+        XCTAssertTrue(tab.opened.document.page(at: 0)?.annotations.isEmpty == true)
+        let livePage = try XCTUnwrap(tab.opened.document.page(at: 1))
+        tab.go(to: 2)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        let overlay = try XCTUnwrap(tab.view.pdfView(tab.view, overlayViewFor: livePage))
+        XCTAssertNotNil(overlay.superview)
+        let frame = overlay.bounds
+        let pixels = try XCTUnwrap(overlay.bitmapImageRepForCachingDisplay(in: frame))
+        overlay.cacheDisplay(in: frame, to: pixels)
+        let draft = tab.marks[1]
+        let center = tab.view.convert(CGPoint(x: draft.bounds.midX, y: draft.bounds.midY), from: livePage)
+        let local = overlay.convert(center, from: tab.view)
+        let x = Int((local.x - frame.minX) / frame.width * Double(pixels.pixelsWide))
+        let y = Int((frame.maxY - local.y) / frame.height * Double(pixels.pixelsHigh))
+        let ink = try XCTUnwrap(pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(ink.blueComponent - max(ink.redComponent, ink.greenComponent), 0.65)
+
+        workspace.select(otherTab)
+        workspace.undoMark()
+        XCTAssertEqual(tab.marks.count, 3)
+        XCTAssertTrue(otherTab.marks.isEmpty)
+        workspace.select(tab)
+        workspace.removeLastMark()
+        XCTAssertEqual(tab.marks.count, 2)
+        workspace.undoMark()
+        XCTAssertEqual(tab.marks.count, 3)
+        workspace.redoMark()
+        XCTAssertEqual(tab.marks.count, 2)
+        workspace.undoMark()
+        XCTAssertEqual(tab.marks.count, 3)
+
+        XCTAssertThrowsError(try workspace.writeMarkedCopy(of: tab, to: input))
+        XCTAssertEqual(tab.marks.count, 3)
+        let output = directory.file("marked.pdf")
+        try workspace.writeMarkedCopy(of: tab, to: output)
+        XCTAssertTrue(tab.marks.isEmpty)
+        XCTAssertFalse(tab.canUndoMark)
+        XCTAssertTrue(tab.opened.document.page(at: 0)?.annotations.isEmpty == true)
+        let exported = try OpenedPDF(url: output)
+        for index in 0..<2 {
+            let exportedPage = try XCTUnwrap(exported.document.page(at: index))
+            XCTAssertEqual(exportedPage.annotations.count, index == 0 ? 2 : 1)
+            XCTAssertTrue(exportedPage.annotations.allSatisfy { $0.hasAppearanceStream && $0.shouldPrint })
+            XCTAssertEqual(exportedPage.string, source.page(at: index)?.string)
+        }
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: other), bytes)
+    }
+
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {
         let directory = try TestDirectory()
         let input = try makeSharedPDF(in: directory, pages: 1, arguments: ["--crop", "--rotate", "90"])

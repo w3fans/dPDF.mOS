@@ -25,10 +25,13 @@ final class TabStrip: NSScrollView {
         var x: CGFloat = 12
         for tab in tabs {
             let title = tab.opened.url.lastPathComponent
-            let tabButton = TabButton(title: title) { select(tab) }
+            let tabButton = TabButton(title: tab.marks.isEmpty ? title : title + " •") { select(tab) }
             tabButton.bezelStyle = tab === active ? .rounded : .recessed
             tabButton.lineBreakMode = .byTruncatingMiddle
             tabButton.toolTip = tab.opened.url.path
+            if !tab.marks.isEmpty {
+                tabButton.setAccessibilityLabel(title + ", unsaved marks")
+            }
             if tab === active { tabButton.setAccessibilityValue("Selected") }
 
             let closeButton = TabButton(title: "×") { close(tab) }

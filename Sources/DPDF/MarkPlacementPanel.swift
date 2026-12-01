@@ -21,7 +21,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private let widthStatus = NSTextField(labelWithString: "")
     private var defaultSizeAction: ((Double, Double?) throws -> Void)?
 
-    init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil) {
+    init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil,
+         drafts: [PDFMark] = []) {
         self.image = original ?? image
         adjustments = original.flatMap { _ in saved?.cleanup } ?? MarkImageAdjustments(image: original ?? image)
         prepared = image
@@ -31,14 +32,15 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         let scale = min(390 / size.width, 340 / size.height)
         let previewSize = CGSize(width: size.width * scale, height: size.height * scale)
-        preview = MarkPagePreview(page: page, size: previewSize)
+        preview = MarkPagePreview(page: page, size: previewSize, drafts: drafts)
         super.init()
         preview.didChoosePosition = { [weak self] in self?.setCenter($0) }
         preview.didResize = { [weak self] in self?.resize(from: $0, to: $1) }
     }
 
     func run(pageNumber: Int, saveToLibrary: ((PDFMark, MarkImageAdjustments) throws -> Bool)? = nil,
-             saveDefaultSize: ((Double, Double?) throws -> Void)? = nil) -> PDFMark? {
+             saveDefaultSize: ((Double, Double?) throws -> Void)? = nil,
+             addToDraft: ((PDFMark) throws -> Void)? = nil) -> PDFMark? {
         let alert = NSAlert()
         alert.messageText = "Place a Signature or Stamp"
         alert.informativeText = "Click or drag the mark on page \(pageNumber). Drag its corner to resize. Editing a PDF can invalidate existing digital signatures."
@@ -75,14 +77,25 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         alert.addButton(withTitle: "Save Marked Copy…")
         alert.addButton(withTitle: "Cancel")
         if saveToLibrary != nil { alert.addButton(withTitle: "Save to Library…") }
+        let draftResponse = addToDraft.map { _ in
+            let response = NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                                                        + alert.buttons.count)
+            alert.addButton(withTitle: "Add to Draft")
+            return response
+        }
         refreshPreview()
 
         while true {
             let response = alert.runModal()
-            guard response == .alertFirstButtonReturn || response == .alertThirdButtonReturn else { return nil }
+            guard response == .alertFirstButtonReturn || response == draftResponse ||
+                    (response == .alertThirdButtonReturn && saveToLibrary != nil) else { return nil }
             if let mark = currentMark(), (try? mark.placement(on: page)) != nil {
                 if response == .alertFirstButtonReturn { return mark }
                 do {
+                    if response == draftResponse, let addToDraft {
+                        try addToDraft(mark)
+                        return nil
+                    }
                     if try saveToLibrary?(mark, adjustments) == true {
                         alert.informativeText = "Saved to the marks library. Choose a position to save a marked PDF."
                     }
@@ -260,14 +273,16 @@ private final class MarkPagePreview: NSView {
 
     private let size: CGSize
     private let thumbnail: NSImage
+    private let drafts: [(CGRect, PDFMark)]
     private var drag: Drag?
     var didChoosePosition: ((CGPoint) -> Void)?
     var didResize: ((CGRect, CGPoint) -> Void)?
     var mark: (CGRect, PDFMark)? { didSet { needsDisplay = true } }
 
-    init(page: PDFPage, size: CGSize) {
+    init(page: PDFPage, size: CGSize, drafts: [PDFMark]) {
         self.size = size
         thumbnail = page.thumbnail(of: CGSize(width: size.width * 2, height: size.height * 2), for: .cropBox)
+        self.drafts = drafts.compactMap { mark in (try? mark.placement(on: page)).map { ($0, mark) } }
         super.init(frame: CGRect(origin: .zero, size: size))
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
@@ -282,18 +297,28 @@ private final class MarkPagePreview: NSView {
         NSColor.white.setFill()
         bounds.fill()
         thumbnail.draw(in: bounds)
-        guard let (rect, mark) = mark, let context = NSGraphicsContext.current?.cgContext else { return }
-        let frame = CGRect(x: rect.minX * bounds.width, y: rect.minY * bounds.height,
-                           width: rect.width * bounds.width, height: rect.height * bounds.height)
-        context.saveGState()
-        context.setAlpha(mark.opacity)
-        context.draw(mark.image, in: frame)
-        context.restoreGState()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        for (rect, mark) in drafts { drawMark(mark, at: rect, in: context) }
+        guard let (rect, mark) = mark else { return }
+        drawMark(mark, at: rect, in: context)
+        let frame = drawingRect(rect)
         NSColor.controlAccentColor.setStroke()
         NSBezierPath(rect: frame).stroke()
         NSColor.controlAccentColor.setFill()
         let corner = resizeCorner(of: rect)
         CGRect(x: corner.x - 3, y: corner.y - 3, width: 6, height: 6).fill()
+    }
+
+    private func drawingRect(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX * bounds.width, y: rect.minY * bounds.height,
+               width: rect.width * bounds.width, height: rect.height * bounds.height)
+    }
+
+    private func drawMark(_ mark: PDFMark, at rect: CGRect, in context: CGContext) {
+        context.saveGState()
+        context.setAlpha(mark.opacity)
+        context.draw(mark.image, in: drawingRect(rect))
+        context.restoreGState()
     }
 
     override func mouseDown(with event: NSEvent) {

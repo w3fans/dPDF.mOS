@@ -7,6 +7,19 @@ enum ZoomMode: Equatable {
     case fixed
 }
 
+struct DraftMark {
+    let id = UUID()
+    let placement: PlacedPDFMark
+    let sources: [PDFSource]
+    let bounds: CGRect
+    let rotation: Int
+
+    var imageBytes: Int {
+        let image = placement.mark.image
+        return image.bytesPerRow * image.height
+    }
+}
+
 final class ReaderTab {
     let opened: OpenedPDF
     let view = ReaderPageView()
@@ -14,6 +27,65 @@ final class ReaderTab {
     private(set) var zoomMode: ZoomMode = .width
     private weak var activeHighlight: PDFSelection?
     private weak var styledFirstMatch: PDFSelection?
+    private(set) var marks: [DraftMark] = []
+    private var markUndo: [[DraftMark]] = []
+    private var markRedo: [[DraftMark]] = []
+
+    var canUndoMark: Bool { !markUndo.isEmpty }
+    var canRedoMark: Bool { !markRedo.isEmpty }
+
+    func addMark(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage, protecting sources: [PDFSource]) throws {
+        let (bounds, rotation) = try mark.pageGeometry(on: sourcePage)
+        let draft = DraftMark(placement: PlacedPDFMark(mark: mark, pageIndex: pageIndex),
+                              sources: sources, bounds: bounds, rotation: rotation)
+        guard Self.draftBytes(marks + [draft]) <= 64 * 1024 * 1024 else { throw PDFMarkError.draftsTooLarge }
+        changeMarks(to: marks + [draft])
+    }
+
+    func removeLastMark() {
+        guard !marks.isEmpty else { return }
+        changeMarks(to: Array(marks.dropLast()))
+    }
+
+    func undoMark() {
+        guard let previous = markUndo.popLast() else { return }
+        markRedo.append(marks)
+        showMarks(previous)
+    }
+
+    func redoMark() {
+        guard let next = markRedo.popLast() else { return }
+        markUndo.append(marks)
+        showMarks(next)
+    }
+
+    func clearMarks() {
+        markUndo.removeAll()
+        markRedo.removeAll()
+        showMarks([])
+    }
+
+    private func changeMarks(to next: [DraftMark]) {
+        markRedo.removeAll()
+        markUndo.append(marks)
+        while !markUndo.isEmpty && (markUndo.count > 64 ||
+            Self.draftBytes(next + markUndo.flatMap { $0 }) > 64 * 1024 * 1024) {
+            markUndo.removeFirst()
+        }
+        showMarks(next)
+    }
+
+    private static func draftBytes(_ drafts: [DraftMark]) -> Int {
+        var seen = Set<UUID>()
+        return drafts.reduce(0) { total, draft in
+            seen.insert(draft.id).inserted ? total + draft.imageBytes : total
+        }
+    }
+
+    private func showMarks(_ next: [DraftMark]) {
+        marks = next
+        view.updateDrafts(next)
+    }
 
     var pageNumber: Int {
         guard let page = view.currentPage else { return 1 }
@@ -27,6 +99,7 @@ final class ReaderTab {
         view.displayBox = .cropBox
         view.displayMode = .singlePageContinuous
         view.displaysAsBook = false
+        view.pageOverlayViewProvider = view
         view.document = opened.document
         view.minScaleFactor = 0.1
         view.maxScaleFactor = 6
@@ -130,12 +203,35 @@ final class ReaderTab {
     }
 }
 
-final class ReaderPageView: PDFView {
+final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     var didResize: (() -> Void)?
     var didRequestZoom: ((CGFloat, NSPoint) -> Void)?
     var didDropFiles: (([URL]) -> Void)?
     var didRequestPage: ((Int) -> Void)?
+    private var draftsByPage: [Int: [DraftMark]] = [:]
+    private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
     override var acceptsFirstResponder: Bool { true }
+
+    func updateDrafts(_ marks: [DraftMark]) {
+        draftsByPage = Dictionary(grouping: marks, by: { $0.placement.pageIndex })
+        guard let document else { return }
+        for (page, overlay) in draftOverlays {
+            overlay.marks = draftsByPage[document.index(for: page)] ?? []
+        }
+    }
+
+    func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> NSView? {
+        if let overlay = draftOverlays[page] { return overlay }
+        guard let document else { return nil }
+        let overlay = DraftPageOverlay(reader: self, page: page)
+        overlay.marks = draftsByPage[document.index(for: page)] ?? []
+        draftOverlays[page] = overlay
+        return overlay
+    }
+
+    func pdfView(_ view: PDFView, willEndDisplayingOverlayView overlayView: NSView, for page: PDFPage) {
+        draftOverlays.removeValue(forKey: page)
+    }
 
     override func selectAll(_ sender: Any?) {
         guard let page = currentPage, page.numberOfCharacters > 0 else {
@@ -204,6 +300,49 @@ final class ReaderPageView: PDFView {
         guard !urls.isEmpty, let didDropFiles else { return false }
         didDropFiles(urls)
         return true
+    }
+}
+
+private final class DraftPageOverlay: NSView {
+    private weak var reader: PDFView?
+    private let page: PDFPage
+    var marks: [DraftMark] = [] { didSet { needsDisplay = true } }
+
+    init(reader: PDFView, page: PDFPage) {
+        self.reader = reader
+        self.page = page
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !marks.isEmpty, let reader, let context = NSGraphicsContext.current?.cgContext else { return }
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            convert(reader.convert(CGPoint(x: x, y: y), from: page), from: reader)
+        }
+        let origin = point(0, 0)
+        let x = point(1, 0)
+        let y = point(0, 1)
+        context.saveGState()
+        context.concatenate(CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y,
+                                              c: y.x - origin.x, d: y.y - origin.y,
+                                              tx: origin.x, ty: origin.y))
+        for draft in marks {
+            let mark = draft.placement.mark
+            let sideways = draft.rotation % 180 != 0
+            let width = sideways ? draft.bounds.height : draft.bounds.width
+            let height = sideways ? draft.bounds.width : draft.bounds.height
+            context.saveGState()
+            context.translateBy(x: draft.bounds.midX, y: draft.bounds.midY)
+            context.rotate(by: CGFloat(draft.rotation) * .pi / 180)
+            context.setAlpha(mark.opacity)
+            context.draw(mark.image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
+            context.restoreGState()
+        }
+        context.restoreGState()
     }
 }
 

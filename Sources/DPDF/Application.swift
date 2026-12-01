@@ -42,6 +42,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        workspace?.confirmQuit() == false ? .terminateCancel : .terminateNow
+    }
+
     @objc private func showAbout() {
         let bundle = Bundle.main
         guard let base = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -75,6 +79,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Close Tab", to: file, action: #selector(Workspace.closeDocument), key: "w", target: workspace)
 
         let edit = submenu("Edit", in: menu)
+        add("Undo Draft Mark", to: edit, action: #selector(Workspace.undoMark), target: workspace)
+        add("Redo Draft Mark", to: edit, action: #selector(Workspace.redoMark), target: workspace)
+        add("Remove Last Draft Mark", to: edit, action: #selector(Workspace.removeLastMark), target: workspace)
+        edit.addItem(.separator())
         add("Cut", to: edit, action: #selector(NSText.cut(_:)), key: "x")
         add("Copy", to: edit, action: #selector(NSText.copy(_:)), key: "c")
         add("Paste", to: edit, action: #selector(NSText.paste(_:)), key: "v")

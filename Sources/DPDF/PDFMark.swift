@@ -6,6 +6,8 @@ enum PDFMarkError: LocalizedError {
     case invalidClipboard
     case invalidPlacement
     case outputUnavailable
+    case draftsRequireExport
+    case draftsTooLarge
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +15,8 @@ enum PDFMarkError: LocalizedError {
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
         case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 1 to 100 percent."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
+        case .draftsRequireExport: return "Save a marked copy before printing or editing pages."
+        case .draftsTooLarge: return "The draft image limit is 64 MiB per document. Export the current draft or use a smaller image."
         }
     }
 }
@@ -56,13 +60,41 @@ struct PDFMark {
 
     func write(_ source: OpenedPDF, page index: Int, to destination: URL,
                protecting additional: [PDFSource]) throws {
+        try Self.write([PlacedPDFMark(mark: self, pageIndex: index)], from: source, to: destination,
+                       protecting: additional)
+    }
+
+    static func write(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
+                      protecting additional: [PDFSource]) throws {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let document = try source.documentForEditing()
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
-        guard (0..<document.pageCount).contains(index), let page = document.page(at: index) else {
-            throw PDFMarkError.invalidPlacement
+        var identifiers: [Int: Set<String>] = [:]
+        for placement in marks {
+            let index = placement.pageIndex
+            guard (0..<document.pageCount).contains(index), let page = document.page(at: index) else {
+                throw PDFMarkError.invalidPlacement
+            }
+            let identifier = UUID().uuidString
+            page.addAnnotation(try placement.mark.annotation(on: page, identifier: identifier))
+            identifiers[index, default: []].insert(identifier)
         }
+        guard let bytes = document.dataRepresentation(),
+              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
+            throw PDFMarkError.outputUnavailable
+        }
+        for (index, required) in identifiers {
+            let saved = result.page(at: index)?.annotations.compactMap { annotation -> String? in
+                guard annotation.hasAppearanceStream, annotation.shouldDisplay, annotation.shouldPrint else { return nil }
+                return annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) as? String
+            } ?? []
+            guard required.isSubset(of: saved) else { throw PDFMarkError.outputUnavailable }
+        }
+        try PDFSource.write(bytes, to: destination, protecting: protected)
+    }
+
+    func pageGeometry(on page: PDFPage) throws -> (bounds: CGRect, rotation: Int) {
         let crop = page.bounds(for: .cropBox)
         let normalized = try placement(on: page)
         let rotation = (page.rotation % 360 + 360) % 360
@@ -77,26 +109,26 @@ struct PDFMark {
         let bounds = CGRect(x: crop.minX + origin.x * crop.width, y: crop.minY + origin.y * crop.height,
                             width: (sideways ? normalized.height : normalized.width) * crop.width,
                             height: (sideways ? normalized.width : normalized.height) * crop.height)
+        return (bounds, rotation)
+    }
+
+    func annotation(on page: PDFPage, identifier: String) throws -> PDFAnnotation {
+        let (bounds, rotation) = try pageGeometry(on: page)
         // Quartz can emit an incorrectly sized sample stream for 16-bit stamp images.
         guard let appearance = MarkImageCleanup.pdfCompatibleImage(image) else {
             throw PDFMarkError.outputUnavailable
         }
-        let identifier = UUID().uuidString
         let annotation = ImageStamp(image: appearance, mark: self, bounds: bounds, rotation: rotation)
         guard annotation.setValue(identifier, forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) else {
             throw PDFMarkError.outputUnavailable
         }
-        page.addAnnotation(annotation)
-
-        guard let bytes = document.dataRepresentation(),
-              let result = PDFDocument(data: bytes), result.pageCount == document.pageCount,
-              let saved = result.page(at: index)?.annotations.first(where: {
-                  $0.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/NM")) as? String == identifier
-              }), saved.hasAppearanceStream, saved.shouldDisplay, saved.shouldPrint else {
-            throw PDFMarkError.outputUnavailable
-        }
-        try PDFSource.write(bytes, to: destination, protecting: protected)
+        return annotation
     }
+}
+
+struct PlacedPDFMark {
+    let mark: PDFMark
+    let pageIndex: Int
 }
 
 private final class ImageStamp: PDFAnnotation {

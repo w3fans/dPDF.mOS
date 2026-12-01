@@ -266,7 +266,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func close(_ tab: ReaderTab) {
-        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        guard !modalInProgress, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        if !tab.marks.isEmpty,
+           !confirmDiscardMarks("Close \(tab.opened.url.lastPathComponent) and discard its marks?") { return }
         tab.search.cancel()
         tabs.remove(at: index)
         if active === tab {
@@ -334,17 +336,31 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
         panel.directoryURL = active.opened.url.deletingLastPathComponent()
-        panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + " copy.pdf"
+        let suffix = active.marks.isEmpty ? " copy.pdf" : " marked.pdf"
+        panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + suffix
         modalInProgress = true
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self else { return }
             modalInProgress = false
-            if result == .OK, let url = panel.url { writeCopy(of: active, to: url) }
+            guard result == .OK, let url = panel.url else { return }
+            if active.marks.isEmpty {
+                writeCopy(of: active, to: url)
+            } else {
+                do {
+                    try writeMarkedCopy(of: active, to: url)
+                } catch {
+                    presentError("Could not save marked copy", error: error)
+                }
+            }
         }
     }
 
     @objc func printDocument() {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
+        guard active.marks.isEmpty else {
+            presentError("Unsaved marks", error: PDFMarkError.draftsRequireExport)
+            return
+        }
         modalInProgress = true
         defer { modalInProgress = false }
 
@@ -402,8 +418,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func editPages() {
-        guard let original = active?.opened, let current = active?.pageNumber,
-              !modalInProgress, activeSaves == 0 else { return }
+        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        guard active.marks.isEmpty else {
+            presentError("Unsaved marks", error: PDFMarkError.draftsRequireExport)
+            return
+        }
+        let original = active.opened
+        let current = active.pageNumber
         modalInProgress = true
         defer { modalInProgress = false }
 
@@ -563,8 +584,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard document.allowsCommenting else { throw PDFMarkError.restricted }
             guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
             guard let input = try load() else { return }
+            let queued = active.marks.filter { $0.placement.pageIndex == pageNumber - 1 }.map { $0.placement.mark }
             let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
-                                               original: input.archived)
+                                               original: input.archived, drafts: queued)
             let saveDefaultSize: ((Double, Double?) throws -> Void)? = input.saved.map { saved in
                 { width, height in
                     let library = try self.markLibrary ?? MarkLibrary.local()
@@ -573,22 +595,65 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: { mark, settings in
                 try self.saveMarkToLibrary(mark, adjustments: settings, input: input)
-            }, saveDefaultSize: saveDefaultSize) else { return }
+            }, saveDefaultSize: saveDefaultSize, addToDraft: { mark in
+                try active.addMark(mark, pageIndex: pageNumber - 1, sourcePage: page, protecting: input.sources)
+                self.recordMarkUse(input.saved)
+                self.rebuildTabs()
+                self.refreshControls()
+            }) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()
             panel.nameFieldStringValue = opened.url.deletingPathExtension().lastPathComponent + " marked.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
-            try mark.write(opened, page: pageNumber - 1, to: destination,
-                           protecting: tabs.map { $0.opened.source } + input.sources)
-            if let used = input.saved, let library = try? markLibrary ?? MarkLibrary.local() {
-                try? library.recordUse(of: used)
-            }
-            openFiles([destination])
-            self.active?.go(to: pageNumber)
+            let additional = PlacedPDFMark(mark: mark, pageIndex: pageNumber - 1)
+            try writeMarkedCopy(of: active, appending: additional, to: destination, protecting: input.sources)
+            recordMarkUse(input.saved)
         } catch {
             presentError("Could not place mark", error: error)
         }
+    }
+
+    func writeMarkedCopy(of tab: ReaderTab, appending mark: PlacedPDFMark? = nil,
+                         to destination: URL, protecting extraSources: [PDFSource] = []) throws {
+        let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
+        let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
+        let pageNumber = mark.map { $0.pageIndex + 1 } ?? tab.pageNumber
+        try PDFMark.write(placements, from: tab.opened, to: destination, protecting: protected)
+        tab.clearMarks()
+        openFiles([destination])
+        active?.go(to: pageNumber)
+    }
+
+    private func recordMarkUse(_ mark: SavedMark?) {
+        if let mark, let library = try? markLibrary ?? MarkLibrary.local() {
+            try? library.recordUse(of: mark)
+        }
+    }
+
+    @objc func undoMark() { changeDraft { $0.undoMark() } }
+    @objc func redoMark() { changeDraft { $0.redoMark() } }
+    @objc func removeLastMark() { changeDraft { $0.removeLastMark() } }
+
+    private func changeDraft(_ change: (ReaderTab) -> Void) {
+        guard let active, !modalInProgress else { return }
+        change(active)
+        rebuildTabs()
+        refreshControls()
+    }
+
+    func confirmQuit() -> Bool {
+        guard tabs.contains(where: { !$0.marks.isEmpty }) else { return true }
+        return !modalInProgress && confirmDiscardMarks("Quit and discard all unsaved marks?")
+    }
+
+    private func confirmDiscardMarks(_ title: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "Choose Cancel to return to the PDF and save a marked copy."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard Marks")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     @objc func revealSavedFile() {
@@ -715,6 +780,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let hasDocument = active != nil
         documentControls.forEach { $0.isEnabled = hasDocument }
         saveButton?.isEnabled = hasDocument && activeSaves == 0
+        saveButton?.title = active?.marks.isEmpty == false ? "Save Marked Copy…" : "Save As…"
         empty.isHidden = hasDocument
         sidebar.isHidden = !hasDocument || !sidebarVisible
         tabStrip.isHidden = !hasDocument
@@ -745,7 +811,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(openPanel), #selector(closeDocument): return true
+        case #selector(openPanel): return true
+        case #selector(closeDocument): return !modalInProgress
+        case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true
+        case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
+        case #selector(removeLastMark): return !modalInProgress && active?.marks.isEmpty == false
         case #selector(savePanel), #selector(printDocument), #selector(editPages), #selector(placeMark),
              #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress
@@ -818,6 +888,18 @@ final class ReaderWindow: NSWindow {
     weak var workspace: Workspace?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if attachedSheet == nil, !(firstResponder is NSTextView),
+           event.charactersIgnoringModifiers?.lowercased() == "z", let workspace {
+            if modifiers == .command, workspace.active?.canUndoMark == true {
+                workspace.undoMark()
+                return true
+            }
+            if modifiers == [.command, .shift], workspace.active?.canRedoMark == true {
+                workspace.redoMark()
+                return true
+            }
+        }
         if event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]) == .control,
            attachedSheet == nil, workspace?.active != nil {
             workspace?.cycleTabs(event.modifierFlags.contains(.shift) ? -1 : 1)
