@@ -126,6 +126,17 @@ struct PDFMark {
                 opacity: opacity, center: point)
     }
 
+    static func normalizedPoint(_ point: CGPoint, in crop: CGRect, rotation: Int) -> CGPoint {
+        let x = (point.x - crop.minX) / crop.width
+        let y = (point.y - crop.minY) / crop.height
+        switch ((rotation % 360) + 360) % 360 {
+        case 90: return CGPoint(x: y, y: 1 - x)
+        case 180: return CGPoint(x: 1 - x, y: 1 - y)
+        case 270: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+
     static func resized(from rect: CGRect, to pointer: CGPoint, area: CGSize, ratio: Double?) -> CGSize {
         let maximumWidth = (1 - rect.minX) * area.width
         let maximumHeight = (1 - rect.minY) * area.height

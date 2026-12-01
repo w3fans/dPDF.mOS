@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m16 - 2026-12-01
+
+- Place a prepared signature or stamp directly on any page from Marks Studio. Click the reader page to create a selected, undoable draft at the prepared size, or press Escape to cancel.
+
 ## 0.1.59-m15 - 2026-12-01
 
 - Open Marks Studio without a PDF to import or paste an image, clean it, and save a named signature or stamp. Reopen saved cleanup settings, update preferred dimensions, or place the prepared mark on an open PDF.

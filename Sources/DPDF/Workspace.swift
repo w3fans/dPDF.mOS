@@ -22,8 +22,6 @@ private struct MarkPlacementInput {
     let originalBytes: Data?
     let sources: [PDFSource]
     let saved: SavedMark?
-    var preset: PDFMark? = nil
-    var studioSettings: MarkImageAdjustments? = nil
 }
 
 final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -684,16 +682,17 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func openMarksStudio(pasteboard: NSPasteboard) {
         guard !modalInProgress, activeSaves == 0 else { return }
+        cancelPageGesture()
         do {
-            if let placement = try prepareStudioPlacement(pasteboard: pasteboard) {
-                runMarkPlacement { placement }
+            if let (tab, mark, input) = try prepareStudioPlacement(pasteboard: pasteboard), active === tab {
+                try armMarkPlacement(mark, in: tab, protecting: input.sources, saved: input.saved)
             }
         } catch {
             presentError("Could not open Marks Studio", error: error)
         }
     }
 
-    private func prepareStudioPlacement(pasteboard: NSPasteboard) throws -> MarkPlacementInput? {
+    private func prepareStudioPlacement(pasteboard: NSPasteboard) throws -> (ReaderTab, PDFMark, MarkPlacementInput)? {
         modalInProgress = true
         defer { modalInProgress = false }
         let library = try markLibrary ?? MarkLibrary.local()
@@ -725,14 +724,43 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let original = input.archived ?? input.prepared
         let settings = input.saved?.cleanup ?? MarkImageAdjustments(image: original)
         let studio = MarkStudioPanel(image: original, settings: settings)
-        let canPlace = active?.opened.document.allowsCommenting == true
-        guard let (preset, adjustments) = studio.runAsset(saved: input.saved, canPlace: canPlace, save: { mark, name, notes, settings in
+        let tab = active
+        let canPlace = tab?.opened.document.allowsCommenting == true
+        let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, save: { mark, name, notes, settings in
             try library.save(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
         }, saveSize: { saved, width, height in
             try library.setDefaultSize(width: width, height: height, for: saved)
-        }) else { return nil }
-        return MarkPlacementInput(prepared: preset.image, archived: original, originalBytes: input.originalBytes,
-                                  sources: input.sources, saved: input.saved, preset: preset, studioSettings: adjustments)
+        })
+        guard let tab, let mark else { return nil }
+        return (tab, mark, input)
+    }
+
+    func armMarkPlacement(_ mark: PDFMark, in tab: ReaderTab, protecting sources: [PDFSource],
+                          saved: SavedMark? = nil) throws {
+        let source = try tab.opened.documentForAnnotationPreview()
+        tab.view.armPageClick { [weak self, weak tab] page, point in
+            guard let self, let tab, active === tab else { return }
+            pageGestureHint.superview?.isHidden = true
+            guard !modalInProgress, activeSaves == 0 else { return }
+            let index = tab.opened.document.index(for: page)
+            let crop = page.bounds(for: .cropBox)
+            guard (0..<source.pageCount).contains(index), crop.contains(point),
+                  let originalPage = source.page(at: index) else { return }
+            let center = PDFMark.normalizedPoint(point, in: crop, rotation: originalPage.rotation)
+            do {
+                try tab.addMark(mark.positioned(at: center), pageIndex: index, sourcePage: originalPage,
+                                protecting: sources)
+                tab.view.selectDraft(tab.marks.last?.id)
+                recordMarkUse(saved)
+                rebuildTabs()
+                refreshControls()
+            } catch {
+                presentError("Could not place mark", error: error)
+            }
+        }
+        pageGestureHint.stringValue = "Click a page to place the mark. Press Esc to cancel."
+        pageGestureHint.superview?.isHidden = false
+        window.makeFirstResponder(tab.view)
     }
 
     private func makeSavedMarkPicker(_ entries: [SavedMark], prompt: String? = nil) -> NSPopUpButton {
@@ -837,8 +865,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard let input = try load() else { return }
             let queued = active.marks.filter { $0.placement.pageIndex == pageNumber - 1 }.map { $0.placement.mark }
             let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
-                                               original: input.archived, drafts: queued, preset: input.preset,
-                                               studioSettings: input.studioSettings)
+                                               original: input.archived, drafts: queued)
             let saveDefaultSize: ((Double, Double?) throws -> Void)? = input.saved.map { saved in
                 { width, height in
                     let library = try self.markLibrary ?? MarkLibrary.local()

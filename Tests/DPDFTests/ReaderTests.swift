@@ -2047,9 +2047,21 @@ final class ReaderTests: XCTestCase {
         XCTAssertNil(saved.lastUsed)
 
         let path = directory.file("source.pdf")
-        let source = fixture(pages: 1)
+        let source = fixture(pages: 2, rotations: true, userUnit: 2)
         try source.write(to: path)
         workspace.openFiles([path])
+        let tab = try XCTUnwrap(workspace.active)
+        let cancelled = PDFMark(image: image, label: "Stamp", widthMM: 32, opacity: 0.7,
+                                center: CGPoint(x: 0.5, y: 0.5))
+        try workspace.armMarkPlacement(cancelled, in: tab, protecting: [], saved: saved)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                                                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                    isARepeat: false, keyCode: 53))
+        workspace.window.sendEvent(escape)
+        XCTAssertFalse(tab.view.cancelPageGesture())
+        XCTAssertTrue(tab.marks.isEmpty)
+        XCTAssertNil(try library.entries().first?.lastUsed)
         drive([
             { controls in
                 guard let open = button("Edit Saved Mark…", controls),
@@ -2077,28 +2089,50 @@ final class ReaderTests: XCTestCase {
                 place.performClick(nil)
                 return true
             },
-            { controls in
-                guard let draft = button("Add to Draft", controls) else { return false }
-                XCTAssertEqual(field("Width (mm)", controls)?.doubleValue, 45)
-                XCTAssertEqual(field("Height (mm)", controls)?.doubleValue, 18)
-                draft.performClick(nil)
-                return true
-            },
         ])
+        XCTAssertTrue(tab.marks.isEmpty)
+        XCTAssertNil(try library.entries().first?.lastUsed)
+        tab.setLayout(.singlePage)
+        tab.go(to: 2)
+        tab.rotate()
+        tab.fit(.page)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let displayed = try XCTUnwrap(tab.opened.document.page(at: 1))
+        XCTAssertEqual(displayed.rotation, 180)
+        let clicked = CGPoint(x: 214, y: 519)
+        let location = tab.view.convert(tab.view.convert(clicked, from: displayed), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                        timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            workspace.window.sendEvent(event)
+        }
         let updated = try XCTUnwrap(library.entries().first)
         XCTAssertEqual(updated.id, saved.id)
         XCTAssertEqual(updated.widthMM, 45)
         XCTAssertEqual(updated.heightMM, 18)
         XCTAssertEqual(updated.cleanup, saved.cleanup)
         XCTAssertNotNil(updated.lastUsed)
-        let tab = try XCTUnwrap(workspace.active)
         XCTAssertEqual(tab.marks.count, 1)
+        let draft = try XCTUnwrap(tab.marks.first)
+        XCTAssertEqual(tab.view.selectedDraft, draft.id)
+        XCTAssertEqual(draft.placement.pageIndex, 1)
+        XCTAssertEqual(draft.bounds.midX, clicked.x, accuracy: 0.1)
+        XCTAssertEqual(draft.bounds.midY, clicked.y, accuracy: 0.1)
+        workspace.undoMark()
+        XCTAssertTrue(tab.marks.isEmpty)
+        workspace.redoMark()
+        XCTAssertEqual(tab.marks.first?.id, draft.id)
         let output = directory.file("stamped.pdf")
         try workspace.writeMarkedCopy(of: tab, to: output)
         let marked = try OpenedPDF(url: output)
-        let annotation = try XCTUnwrap(marked.document.page(at: 0)?.annotations.first)
-        XCTAssertEqual(annotation.bounds.width, 45 * 72 / 25.4, accuracy: 0.01)
-        XCTAssertEqual(annotation.bounds.height, 18 * 72 / 25.4, accuracy: 0.01)
+        XCTAssertTrue(marked.document.page(at: 0)?.annotations.isEmpty == true)
+        let annotation = try XCTUnwrap(marked.document.page(at: 1)?.annotations.first)
+        XCTAssertEqual(annotation.bounds.width, 18 * 72 / 25.4 / 2, accuracy: 0.01)
+        XCTAssertEqual(annotation.bounds.height, 45 * 72 / 25.4 / 2, accuracy: 0.01)
+        XCTAssertEqual(annotation.bounds.midX, clicked.x, accuracy: 0.1)
+        XCTAssertEqual(annotation.bounds.midY, clicked.y, accuracy: 0.1)
         XCTAssertTrue(annotation.hasAppearanceStream)
         XCTAssertEqual(try Data(contentsOf: path), source)
     }

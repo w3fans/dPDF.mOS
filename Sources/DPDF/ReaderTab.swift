@@ -315,8 +315,11 @@ final class ReaderTab {
 
 final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private struct PageGesture {
-        let isNote: Bool
-        let place: (PDFPage, CGRect) -> Void
+        enum Action {
+            case click((PDFPage, CGPoint) -> Void)
+            case area((PDFPage, CGRect) -> Void)
+        }
+        let action: Action
         let isTemporary: Bool
         var start: (PDFPage, CGPoint)?
     }
@@ -337,8 +340,25 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     override var acceptsFirstResponder: Bool { true }
 
     func armPageGesture(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
+        if isNote {
+            armPageClick { page, point in
+                let crop = page.bounds(for: .cropBox)
+                let width = min(24, crop.width)
+                let height = min(24, crop.height)
+                let rect = CGRect(x: min(max(point.x, crop.minX), crop.maxX - width),
+                                  y: min(max(point.y - height, crop.minY), crop.maxY - height),
+                                  width: width, height: height)
+                place(page, rect)
+            }
+        } else {
+            cancelPageGesture()
+            pageGesture = PageGesture(action: .area(place), isTemporary: false)
+        }
+    }
+
+    func armPageClick(_ action: @escaping (PDFPage, CGPoint) -> Void) {
         cancelPageGesture()
-        pageGesture = PageGesture(isNote: isNote, place: place, isTemporary: false)
+        pageGesture = PageGesture(action: .click(action), isTemporary: false)
     }
 
     func armTextSelection(completion: @escaping () -> Void) {
@@ -381,28 +401,23 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         let point = convert(event.locationInWindow, from: nil)
         if pageGesture == nil, event.type == .leftMouseDown, event.modifierFlags.contains(.option),
            bounds.contains(point), page(for: point, nearest: false) != nil {
-            pageGesture = PageGesture(isNote: false, place: { [weak self] page, rectangle in
+            pageGesture = PageGesture(action: .area { [weak self] page, rectangle in
                 self?.selectText(in: rectangle, on: page)
             }, isTemporary: true)
         }
         guard let gesture = pageGesture else { return false }
         if event.type == .leftMouseDown, bounds.contains(point), let page = page(for: point, nearest: false) {
             let native = convert(point, to: page)
-            if gesture.isNote {
-                let crop = page.bounds(for: .cropBox)
-                let width = min(24, crop.width)
-                let height = min(24, crop.height)
-                let rect = CGRect(x: min(max(native.x, crop.minX), crop.maxX - width),
-                                  y: min(max(native.y - height, crop.minY), crop.maxY - height),
-                                  width: width, height: height)
+            if case .click(let action) = gesture.action {
                 cancelPageGesture()
-                gesture.place(page, rect)
+                action(page, native)
             } else {
                 pageGesture?.start = (page, native)
             }
             return true
         }
-        guard let (page, start) = gesture.start, event.type == .leftMouseDragged || event.type == .leftMouseUp else {
+        guard case .area(let action) = gesture.action, let (page, start) = gesture.start,
+              event.type == .leftMouseDragged || event.type == .leftMouseUp else {
             return false
         }
         let end = convert(point, to: page)
@@ -418,7 +433,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                 return true
             }
             cancelPageGesture()
-            gesture.place(page, rect)
+            action(page, rect)
         } else {
             if gestureOutline == nil {
                 wantsLayer = true
@@ -674,16 +689,7 @@ private final class DraftPageOverlay: NSView {
     }
 
     private func normalized(_ local: CGPoint, rotation: Int) -> CGPoint {
-        let crop = page.bounds(for: .cropBox)
-        let point = pagePoint(local)
-        let x = (point.x - crop.minX) / crop.width
-        let y = (point.y - crop.minY) / crop.height
-        switch rotation {
-        case 90: return CGPoint(x: y, y: 1 - x)
-        case 180: return CGPoint(x: 1 - x, y: 1 - y)
-        case 270: return CGPoint(x: 1 - y, y: x)
-        default: return CGPoint(x: x, y: y)
-        }
+        PDFMark.normalizedPoint(pagePoint(local), in: page.bounds(for: .cropBox), rotation: rotation)
     }
 
     private func mark(at point: CGPoint) -> DraftMark? {

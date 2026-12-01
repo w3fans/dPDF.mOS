@@ -19,20 +19,17 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private let preview: MarkPagePreview
     private let saved: SavedMark?
     private let editing: PDFMark?
-    private let preset: PDFMark?
     private let widthStatus = NSTextField(labelWithString: "")
     private var defaultSizeAction: ((Double, Double?) throws -> Void)?
 
     init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil,
-         drafts: [PDFMark] = [], editing: PDFMark? = nil, preset: PDFMark? = nil,
-         studioSettings: MarkImageAdjustments? = nil) {
+         drafts: [PDFMark] = [], editing: PDFMark? = nil) {
         self.image = original ?? image
-        adjustments = studioSettings ?? original.flatMap { _ in saved?.cleanup } ?? MarkImageAdjustments(image: original ?? image)
+        adjustments = original.flatMap { _ in saved?.cleanup } ?? MarkImageAdjustments(image: original ?? image)
         prepared = image
         self.page = page
         self.saved = saved
         self.editing = editing
-        self.preset = preset
         let box = page.bounds(for: .cropBox)
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         let scale = min(390 / size.width, 340 / size.height)
@@ -58,9 +55,6 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
             opacity.stringValue = String(Double(editing.opacity * 100))
             horizontal.stringValue = String(Double(editing.center.x * 100))
             vertical.stringValue = String(Double((1 - editing.center.y) * 100))
-        } else if let preset {
-            kind.selectItem(withTitle: preset.label)
-            opacity.stringValue = String(Double(preset.opacity * 100))
         } else if let saved {
             kind.selectItem(withTitle: saved.kind)
             opacity.stringValue = String(saved.opacity * 100)
@@ -157,9 +151,8 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func resetSize() {
-        let initial = editing ?? preset
-        width.stringValue = String(initial.map { Double($0.widthMM) } ?? saved?.widthMM ?? 40)
-        let defaultHeight = initial == nil ? saved?.heightMM : initial?.heightMM
+        width.stringValue = String(editing.map { Double($0.widthMM) } ?? saved?.widthMM ?? 40)
+        let defaultHeight = editing == nil ? saved?.heightMM : editing?.heightMM
         if let savedHeight = defaultHeight {
             lockAspect.state = .off
             height.stringValue = String(savedHeight)

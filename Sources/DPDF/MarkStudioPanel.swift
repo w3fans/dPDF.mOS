@@ -46,7 +46,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
 
     func runAsset(saved: SavedMark?, canPlace: Bool,
                   save: (PDFMark, String, String, MarkImageAdjustments) throws -> Void,
-                  saveSize: (SavedMark, Double, Double?) throws -> Void) -> (PDFMark, MarkImageAdjustments)? {
+                  saveSize: (SavedMark, Double, Double?) throws -> Void) -> PDFMark? {
         let fields = MarkAssetFields(saved: saved, image: image)
         let alert = makeAlert(title: "Marks Studio", additional: fields.controls)
         applyButton = alert.addButton(withTitle: "Save New Asset")
@@ -75,7 +75,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
                     try save(mark, fields.name.stringValue, fields.notes.stringValue, settings)
                     return nil
                 }
-                if response == placeResponse { return (mark, settings) }
+                if response == placeResponse { return mark }
                 guard let saved else { return nil }
                 try saveSize(saved, Double(mark.widthMM), mark.heightMM)
                 alert.informativeText = "Default size saved."
