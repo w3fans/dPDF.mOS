@@ -162,7 +162,7 @@ enum PageInput {
 struct ImagePageSource {
     private static let byteLimit = 64 * 1024 * 1024
     let source: PDFSource
-    private let bytes: Data
+    let bytes: Data
 
     init(url: URL) throws {
         let handle = try FileHandle(forReadingFrom: url)

@@ -1,6 +1,6 @@
 import CoreGraphics
 
-struct MarkImageAdjustments: Equatable {
+struct MarkImageAdjustments: Codable, Equatable {
     // Pixel coordinates measured from the top left of the original.
     var crop: CGRect
     var deskew = 0.0

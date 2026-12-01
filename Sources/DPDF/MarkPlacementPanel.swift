@@ -16,9 +16,9 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
     private let preview: MarkPagePreview
     private let saved: SavedMark?
 
-    init(image: CGImage, page: PDFPage, saved: SavedMark? = nil) {
-        self.image = image
-        adjustments = MarkImageAdjustments(image: image)
+    init(image: CGImage, page: PDFPage, saved: SavedMark? = nil, original: CGImage? = nil) {
+        self.image = original ?? image
+        adjustments = original.flatMap { _ in saved?.cleanup } ?? MarkImageAdjustments(image: original ?? image)
         prepared = image
         self.page = page
         self.saved = saved
@@ -36,12 +36,13 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func run(pageNumber: Int, saveToLibrary: ((PDFMark) throws -> Bool)? = nil) -> PDFMark? {
+    func run(pageNumber: Int, saveToLibrary: ((PDFMark, MarkImageAdjustments) throws -> Bool)? = nil) -> PDFMark? {
         let alert = NSAlert()
         alert.messageText = "Place a Signature or Stamp"
         alert.informativeText = "Click the preview or enter a position on page \(pageNumber). Editing a PDF can invalidate its existing digital signatures."
-        kind.addItems(withTitles: ["Signature", "Stamp"])
+        kind.addItems(withTitles: SavedMark.kinds)
         kind.setAccessibilityLabel("Mark type")
+        removePaper.state = adjustments.removeWhite ? .on : .off
         if let saved {
             kind.selectItem(withTitle: saved.kind)
             width.stringValue = String(saved.widthMM)
@@ -71,7 +72,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
             if let mark = currentMark(), (try? mark.placement(on: page)) != nil {
                 if response == .alertFirstButtonReturn { return mark }
                 do {
-                    if try saveToLibrary?(mark) == true {
+                    if try saveToLibrary?(mark, adjustments) == true {
                         alert.informativeText = "Saved to the marks library. Choose a position to save a marked PDF."
                     }
                 } catch {

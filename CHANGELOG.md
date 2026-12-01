@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.57-m7 - 2026-12-01
+
+- Preserve original imported image bytes and cleanup settings for new library marks. Reopen a saved mark in Crop & Clean, add notes, and classify marks as Signature, Stamp, Initials, or Other. Existing library marks still reopen from their prepared images.
+
 ## 0.1.57-m6 - 2026-12-01
 
 - Crop imported mark images by dragging on the original or entering pixel bounds. Deskew and adjust black and white levels with a live cleaned preview on white or paper backgrounds.

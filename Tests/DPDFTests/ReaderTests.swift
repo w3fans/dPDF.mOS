@@ -820,6 +820,7 @@ final class ReaderTests: XCTestCase {
         let reopened = MarkLibrary(root: storage)
         let entry = try XCTUnwrap(reopened.entries().first)
         XCTAssertEqual(entry.id, saved.id)
+        XCTAssertNil(try reopened.original(for: entry))
         let storedImage = try reopened.image(for: entry)
         let page = try XCTUnwrap(original.document.page(at: 1))
         let panel = MarkPlacementPanel(image: try storedImage.decodedImage(), page: page, saved: entry)
@@ -870,6 +871,49 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(annotation.hasAppearanceStream)
         XCTAssertEqual(annotation.bounds.height, 37.5 * 72 / 25.4, accuracy: 0.01)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
+    func testSavedMarkKeepsOriginalBytesAndReopensCleanupSettings() throws {
+        let directory = try TestDirectory()
+        let url = directory.file("original.jpg")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 60, height: 40))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
+        try jpeg.write(to: url)
+        let imported = try ImagePageSource(url: url)
+        let image = try imported.decodedImage()
+        var adjustments = MarkImageAdjustments(image: image)
+        adjustments.crop = CGRect(x: 10, y: 5, width: 25, height: 20)
+        adjustments.deskew = -4
+        adjustments.removeWhite = true
+        adjustments.white = 230
+        adjustments.black = 18
+        let mark = PDFMark(image: try XCTUnwrap(adjustments.render(image)), label: "Initials", widthMM: 29,
+                           opacity: 0.75, center: CGPoint(x: 0.5, y: 0.5))
+        let storage = directory.file("Library")
+        let library = MarkLibrary(root: storage)
+        let saved = try library.save(mark, name: "Synthetic initials", notes: "Fixture notes",
+                                     original: (imported.bytes, adjustments))
+        // A saved mark must be independent of the import path.
+        try Data().write(to: url)
+        let reopened = MarkLibrary(root: storage)
+        let entry = try XCTUnwrap(reopened.entries().first)
+        XCTAssertEqual(entry.id, saved.id)
+        XCTAssertEqual(entry.kind, "Initials")
+        XCTAssertEqual(entry.notes, "Fixture notes")
+        XCTAssertEqual(entry.cleanup, adjustments)
+        let archived = try XCTUnwrap(reopened.original(for: entry))
+        XCTAssertEqual(archived.bytes, jpeg)
+        let source = try ImagePageSource.decodePastedImage(archived.bytes)
+        let regenerated = try XCTUnwrap(entry.cleanup?.render(source))
+        let prepared = try reopened.image(for: entry).decodedImage()
+        XCTAssertEqual(regenerated.width, prepared.width)
+        XCTAssertEqual(regenerated.height, prepared.height)
+        XCTAssertGreaterThan(source.width, prepared.width)
     }
 
     func testHighBitDepthMarkExportsACompletePDFImageStream() throws {

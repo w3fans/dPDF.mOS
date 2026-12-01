@@ -2,6 +2,14 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
+private struct MarkPlacementInput {
+    let prepared: CGImage
+    let archived: CGImage?
+    let originalBytes: Data?
+    let sources: [PDFSource]
+    let saved: SavedMark?
+}
+
 final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let window = ReaderWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
@@ -456,7 +464,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
                 if let data = clipboard.data(forType: type),
                    let image = try? ImagePageSource.decodePastedImage(data) {
-                    return (image, [], nil)
+                    return MarkPlacementInput(prepared: image, archived: nil, originalBytes: data, sources: [], saved: nil)
                 }
             }
             throw PDFMarkError.invalidClipboard
@@ -493,36 +501,56 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                   entries.indices.contains(picker.indexOfSelectedItem) else { return nil }
             let saved = entries[picker.indexOfSelectedItem]
             let image = try library.image(for: saved)
-            return (try image.decodedImage(), [image.source], saved)
+            let original = try library.original(for: saved)
+            let archived = try original.map { try ImagePageSource.decodePastedImage($0.bytes) }
+            return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: 8192), archived: archived,
+                                      originalBytes: original?.bytes,
+                                      sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)
         }
     }
 
-    private func importMarkImage() throws -> (CGImage, [PDFSource], SavedMark?)? {
+    private func importMarkImage() throws -> MarkPlacementInput? {
         let input = NSOpenPanel()
         input.title = "Choose a Signature or Stamp Image"
         input.allowedContentTypes = [.png, .jpeg]
         guard input.runModal() == .OK, let imageURL = input.url else { return nil }
         let image = try ImagePageSource(url: imageURL)
-        return (try image.decodedImage(), [image.source], nil)
+        return MarkPlacementInput(prepared: try image.decodedImage(), archived: nil, originalBytes: image.bytes,
+                                  sources: [image.source], saved: nil)
     }
 
-    private func saveMarkToLibrary(_ mark: PDFMark) throws -> Bool {
+    private func saveMarkToLibrary(_ mark: PDFMark, adjustments: MarkImageAdjustments,
+                                   input: MarkPlacementInput) throws -> Bool {
         let alert = NSAlert()
         alert.messageText = "Save Mark to Library"
-        alert.informativeText = "Enter a name for this \(mark.label.lowercased())."
+        alert.informativeText = "Give this mark a name. You can also add notes."
         let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
         name.setAccessibilityLabel("Mark name")
-        alert.accessoryView = name
+        name.stringValue = input.saved?.name ?? ""
+        let notes = NSTextField(frame: name.frame)
+        notes.setAccessibilityLabel("Mark notes")
+        notes.stringValue = input.saved?.notes ?? ""
+        for field in [name, notes] {
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        }
+        let fields = NSStackView(views: [NSTextField(labelWithString: "Name"), name,
+                                         NSTextField(labelWithString: "Notes"), notes])
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 6
+        fields.frame.size = fields.fittingSize
+        alert.accessoryView = fields
         alert.window.initialFirstResponder = name
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
         let library = try markLibrary ?? MarkLibrary.local()
-        try library.save(mark, name: name.stringValue)
+        let original = input.originalBytes.map { ($0, adjustments) }
+        try library.save(mark, name: name.stringValue, notes: notes.stringValue, original: original)
         return true
     }
 
-    private func runMarkPlacement(load: () throws -> (CGImage, [PDFSource], SavedMark?)?) {
+    private func runMarkPlacement(load: () throws -> MarkPlacementInput?) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         modalInProgress = true
         defer { modalInProgress = false }
@@ -532,16 +560,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let document = try opened.documentForEditing()
             guard document.allowsCommenting else { throw PDFMarkError.restricted }
             guard let page = document.page(at: pageNumber - 1) else { throw PDFMarkError.invalidPlacement }
-            guard let (image, imageSources, saved) = try load() else { return }
-            let placement = MarkPlacementPanel(image: image, page: page, saved: saved)
-            guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: saveMarkToLibrary) else { return }
+            guard let input = try load() else { return }
+            let placement = MarkPlacementPanel(image: input.prepared, page: page, saved: input.saved,
+                                               original: input.archived)
+            guard let mark = placement.run(pageNumber: pageNumber, saveToLibrary: { mark, settings in
+                try self.saveMarkToLibrary(mark, adjustments: settings, input: input)
+            }) else { return }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.directoryURL = opened.url.deletingLastPathComponent()
             panel.nameFieldStringValue = opened.url.deletingPathExtension().lastPathComponent + " marked.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             try mark.write(opened, page: pageNumber - 1, to: destination,
-                           protecting: tabs.map { $0.opened.source } + imageSources)
+                           protecting: tabs.map { $0.opened.source } + input.sources)
             openFiles([destination])
             self.active?.go(to: pageNumber)
         } catch {

@@ -8,9 +8,13 @@ struct SavedMark: Codable {
     let kind: String
     let widthMM: Double
     let opacity: Double
+    let notes: String?
+    let cleanup: MarkImageAdjustments?
+
+    static let kinds = ["Signature", "Stamp", "Initials", "Other"]
 
     var isValid: Bool {
-        !name.isEmpty && name.count <= 80 && ["Signature", "Stamp"].contains(kind)
+        !name.isEmpty && name.count <= 80 && Self.kinds.contains(kind)
             && widthMM.isFinite && widthMM > 0 && (0.01...1).contains(opacity)
     }
 }
@@ -36,9 +40,11 @@ struct MarkLibrary {
     }
 
     @discardableResult
-    func save(_ mark: PDFMark, name: String) throws -> SavedMark {
+    func save(_ mark: PDFMark, name: String, notes: String? = nil,
+              original: (Data, MarkImageAdjustments)? = nil) throws -> SavedMark {
         let entry = SavedMark(id: UUID(), name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                              kind: mark.label, widthMM: mark.widthMM, opacity: mark.opacity)
+                              kind: mark.label, widthMM: mark.widthMM, opacity: mark.opacity,
+                              notes: notes, cleanup: original?.1)
         guard entry.isValid else { throw MarkLibraryError.invalidName }
         try files.createDirectory(at: root, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -55,17 +61,30 @@ struct MarkLibrary {
         CGImageDestinationAddImage(output, mark.image, nil)
         guard CGImageDestinationFinalize(output) else { throw MarkLibraryError.unavailable }
         _ = try ImagePageSource(url: image)
+        if let (bytes, _) = original {
+            try bytes.write(to: staging.appendingPathComponent("original.image"))
+        }
         let metadata = try PropertyListEncoder().encode(entry)
+        guard metadata.count <= Self.metadataLimit else { throw MarkLibraryError.longNotes }
         try metadata.write(to: staging.appendingPathComponent("mark.plist"))
         try files.moveItem(at: staging, to: directory(for: entry))
         return entry
     }
 
     func image(for mark: SavedMark) throws -> ImagePageSource {
+        try imageSource(named: "image.png", for: mark)
+    }
+
+    func original(for mark: SavedMark) throws -> ImagePageSource? {
+        guard mark.cleanup != nil else { return nil }
+        return try imageSource(named: "original.image", for: mark)
+    }
+
+    private func imageSource(named name: String, for mark: SavedMark) throws -> ImagePageSource {
         try checkPrivateDirectory(root)
         let folder = directory(for: mark)
         try checkPrivateDirectory(folder)
-        let url = folder.appendingPathComponent("image.png")
+        let url = folder.appendingPathComponent(name)
         guard try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeRegular else {
             throw MarkLibraryError.unavailable
         }
@@ -99,21 +118,25 @@ struct MarkLibrary {
         let url = directory.appendingPathComponent("mark.plist")
         let attributes = try files.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber, size.intValue <= 4096 else {
+              let size = attributes[.size] as? NSNumber, size.intValue <= Self.metadataLimit else {
             throw MarkLibraryError.unavailable
         }
         return try Data(contentsOf: url)
     }
+
+    private static let metadataLimit = 64 * 1024
 }
 
 enum MarkLibraryError: LocalizedError {
     case invalidName
     case unavailable
+    case longNotes
 
     var errorDescription: String? {
         switch self {
         case .invalidName: return "Enter a name from 1 to 80 characters."
         case .unavailable: return "The private marks library is unavailable."
+        case .longNotes: return "Shorten the notes and try saving the mark again."
         }
     }
 }
