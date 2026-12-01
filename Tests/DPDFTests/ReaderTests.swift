@@ -1196,6 +1196,40 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    func testPageEditPreparesAwayFromReaderAndProtectsLateOpenedDestination() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let neighbor = directory.file("neighbor.pdf")
+        let source = fixture(pages: 3)
+        let neighborBytes = fixture(pages: 4)
+        try source.write(to: input)
+        try neighborBytes.write(to: neighbor)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: qpdfTool())
+        let edit = PageEdit(mode: .extract, pages: "2", sourcePages: "", inputs: [])
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        let tab = try workspace.addTab(opened)
+        let staged = try edit.stage(opened, to: neighbor, protecting: [])
+        workspace.openFiles([neighbor])
+        XCTAssertThrowsError(try staged.publish(protecting: workspace.tabs.map { $0.opened.source }))
+        XCTAssertEqual(try Data(contentsOf: neighbor), neighborBytes)
+        XCTAssertNil(tab.savedCopy)
+
+        let output = directory.file("edited.pdf")
+        workspace.writeEditedCopy(of: tab, edit: edit, to: output)
+        XCTAssertNil(tab.savedCopy)
+        let deadline = Date().addingTimeInterval(6)
+        while tab.savedCopy == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(tab.savedCopy, output)
+        XCTAssertEqual(workspace.active?.opened.url, output)
+        XCTAssertEqual(workspace.active?.opened.document.pageCount, 1)
+        XCTAssertTrue(workspace.active?.opened.document.string?.contains("clause 2") == true)
+        XCTAssertEqual(try Data(contentsOf: input), source)
+    }
+
     func testQPDFPageAssemblyPreservesRawStreamsAndCatalogAcrossPageOperations() throws {
         let directory = try TestDirectory()
         let path = directory.file("source.pdf")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m6 - 2026-12-01
+
+- Assemble edited PDFs in the background and recheck open source files before publishing the copy.
+
 ## 0.1.59-m5 - 2026-12-01
 
 - Preserve original streams when replacing a page through qpdf. Bookmarks to the replaced page now follow its replacement.

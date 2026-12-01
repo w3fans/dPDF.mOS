@@ -7,8 +7,8 @@ enum PageAssembly {
         let pages: [Int]
     }
 
-    static func write(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
-                      tool: URL, to destination: URL, protecting protected: [PDFSource]) throws {
+    static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
+                      tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("dpdf-assembly-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -42,7 +42,7 @@ enum PageAssembly {
         guard let document = PDFDocument(data: data), count > 0, document.pageCount == count, !document.isEncrypted else {
             throw PageEditError.assemblyFailed
         }
-        try PDFSource.write(data, to: destination, protecting: protected)
+        return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
     private static func range(_ pages: [Int]) -> String {

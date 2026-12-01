@@ -610,10 +610,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             panel.nameFieldStringValue = original.url.deletingPathExtension().lastPathComponent + " edited.pdf"
             guard panel.runModal() == .OK, let destination = panel.url else { return }
             let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: incoming.stringValue, inputs: inputs)
-            try edit.write(original, to: destination, protecting: tabs.map { $0.opened.source },
-                           allowUnencryptedOutput: original.document.isEncrypted)
-            active.savedCopy = destination
-            openFiles([destination])
+            writeEditedCopy(of: active, edit: edit, to: destination,
+                            allowUnencryptedOutput: original.document.isEncrypted)
         } catch {
             presentError("Could not edit pages", error: error)
         }
@@ -1186,10 +1184,25 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func writeCopy(of tab: ReaderTab, to url: URL) {
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
+        publishCopy(of: tab, to: url, reopen: false) {
+            try opened.stageCopy(to: url, protecting: protected)
+        }
+    }
+
+    func writeEditedCopy(of tab: ReaderTab, edit: PageEdit, to url: URL, allowUnencryptedOutput: Bool = false) {
+        let opened = tab.opened
+        let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
+        publishCopy(of: tab, to: url, reopen: true) {
+            try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput)
+        }
+    }
+
+    private func publishCopy(of tab: ReaderTab, to url: URL, reopen: Bool,
+                             prepare: @escaping () throws -> PDFStagedWrite) {
         activeSaves += 1
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try opened.stageCopy(to: url, protecting: protected) }
+            let result = Result { try prepare() }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 activeSaves -= 1
@@ -1197,6 +1210,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 do {
                     try result.get().publish(protecting: tabs.map { $0.opened.source })
                     tab.savedCopy = url
+                    if reopen { openFiles([url]) }
                 } catch {
                     presentError("Could not save \(url.lastPathComponent)", error: error)
                 }

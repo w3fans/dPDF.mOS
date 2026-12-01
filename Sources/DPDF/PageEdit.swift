@@ -61,6 +61,12 @@ struct PageEdit {
 
     func write(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
                allowUnencryptedOutput: Bool = false) throws {
+        try stage(source, to: destination, protecting: additional, allowUnencryptedOutput: allowUnencryptedOutput)
+            .publish(protecting: [])
+    }
+
+    func stage(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
+               allowUnencryptedOutput: Bool = false) throws -> PDFStagedWrite {
         let protected = [source.source] + inputs.map(\.source) + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput)
@@ -75,7 +81,7 @@ struct PageEdit {
             let retained = mode == .extract ? selected : mode == .remove ? all.subtracting(selected) : all
             guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
             if let assembler {
-                return try PageAssembly.write(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
+                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
                                               rotations: mode == .rotate ? selected : [], tool: assembler,
                                               to: destination, protecting: protected)
             }
@@ -92,7 +98,7 @@ struct PageEdit {
         case .reorder:
             let order = try Self.pageOrder(pages, count: count)
             if let assembler {
-                return try PageAssembly.write(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
+                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
                                               tool: assembler, to: destination, protecting: protected)
             }
             var originals = Array(0..<count)
@@ -159,7 +165,7 @@ struct PageEdit {
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
                 let replacement = mode == .replace && (document.outlineRoot?.numberOfChildren ?? 0) > 0
                     ? insertionStart : nil
-                return try PageAssembly.write(sources: inputSnapshots, selections: selection, replacement: replacement, tool: assembler,
+                return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement, tool: assembler,
                                               to: destination, protecting: protected)
             }
             if mode == .replace { document.removePage(at: insertion) }
@@ -169,7 +175,7 @@ struct PageEdit {
               let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
             throw PageEditError.outputUnavailable
         }
-        try PDFSource.write(bytes, to: destination, protecting: protected)
+        return try PDFSource.stage(bytes, to: destination, protecting: protected)
     }
 }
 
