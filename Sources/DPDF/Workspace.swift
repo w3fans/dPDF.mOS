@@ -862,7 +862,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     func armMarkPlacement(_ mark: PDFMark, in tab: ReaderTab, protecting sources: [PDFSource],
                           saved: SavedMark? = nil) throws {
         let source = try tab.opened.documentForAnnotationPreview()
-        tab.view.armPageClick { [weak self, weak tab] page, point in
+        tab.view.armPageClick(isMark: true) { [weak self, weak tab] page, point in
             guard let self, let tab, active === tab else { return }
             pageGestureHint.superview?.isHidden = true
             guard !modalInProgress, activeSaves == 0 else { return }
@@ -1441,37 +1441,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func revealSavedFile() {
-        guard let url = active?.opened.url else { return }
+        guard let url = savedFileForHandoff(title: "Show in Finder", verb: "Reveal") else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     @objc func sharePDF() {
-        guard let tab = active, let button = shareButton, !modalInProgress, activeSaves == 0 else { return }
-        var target = tab.opened.url
-        if let copy = tab.savedCopy {
-            let alert = NSAlert()
-            alert.messageText = "Share PDF"
-            alert.informativeText = copy.lastPathComponent
-            alert.addButton(withTitle: "Share Saved Copy")
-            alert.addButton(withTitle: "Share Original File")
-            alert.addButton(withTitle: "Cancel")
-            modalInProgress = true
-            let result = alert.runModal()
-            modalInProgress = false
-            if result == .alertFirstButtonReturn {
-                target = copy
-            } else if result != .alertSecondButtonReturn {
-                return
-            }
-        }
-        guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              FileManager.default.isReadableFile(atPath: target.path) else {
-            let alert = NSAlert()
-            alert.messageText = "PDF Unavailable"
-            alert.informativeText = "Save a new copy or reopen the file before sharing."
-            alert.runModal()
-            return
-        }
+        guard let button = shareButton, let target = savedFileForHandoff(title: "Share PDF", verb: "Share") else { return }
         if let offerShare {
             offerShare(target)
         } else {
@@ -1483,10 +1458,47 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func copySavedFilePath() {
-        guard let url = active?.opened.url else { return }
+        guard let url = savedFileForHandoff(title: "Copy PDF Path", verb: "Copy Path to") else { return }
         let clipboard = NSPasteboard.general
         clipboard.clearContents()
         clipboard.setString(url.path, forType: .string)
+    }
+
+    private func savedFileForHandoff(title: String, verb: String) -> URL? {
+        guard let tab = active, !modalInProgress, activeSaves == 0 else { return nil }
+        modalInProgress = true
+        defer { modalInProgress = false }
+        if tab.hasReviewDraft || !tab.marks.isEmpty || tab.view.hasPendingMarkPlacement {
+            let alert = NSAlert()
+            alert.messageText = "Save a Copy Before Sharing"
+            alert.informativeText = "Finish or cancel any pending placement, then save the PDF with your edits."
+            alert.runModal()
+            return nil
+        }
+        var target = tab.opened.url
+        if let copy = tab.savedCopy {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = copy.lastPathComponent
+            alert.addButton(withTitle: "\(verb) Saved Copy")
+            alert.addButton(withTitle: "\(verb) Original File")
+            alert.addButton(withTitle: "Cancel")
+            let result = alert.runModal()
+            if result == .alertFirstButtonReturn {
+                target = copy
+            } else if result != .alertSecondButtonReturn {
+                return nil
+            }
+        }
+        guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isReadableFile(atPath: target.path) else {
+            let alert = NSAlert()
+            alert.messageText = "PDF Unavailable"
+            alert.informativeText = "Save a new copy or reopen the file before sharing."
+            alert.runModal()
+            return nil
+        }
+        return target
     }
 
     func writeCopy(of tab: ReaderTab, to url: URL) {
@@ -1751,7 +1763,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
         case #selector(removeLastMark), #selector(editDraftMarks):
             return !modalInProgress && active?.marks.isEmpty == false
-        case #selector(savePanel), #selector(sharePDF), #selector(printDocument), #selector(quickPrintDocument),
+        case #selector(savePanel), #selector(sharePDF), #selector(revealSavedFile), #selector(copySavedFilePath),
+             #selector(printDocument), #selector(quickPrintDocument),
              #selector(editPages), #selector(placeMark),
              #selector(pasteMark), #selector(placeSavedMark):
             return active != nil && activeSaves == 0 && !modalInProgress

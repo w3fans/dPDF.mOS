@@ -628,6 +628,58 @@ final class ReaderTests: XCTestCase {
         XCTAssertNil(workspace.active?.savedCopy)
     }
 
+    func testShareRequiresSavingPendingAndPlacedEdits() throws {
+        let directory = try TestDirectory()
+        let path = directory.file("original.pdf")
+        let bytes = fixture(pages: 1)
+        try bytes.write(to: path)
+        let workspace = Workspace()
+        workspace.openFiles([path])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        var offers: [URL] = []
+        workspace.offerShare = { offers.append($0) }
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 30, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29, opacity: 1,
+                           center: CGPoint(x: 0.6, y: 0.4))
+
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        func assertRefusal() {
+            let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                defer { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+                guard let content = NSApp.modalWindow?.contentView else { return XCTFail("Expected a save prompt") }
+                XCTAssertTrue(views(in: content).compactMap { $0 as? NSTextField }
+                    .contains { $0.stringValue == "Save a Copy Before Sharing" })
+            }
+            RunLoop.main.add(timer, forMode: .modalPanel)
+            defer { timer.invalidate() }
+            workspace.sharePDF()
+            XCTAssertFalse(timer.isValid)
+            XCTAssertTrue(offers.isEmpty)
+        }
+
+        try workspace.armMarkPlacement(mark, in: tab, protecting: [])
+        assertRefusal()
+        XCTAssertTrue(tab.view.hasPendingMarkPlacement)
+        XCTAssertTrue(workspace.cancelPageGesture())
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        assertRefusal()
+        XCTAssertEqual(tab.marks.count, 1)
+        tab.clearMarks()
+        let review = try tab.review.get()
+        try review.addRemark(kind: .note, text: "Draft note", rectangle: CGRect(x: 120, y: 430, width: 40, height: 20),
+                             on: page, to: tab.view)
+        assertRefusal()
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Draft note"])
+        workspace.undoReviewEdit()
+        workspace.sharePDF()
+        XCTAssertEqual(offers, [path])
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+    }
+
     func testNativePrintEngineWritesSelectedPageToPDF() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

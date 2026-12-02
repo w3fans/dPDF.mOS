@@ -379,6 +379,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         }
         let action: Action
         let isTemporary: Bool
+        var isMark = false
         var start: (PDFPage, CGPoint)?
     }
 
@@ -394,6 +395,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
     private weak var trackingOverlay: DraftPageOverlay?
     private var pageGesture: PageGesture?
+    var hasPendingMarkPlacement: Bool { pageGesture?.isMark == true }
     private var gestureOutline: CALayer?
     private weak var rectangularSelection: PDFSelection?
     override var acceptsFirstResponder: Bool { true }
@@ -415,9 +417,9 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         }
     }
 
-    func armPageClick(_ action: @escaping (PDFPage, CGPoint) -> Void) {
+    func armPageClick(isMark: Bool = false, _ action: @escaping (PDFPage, CGPoint) -> Void) {
         cancelPageGesture()
-        pageGesture = PageGesture(action: .click(action), isTemporary: false)
+        pageGesture = PageGesture(action: .click(action), isTemporary: false, isMark: isMark)
     }
 
     func armTextSelection(completion: @escaping () -> Void) {

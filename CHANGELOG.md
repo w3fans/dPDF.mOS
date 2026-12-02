@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m38 - 2026-12-02
+
+- Require a saved copy before sharing drafts or pending marks. Share PDF, Show in Finder, and Copy File Path offer the original file and the latest saved copy.
+
 ## 0.1.59-m37 - 2026-12-02
 
 - Account for AppKit button alignment insets so the Pages sidebar keeps the full Edit Pages button inside its row.
