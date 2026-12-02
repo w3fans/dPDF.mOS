@@ -239,11 +239,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let editPages = button("Edit Pages…", action: #selector(editPages), needsDocument: true)
         editPages.translatesAutoresizingMaskIntoConstraints = false
         pageActions.addSubview(editPages)
+        // AppKit aligns the bezel rather than the full frame on some macOS versions.
+        let insets = editPages.alignmentRectInsets
         NSLayoutConstraint.activate([
-            editPages.leadingAnchor.constraint(equalTo: pageActions.leadingAnchor, constant: 12),
-            editPages.trailingAnchor.constraint(lessThanOrEqualTo: pageActions.trailingAnchor, constant: -12),
-            editPages.topAnchor.constraint(equalTo: pageActions.topAnchor, constant: 6),
-            editPages.bottomAnchor.constraint(equalTo: pageActions.bottomAnchor, constant: -6),
+            editPages.leadingAnchor.constraint(equalTo: pageActions.leadingAnchor, constant: max(12, insets.left)),
+            editPages.trailingAnchor.constraint(lessThanOrEqualTo: pageActions.trailingAnchor, constant: -max(12, insets.right)),
+            editPages.topAnchor.constraint(equalTo: pageActions.topAnchor, constant: 6 + max(0, insets.top)),
+            editPages.bottomAnchor.constraint(equalTo: pageActions.bottomAnchor, constant: -6 - max(0, insets.bottom)),
         ])
         addRow(pageActions, to: sidebar)
 

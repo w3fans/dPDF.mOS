@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m37 - 2026-12-02
+
+- Account for AppKit button alignment insets so the Pages sidebar keeps the full Edit Pages button inside its row.
+
 ## 0.1.59-m36 - 2026-12-02
 
 - Find qpdf in configured, bundled, PATH, and Homebrew installations. Use the same page rotation option with qpdf 11 and 12.
