@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m40 - 2026-12-02
+
+- Show the current page, layout, zoom, and review context in the window status bar. Long revision labels truncate within the status bar and remain available in the tooltip.
+
 ## 0.1.59-m39 - 2026-12-02
 
 - Escape dismisses Find, clears the page text selection, and discards unfinished page-number and zoom input. Submitted search results remain in their tab.

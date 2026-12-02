@@ -198,6 +198,41 @@ final class ReviewRevisions {
         return CGPDFDictionaryGetObject(catalog, key, &value)
     }
 
+    var statusSummary: String {
+        Self.statusSummary(visible: state.visible, label: revisions.first { $0.id == state.current }?.label)
+    }
+
+    static func savedStatusSummary(in document: PDFDocument) -> String? {
+        guard let catalog = document.documentRef?.catalog, let bytes = try? catalogBytes(catalog),
+              let metadata = try? decodeMetadata(bytes) else { return nil }
+        return statusSummary(visible: metadata.visible, label: metadata.revisions.first { $0.id == metadata.current }?.label)
+    }
+
+    private static func statusSummary(visible: Bool, label: String?) -> String {
+        let remarks = visible ? "Remarks on" : "Remarks off"
+        return label.map { remarks + " · " + $0 } ?? remarks
+    }
+
+    private static func catalogBytes(_ catalog: CGPDFDictionaryRef) throws -> Data {
+        var string: CGPDFStringRef?
+        guard CGPDFDictionaryGetString(catalog, key, &string), let string,
+              CGPDFStringGetLength(string) <= 2 * 1024 * 1024,
+              let text = CGPDFStringCopyTextString(string) as String?, text.utf8.count <= 1024 * 1024 else {
+            throw ReviewError.invalid
+        }
+        return Data(text.utf8)
+    }
+
+    private static func decodeMetadata(_ bytes: Data) throws -> Metadata {
+        do {
+            let metadata = try JSONDecoder().decode(Metadata.self, from: bytes)
+            try metadata.validate(pageCount: 100_000)
+            return metadata
+        } catch {
+            throw ReviewError.invalid
+        }
+    }
+
     init(document: PDFDocument, requireVerifiedThreads: Bool = false, newWorkspace: UUID? = nil,
          presentationUnits: [CGFloat] = [], checkCancellation: () throws -> Void = {}) throws {
         self.presentationUnits = presentationUnits
@@ -209,21 +244,9 @@ final class ReviewRevisions {
                  "filter":"all","revisions":[{"id":1,"label":"Revision 1"}],"remarks":[]}
                 """.utf8)
         } else {
-            var string: CGPDFStringRef?
-            guard CGPDFDictionaryGetString(catalog, Self.key, &string), let string,
-                  CGPDFStringGetLength(string) <= 2 * 1024 * 1024,
-                  let text = CGPDFStringCopyTextString(string) as String?, text.utf8.count <= 1024 * 1024 else {
-                throw ReviewError.invalid
-            }
-            bytes = Data(text.utf8)
+            bytes = try Self.catalogBytes(catalog)
         }
-        let metadata: Metadata
-        do {
-            metadata = try JSONDecoder().decode(Metadata.self, from: bytes)
-            try metadata.validate(pageCount: 100_000)
-        } catch {
-            throw ReviewError.invalid
-        }
+        let metadata = try Self.decodeMetadata(bytes)
         let prefix = "dpdf-review:\(metadata.workspace):"
         let byName = Dictionary(uniqueKeysWithValues: metadata.remarks.map { ("\(prefix)\($0.id)", $0) })
         var seen = Set<String>()

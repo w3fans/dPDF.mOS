@@ -56,6 +56,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let markEditBar = MarkEditBar(frame: .zero)
     let searchField = NSSearchField()
     private let searchStatus = NSTextField(labelWithString: "")
+    private let readerStatus = NSTextField(labelWithString: "")
+    private let reviewStatus = NSTextField(labelWithString: "")
+    private let activityStatus = NSTextField(labelWithString: "Working…")
+    private let statusBar = NSStackView()
     let pageField = NSTextField()
     private let pageTotal = NSTextField(labelWithString: "")
     let zoomField = NSTextField()
@@ -201,6 +205,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             height.priority = .defaultHigh
             height.isActive = true
         }
+        configureStatusBar()
 
         empty.registerForDraggedTypes([.fileURL])
         empty.didDropFiles = { [weak self] in self?.openFiles($0) }
@@ -219,6 +224,27 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             prompt.centerYAnchor.constraint(equalTo: empty.centerYAnchor)
         ])
         pin(empty, inside: canvas)
+    }
+
+    private func configureStatusBar() {
+        readerStatus.setAccessibilityLabel("Reader status")
+        reviewStatus.setAccessibilityLabel("Review status")
+        readerStatus.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reviewStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for label in [readerStatus, reviewStatus, activityStatus] {
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+        }
+        configureRow(statusBar, items: [activityStatus, spacer(), readerStatus, reviewStatus])
+        statusBar.edgeInsets = NSEdgeInsets(top: 3, left: 12, bottom: 3, right: 12)
+        separator(in: root)
+        root.addArrangedSubview(statusBar)
+        statusBar.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        let insets = reviewStatus.alignmentRectInsets
+        let horizontalInsets = max(0, insets.left) + max(0, insets.right)
+        reviewStatus.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, multiplier: 0.45,
+                                            constant: -horizontalInsets).isActive = true
     }
 
     private func configureSidebar() {
@@ -359,6 +385,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             if self.active === tab {
                 self.refreshReviewSidebar()
                 self.refreshMarkEditBar()
+                self.refreshReaderStatus()
             }
         }
         tab.search.didUpdate = { [weak self, weak tab] selection in
@@ -1659,6 +1686,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         preferredLayout = layout
         preferences?.set(layout.rawValue, forKey: "ReaderLayout")
         active?.setLayout(layout)
+        refreshPageAndScale()
     }
 
     @objc func changeAppearance(_ sender: NSMenuItem) {
@@ -1688,6 +1716,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         outlineScroll.isHidden = selector.selectedSegment != 1
         reviewSidebar.isHidden = selector.selectedSegment != 2
         refreshReviewSidebar()
+        refreshReaderStatus()
     }
 
     private func refreshReviewSidebar() {
@@ -1744,6 +1773,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if zoomField.currentEditor() == nil {
             zoomField.stringValue = active.map { "\(Int(($0.zoomFactor * 100).rounded()))%" } ?? ""
         }
+        refreshReaderStatus()
+    }
+
+    private func refreshReaderStatus() {
+        statusBar.isHidden = active == nil
+        activityStatus.isHidden = activeSaves == 0
+        guard let tab = active else { return }
+        let layout = Self.layoutModes.firstIndex(of: tab.view.displayMode) ?? 1
+        let layoutName = layoutMenu.item(at: layout)?.title ?? "Continuous"
+        let zoom = Int((tab.zoomFactor * 100).rounded())
+        readerStatus.stringValue = "Page \(tab.pageNumber) of \(tab.opened.document.pageCount) · \(layoutName) · \(zoom)%"
+        let context = tab.reviewStatus
+        reviewStatus.stringValue = context ?? ""
+        reviewStatus.isHidden = context == nil
+        reviewStatus.toolTip = context
     }
 
     private func refreshFind() {

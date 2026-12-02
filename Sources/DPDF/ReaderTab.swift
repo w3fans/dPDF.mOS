@@ -41,6 +41,11 @@ final class ReaderTab {
         return review
     }
     private(set) var reviewWasOpened = false
+    private lazy var savedReviewStatus = ReviewRevisions.savedStatusSummary(in: opened.document)
+    var reviewStatus: String? {
+        if reviewWasOpened, hasReview { return try? review.get().statusSummary }
+        return savedReviewStatus
+    }
     var hasReviewDraft: Bool { reviewWasOpened && (try? review.get().hasDraft) == true }
     var hasReview: Bool { ReviewRevisions.hasMetadata(in: opened.document) || hasReviewDraft }
     private(set) var zoomMode: ZoomMode = .width

@@ -518,6 +518,57 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(selectedText.contains("Review clause 3:"))
     }
 
+    func testReaderStatusTracksPagesZoomLayoutAndSavedReview() throws {
+        let directory = try TestDirectory()
+        let reviewed = directory.file("review.pdf")
+        let plain = directory.file("plain.pdf")
+        let label = String(repeating: "W", count: 128)
+        let metadata = """
+            {"schema_version":2,"workspace":"d790ba9d-5414-4a2e-a004-55c338baabf1","current":1,
+             "visible":false,"filter":"current","revisions":[{"id":1,"label":"\(label)"}],"remarks":[]}
+            """
+        let bytes = fixture(pages: 3, reviewMetadata: metadata)
+        try bytes.write(to: reviewed)
+        try fixture(pages: 1).write(to: plain)
+        let workspace = Workspace()
+        workspace.openFiles([plain, reviewed])
+        defer { workspace.window.orderOut(nil) }
+        workspace.window.setContentSize(workspace.window.contentMinSize)
+        let tab = try XCTUnwrap(workspace.active)
+        let root = try XCTUnwrap(workspace.window.contentView)
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        func status(_ label: String) throws -> NSTextField {
+            try XCTUnwrap(views(in: root).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == label })
+        }
+        let reader = try status("Reader status")
+        let review = try status("Review status")
+        XCTAssertFalse(tab.reviewWasOpened)
+        XCTAssertEqual(review.stringValue, "Remarks off · \(label)")
+        XCTAssertEqual(review.toolTip, review.stringValue)
+        workspace.setReadingLayout(.singlePage)
+        tab.go(to: 2)
+        tab.setZoom(1.25)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(reader.stringValue, "Page 2 of 3 · Single page · 125%")
+        XCTAssertTrue(root.bounds.contains(root.convert(reader.bounds, from: reader)))
+        XCTAssertTrue(root.bounds.contains(root.convert(review.bounds, from: review)))
+        XCTAssertLessThanOrEqual(review.frame.width, root.bounds.width * 0.45)
+
+        let model = try tab.review.get()
+        try model.addRevision(label: "Second revision", to: tab.view)
+        var state = model.state
+        state.visible = true
+        model.apply(state, to: tab.view)
+        XCTAssertEqual(review.stringValue, "Remarks on · Second revision")
+        workspace.cycleTabs(1)
+        XCTAssertTrue(review.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(reader.stringValue.hasPrefix("Page 1 of 1 ·"))
+        workspace.cycleTabs(1)
+        XCTAssertEqual(reader.stringValue, "Page 2 of 3 · Single page · 125%")
+        XCTAssertEqual(review.stringValue, "Remarks on · Second revision")
+        XCTAssertEqual(try Data(contentsOf: reviewed), bytes)
+    }
+
     func testEscapeDismissesFindAndDiscardsUnfinishedReaderEdits() throws {
         let directory = try TestDirectory()
         let original = try makeSharedPDF(in: directory, pages: 3)
