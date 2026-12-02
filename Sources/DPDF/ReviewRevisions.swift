@@ -77,7 +77,7 @@ final class ReviewRevisions {
         var annotationType: String { String(nativeType.rawValue.dropFirst()) }
     }
 
-    private struct Metadata: Decodable {
+    private struct Metadata: Codable {
         struct Remark: Codable, Equatable {
             let id: Int
             let page: Int
@@ -102,8 +102,8 @@ final class ReviewRevisions {
         let workspace: String
         let revisions: [Revision]
         let current: Int
-        let visible: Bool
-        let filter: ReviewFilter
+        var visible: Bool
+        var filter: ReviewFilter
         let remarks: [Remark]
 
         func validate(pageCount: Int) throws {
@@ -691,6 +691,103 @@ final class ReviewRevisions {
         return try PDFSource.stage(output, to: destination, protecting: protected)
     }
 
+    enum ExportMode: String {
+        case visible, current, clean
+    }
+
+    static func inspect(_ document: PDFDocument) throws -> Data? {
+        guard !document.isLocked else { throw PDFError.invalidDocument }
+        guard hasMetadata(in: document) else { return nil }
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true)
+        return try review.metadata(with: review.state, draft: Draft(), pageCount: document.pageCount, reconcile: true)
+    }
+
+    static func export(_ source: OpenedPDF, recipe: URL, mode: ExportMode, to destination: URL, tool: URL) throws -> Int {
+        let handle = try FileHandle(forReadingFrom: recipe)
+        defer { try? handle.close() }
+        let protected = [source.source, try PDFSource(url: recipe, descriptor: handle.fileDescriptor)]
+        try PDFSource.check(destination, against: protected)
+        let limit = 1024 * 1024
+        guard let bytes = try handle.read(upToCount: limit + 1), bytes.count <= limit else { throw ReviewError.invalid }
+        var model = try decodeMetadata(bytes)
+        guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(fields.keys).isSubset(of: ["schema_version", "workspace", "revisions", "current", "visible", "filter", "remarks"]),
+              let revisions = fields["revisions"] as? [[String: Any]],
+              revisions.allSatisfy({ Set($0.keys).isSubset(of: ["id", "label"]) }),
+              let remarks = fields["remarks"] as? [[String: Any]],
+              remarks.allSatisfy({
+                  guard let bounds = $0["bounds"] as? [String: Any] else { return false }
+                  return Set($0.keys).isSubset(of: ["id", "page", "revision", "kind", "bounds", "text"])
+                      && Set(bounds.keys).isSubset(of: ["x", "y", "width", "height"])
+              }) else { throw ReviewError.invalid }
+
+        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, requiresAssembly: false)
+        let document = snapshot.document
+        try model.validate(pageCount: document.pageCount)
+        if hasMetadata(in: document) {
+            guard let catalog = document.documentRef?.catalog else { throw ReviewError.invalid }
+            let original = try decodeMetadata(catalogBytes(catalog))
+            guard original.workspace == model.workspace else { throw ReviewError.workspaceMismatch }
+        }
+        if mode == .visible {
+            model.visible = true
+            model.filter = .all
+        }
+        let state = ReviewState(current: model.current, visible: model.visible, filter: model.filter)
+        let prefix = "dpdf-review:" + model.workspace + ":"
+        let labels = Dictionary(uniqueKeysWithValues: model.revisions.map { ($0.id, $0.label) })
+        let placements: [ReviewAssembly.ModelRemark] = mode == .clean ? [] : try model.remarks.map { remark in
+            guard let page = document.page(at: remark.page), let label = labels[remark.revision] else {
+                throw ReviewError.invalidRemark
+            }
+            let view = CGRect(x: remark.bounds.x, y: 1 - remark.bounds.y - remark.bounds.height,
+                              width: remark.bounds.width, height: remark.bounds.height)
+            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+            guard let raw = page.pageRef else { throw ReviewError.invalidRemark }
+            let transform = raw.getDrawingTransform(.cropBox, rect: unit, rotate: 0, preserveAspectRatio: false).inverted()
+            let rectangle = view.intersection(unit).applying(transform)
+            guard !rectangle.isEmpty, !rectangle.isInfinite else { throw ReviewError.invalidRemark }
+            return .init(page: remark.page, remark: .init(
+                kind: remark.kind.annotationType, name: prefix + String(remark.id), text: remark.text,
+                subject: label, flags: printFlags(0, visible: state.shows(remark.revision)), bounds: rectangle,
+                quad: ReviewGeometry(rectangle: rectangle, on: page).quad.map(\.pointValue)))
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let metadata = mode == .clean ? nil : try encoder.encode(model)
+        guard (metadata?.count ?? 0) <= limit else { throw ReviewError.invalid }
+        let updated = try ReviewAssembly.export(snapshot.bytes, pageCount: document.pageCount, changes: [:],
+                                                catalog: .replaceReview(metadata),
+                                                model: .init(prefix: prefix, remarks: placements), tool: tool).data
+        guard let result = PDFDocument(data: updated), result.pageCount == document.pageCount else {
+            throw ReviewError.verificationFailed(.document)
+        }
+        if let metadata {
+            guard let catalog = result.documentRef?.catalog, try catalogBytes(catalog) == metadata else {
+                throw ReviewError.verificationFailed(.catalog)
+            }
+            let reopened = try ReviewRevisions(document: result, requireVerifiedThreads: true)
+            let expected = Dictionary(uniqueKeysWithValues: model.remarks.map { ($0.id, $0) })
+            guard reopened.locations.count == expected.count,
+                  reopened.locations.allSatisfy({ location in
+                      guard let remark = expected[location.id] else { return false }
+                      return location.pageNumber == remark.page + 1 && location.revision == remark.revision
+                          && location.kind == remark.kind.annotationType && location.text == remark.text
+                  }),
+                  reopened.annotations.allSatisfy({ item in
+                      let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+                      return flags & (2 | 4 | 32) == printFlags(0, visible: state.shows(item.revision))
+                  }) else { throw ReviewError.verificationFailed(.remarks) }
+        } else {
+            guard !hasMetadata(in: result),
+                  try ReviewAnnotationGraph.owned(in: result, matching: { $0.hasPrefix(prefix) }).isEmpty else {
+                throw ReviewError.verificationFailed(.ownership)
+            }
+        }
+        try PDFSource.write(updated, to: destination, protecting: protected)
+        return result.pageCount
+    }
+
     static func writeCleanCopy(of source: OpenedPDF, to destination: URL,
                                protecting additional: [PDFSource], marks: [PlacedPDFMark] = [],
                                allowUnencryptedOutput: Bool = false) throws {
@@ -882,6 +979,7 @@ enum ReviewError: LocalizedError {
     case streamPreservationUnavailable
     case invalidRevision
     case invalidRemark
+    case workspaceMismatch
 
     var errorDescription: String? {
         switch self {
@@ -892,6 +990,7 @@ enum ReviewError: LocalizedError {
             return "Install qpdf to export a review copy with signatures or stamps while preserving the original page content."
         case .invalidRevision: return "Choose a unique revision label up to 128 bytes. A review can contain 64 revisions."
         case .invalidRemark: return "Place the remark inside the page. Notes require text, and remarks are limited to 4,096 bytes."
+        case .workspaceMismatch: return "Review workspace differs from the saved document. Inspect its saved review first."
         }
     }
 }

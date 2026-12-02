@@ -12,6 +12,7 @@ enum ReaderCommand {
         case render = "--render-page"
         case assemble = "--assemble"
         case overlay = "--overlay"
+        case review = "--review"
 
         var usage: String {
             switch self {
@@ -23,6 +24,7 @@ enum ReaderCommand {
             case .render: return rawValue + " PDF PAGE OUTPUT.ppm [WIDTH]"
             case .assemble: return rawValue + " OPERATION INPUT OUTPUT PAGES SOURCE_PAGES [SOURCE ...]"
             case .overlay: return rawValue + " INPUT PDF_OUTPUT PLACEMENTS.json"
+            case .review: return rawValue + " inspect INPUT | export INPUT OUTPUT MODEL visible|current|clean"
             }
         }
 
@@ -35,6 +37,7 @@ enum ReaderCommand {
             case .render: return 3...4
             case .assemble: return 5...Int.max
             case .overlay: return 3...3
+            case .review: return 2...5
             }
         }
     }
@@ -78,6 +81,9 @@ enum ReaderCommand {
             return
         case .overlay:
             try overlay(arguments)
+            return
+        case .review:
+            try review(arguments)
             return
         default:
             break
@@ -172,6 +178,30 @@ enum ReaderCommand {
             FileHandle.standardError.write(Data("Overlay placement can invalidate existing digital signatures in the edited copy.\n".utf8))
         }
         let count = try OverlayAssembly.write(source, recipe: recipe, to: destination, tool: tool)
+        print("saved_pages=\(count) output=\(destination.path)")
+    }
+
+    private static func review(_ arguments: [String]) throws {
+        if arguments[0] == "inspect", arguments.count == 2 {
+            let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[1]))
+            let data = try ReviewRevisions.inspect(source.document)
+            print(data.map { String(decoding: $0, as: UTF8.self) } ?? "null")
+            return
+        }
+        guard arguments[0] == "export", arguments.count == 5,
+              let mode = ReviewRevisions.ExportMode(rawValue: arguments[4]) else {
+            throw Failure(message: "Usage: dPDF " + Command.review.usage)
+        }
+        guard let tool = ProtectedPDF.installedTool else {
+            throw Failure(message: "Install qpdf to export review remarks while preserving the original page streams.")
+        }
+        let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[1]), protectedPDFTool: tool)
+        let destination = URL(fileURLWithPath: arguments[2])
+        let recipe = URL(fileURLWithPath: arguments[3])
+        if PDFSignatures.hasSignedFields(in: source.document) {
+            FileHandle.standardError.write(Data("Review export can invalidate existing digital signatures in the edited copy.\n".utf8))
+        }
+        let count = try ReviewRevisions.export(source, recipe: recipe, mode: mode, to: destination, tool: tool)
         print("saved_pages=\(count) output=\(destination.path)")
     }
 

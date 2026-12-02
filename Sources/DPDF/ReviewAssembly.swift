@@ -27,8 +27,18 @@ enum ReviewAssembly {
         var additions: [Remark] = []
     }
 
+    struct ModelRemark {
+        let page: Int
+        let remark: Remark
+    }
+
+    struct ModelChanges {
+        let prefix: String
+        let remarks: [ModelRemark]
+    }
+
     static func export(_ bytes: Data, pageCount: Int, changes: [Int: PageChanges], catalog: Catalog,
-                       marks: MarkAssembly.Request? = nil, tool: URL,
+                       marks: MarkAssembly.Request? = nil, model: ModelChanges? = nil, tool: URL,
                        execution: PrintExecution? = nil) throws -> (data: Data, markIdentifiers: [Int: Set<String>]) {
         try execution?.checkPreparation()
         let files = FileManager.default
@@ -98,6 +108,7 @@ enum ReviewAssembly {
             page["/Annots"] = annotations
             update.objects["obj:" + reference] = ["value": page]
         }
+        if let model { try update.apply(model, to: source) }
         let json = try JSONSerialization.data(withJSONObject: ["qpdf": [source.header, update.objects]],
                                               options: .withoutEscapingSlashes)
         try json.write(to: patch)
@@ -129,15 +140,23 @@ enum ReviewAssembly {
         }
 
         mutating func addRemark(_ remark: Remark, to page: String) throws -> String {
+            try add(["value": remarkDictionary(remark, on: page, preserving: [:])])
+        }
+
+        private mutating func remarkDictionary(_ remark: Remark, on page: String,
+                                               preserving original: [String: Any]) throws -> [String: Any] {
             let bounds = remark.bounds
             let underlined = remark.kind == "Underline"
             let color: [Double] = underlined ? [0.15, 0.35, 0.85] : [1, 0.8, 0]
-            var annotation: [String: Any] = [
+            let values: [String: Any] = [
                 "/Type": "/Annot", "/Subtype": "/" + remark.kind, "/P": page,
                 "/NM": "u:" + remark.name, "/Contents": "u:" + remark.text, "/Subj": "u:" + remark.subject,
                 "/F": remark.flags, "/C": color,
                 "/Rect": [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY],
             ]
+            var annotation = original.merging(values) { _, edited in edited }
+            annotation.removeValue(forKey: "/AP")
+            annotation.removeValue(forKey: "/QuadPoints")
             if remark.kind == "Text" {
                 annotation["/Name"] = "/Note"
             } else {
@@ -145,7 +164,123 @@ enum ReviewAssembly {
                 annotation["/QuadPoints"] = remark.quad.flatMap { [bounds.minX + $0.x, bounds.minY + $0.y] }
                 annotation["/AP"] = ["/N": try addMarkupAppearance(remark, underlined: underlined)]
             }
-            return try add(["value": annotation])
+            return annotation
+        }
+
+        mutating func apply(_ model: ModelChanges, to source: PageAssembly.DocumentMetadata) throws {
+            var entries: [ModelEntry] = []
+            var roots: [String: ModelEntry] = [:]
+            var children: [String: [String]] = [:]
+            var pending: [(String, String)] = []
+            let pages = try source.pages.map { page -> String in
+                guard let reference = page["object"] as? String else { throw ReviewError.outputUnavailable }
+                return reference
+            }
+            for index in pages.indices {
+                for value in try source.annotationEntries(on: index) {
+                    guard let annotation = try source.resolveReferences(value) as? [String: Any] else {
+                        throw ReviewError.verificationFailed(.ownership)
+                    }
+                    let name = (annotation["/NM"] as? String).flatMap {
+                        $0.hasPrefix("u:" + model.prefix) ? String($0.dropFirst(2)) : nil
+                    }
+                    let entry = ModelEntry(page: index, value: value, annotation: annotation, name: name)
+                    if let name {
+                        guard roots.updateValue(entry, forKey: name) == nil else { throw ReviewError.invalid }
+                        if let reference = value as? String { pending.append((reference, name)) }
+                        if let popup = annotation["/Popup"] as? String { pending.append((popup, name)) }
+                    }
+                    if let reference = value as? String {
+                        for key in ["/Parent", "/IRT"] {
+                            if let parent = annotation[key] as? String { children[parent, default: []].append(reference) }
+                        }
+                    }
+                    entries.append(entry)
+                }
+            }
+
+            var ownership: [String: String] = [:]
+            while let (reference, owner) = pending.popLast() {
+                if let prior = ownership[reference] {
+                    guard prior == owner else { throw ReviewError.verificationFailed(.ownership) }
+                    continue
+                }
+                guard let annotation = try source.object(reference) as? [String: Any],
+                      ownership.count < 10_000 else { throw ReviewError.verificationFailed(.ownership) }
+                ownership[reference] = owner
+                pending.append(contentsOf: (children[reference] ?? []).map { ($0, owner) })
+                if let popup = annotation["/Popup"] as? String { pending.append((popup, owner)) }
+            }
+
+            let wanted = Dictionary(uniqueKeysWithValues: model.remarks.map { ($0.remark.name, $0) })
+            var annotations: [Int: [Any]] = [:]
+            // Retire owned objects that remain reachable outside a page's annotation array.
+            for (reference, name) in ownership {
+                guard let target = wanted[name] else {
+                    objects["obj:" + reference] = ["value": NSNull()]
+                    continue
+                }
+                guard let annotation = try source.object(reference) as? [String: Any] else {
+                    throw ReviewError.verificationFailed(.ownership)
+                }
+                objects["obj:" + reference] = ["value": related(annotation, for: target, on: pages[target.page])]
+            }
+            for entry in entries {
+                if annotations[entry.page] == nil { annotations[entry.page] = [] }
+                if entry.name != nil { continue } // Updated roots are appended in model order.
+                if let owner = entry.owner(in: ownership) {
+                    if let target = wanted[owner] {
+                        annotations[target.page, default: []].append(entry.value is String ? entry.value
+                            : related(entry.annotation, for: target, on: pages[target.page]))
+                    }
+                } else {
+                    annotations[entry.page, default: []].append(entry.value)
+                }
+            }
+            for entry in model.remarks {
+                let remark = entry.remark
+                let original = roots[remark.name]
+                var dictionary = try remarkDictionary(remark, on: pages[entry.page], preserving: original?.annotation ?? [:])
+                let originalFlags = original?.annotation["/F"] as? Int ?? 0
+                dictionary["/F"] = (originalFlags & ~(2 | 4 | 32)) | remark.flags
+                let reference: String
+                if let previous = original?.value as? String {
+                    reference = previous
+                    objects["obj:" + previous] = ["value": dictionary]
+                } else {
+                    reference = try add(["value": dictionary])
+                }
+                annotations[entry.page, default: []].append(reference)
+            }
+            for (index, entries) in annotations {
+                guard var page = try source.object(pages[index]) as? [String: Any] else {
+                    throw ReviewError.outputUnavailable
+                }
+                if entries.isEmpty { page.removeValue(forKey: "/Annots") } else { page["/Annots"] = entries }
+                objects["obj:" + pages[index]] = ["value": page]
+            }
+        }
+
+        private func related(_ original: [String: Any], for target: ModelRemark, on page: String) -> [String: Any] {
+            var annotation = original
+            let flags = (original["/F"] as? Int) ?? 0
+            annotation["/F"] = (flags & ~(2 | 4 | 32)) | target.remark.flags
+            annotation["/P"] = page
+            return annotation
+        }
+
+        private struct ModelEntry {
+            let page: Int
+            let value: Any
+            let annotation: [String: Any]
+            let name: String?
+
+            func owner(in ownership: [String: String]) -> String? {
+                if let reference = value as? String, let owner = ownership[reference] { return owner }
+                return ["/Parent", "/IRT"].compactMap { key in
+                    (annotation[key] as? String).flatMap { ownership[$0] }
+                }.first
+            }
         }
 
         private mutating func addMarkupAppearance(_ remark: Remark, underlined: Bool) throws -> String {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.63-m2 - 2026-12-02
+
+- Add Fedora’s command-line review inspection and export. Review copies keep original page streams and preserve foreign annotations. Retained replies and popups follow their remark when it moves to another page.
+
 ## 0.1.63-m1 - 2026-12-02
 
 - Escape dismisses the saved signature and stamp picker. Return in the opacity field applies the draft opacity.

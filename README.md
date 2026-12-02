@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.63.
 
-The current Mac preview is `v0.1.63-m1`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.63-m2`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -52,6 +52,12 @@ top left of the rotated crop. Opacity defaults to 1, and
   }
 ]
 ```
+
+`dPDF --review inspect input.pdf` prints the saved review as JSON, or
+`null` for a PDF without a review. Use `dPDF --review export input.pdf
+output.pdf review.json current` to apply a model and keep its active filter.
+Use `visible` to show all revisions or `clean` to remove owned remarks and
+their threads. Review export requires qpdf.
 
 ## Read a PDF
 

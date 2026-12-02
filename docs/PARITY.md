@@ -65,6 +65,10 @@ The command-line `--overlay` accepts Fedora placement recipes and adds editable
 image objects without rewriting original page streams. The packaged test checks
 physical placement on a rotated and cropped page with a custom unit, alpha, and
 protection of the PDF, image, and recipe.
+The command-line `--review` reads and exports the shared JSON model, including
+its visibility filters and clean copies. Packaged checks cover ownership,
+cross-page movement of existing remarks and replies, byte-identical streams,
+and rejection of a different workspace or aliased output.
 
 ## Validation
 

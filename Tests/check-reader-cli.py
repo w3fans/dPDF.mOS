@@ -63,8 +63,9 @@ def main():
     if qpdf:
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
+        check_review(binary, make_pdf, Path(qpdf).resolve())
     else:
-        print("SKIP: command-line assembly and overlay checks require qpdf")
+        print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
 
 
@@ -229,6 +230,101 @@ def check_overlay(binary, make_pdf, qpdf):
         assert source.read_bytes() == original and asset.read_bytes() == alias.read_bytes() == png
         assert json.loads(recipe.read_bytes()) == [placement]
     print("PASS: editable image overlays, rotated physical placement, alpha, and exact original streams")
+
+
+def check_review(binary, make_pdf, qpdf):
+    environment = dict(os.environ, DPDF_QPDF_BINARY=str(qpdf))
+
+    def call(command, *args, check=True):
+        return subprocess.run([command, *args], env=environment, capture_output=True,
+                              check=check, timeout=60)
+
+    def structure(path):
+        return json.loads(call(qpdf, "--json", "--json-stream-data=inline", "--decode-level=none", path).stdout)
+
+    def streams(document):
+        return [[document["qpdf"][1]["obj:" + ref]["stream"]["data"] for ref in page["contents"]]
+                for page in document["pages"]]
+
+    def inspect(path):
+        return json.loads(call(binary, "--review", "inspect", path).stdout)
+
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-review-") as directory:
+        root = Path(directory)
+        source = root / "rotated.pdf"
+        original = make_pdf(2, rotation=90, cropped=True)
+        source.write_bytes(original)
+        recipe = root / "review.json"
+        model = dict(schema_version=2, workspace="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                     revisions=[dict(id=1, label="Révision")], current=1, visible=True, filter="current",
+                     remarks=[dict(id=1, page=0, revision=1, kind="note", text="Žig",
+                                   bounds=dict(x=0.25, y=0.5, width=0.05, height=0.05))])
+        recipe.write_text(json.dumps(model))
+        reviewed = root / "review.pdf"
+        assert inspect(source) is None
+        call(binary, "--review", "export", source, reviewed, recipe, "current")
+        assert inspect(reviewed)["remarks"][0]["text"] == "Žig"
+
+        info = structure(reviewed)
+        objects = info["qpdf"][1]
+        page = info["pages"][0]["object"]
+        dictionary = objects["obj:" + page]["value"]
+        note = dictionary["/Annots"][0]
+        note_value = objects["obj:" + note]["value"]
+        next_id = info["qpdf"][0]["maxobjectid"] + 1
+        popup, reply, foreign = [f"{value} 0 R" for value in range(next_id, next_id + 3)]
+        note_value["/Popup"] = popup
+        dictionary["/Annots"] += [reply, foreign]
+        patch = root / "thread.json"
+        patch.write_text(json.dumps({"qpdf": [{"jsonversion": 2}, {
+            "obj:" + page: {"value": dictionary}, "obj:" + note: {"value": note_value},
+            "obj:" + popup: {"value": {"/Type": "/Annot", "/Subtype": "/Popup", "/Parent": note, "/Rect": [0, 0, 50, 50]}},
+            "obj:" + reply: {"value": {"/Type": "/Annot", "/Subtype": "/Text", "/IRT": note,
+                                      "/Rect": [70, 70, 90, 90], "/Contents": "u:Reply"}},
+            "obj:" + foreign: {"value": {"/Type": "/Annot", "/Subtype": "/Text",
+                                         "/Rect": [45, 50, 65, 70], "/Contents": "u:Foreign"}},
+        }]}))
+        threaded = root / "threaded.pdf"
+        call(qpdf, reviewed, "--update-from-json=" + str(patch), "--stream-data=preserve", threaded)
+
+        model["remarks"][0].update(page=1, text="Updated Žig")
+        model["visible"] = False
+        recipe.write_text(json.dumps(model))
+        moved = root / "moved.pdf"
+        call(binary, "--review", "export", threaded, moved, recipe, "current")
+        call(qpdf, "--check", moved)
+        saved = inspect(moved)
+        assert not saved["visible"] and saved["remarks"][0]["page"] == 1
+        assert saved["remarks"][0]["text"] == "Updated Žig"
+        result = structure(moved)
+        objects = result["qpdf"][1]
+        first, second = [page["object"] for page in result["pages"]]
+        annotations = [[objects["obj:" + ref]["value"] for ref in objects["obj:" + page]["value"]["/Annots"]]
+                       for page in (first, second)]
+        assert [item["/Contents"] for item in annotations[0]] == ["u:Foreign"]
+        related, root_note = annotations[1]
+        owned_popup = objects["obj:" + root_note["/Popup"]]["value"]
+        assert related["/Contents"] == "u:Reply" and all(item["/F"] & 2 for item in (related, owned_popup, root_note))
+        assert related["/IRT"] == owned_popup["/Parent"]
+        assert all(item["/P"] == second for item in (related, owned_popup, root_note))
+
+        clean = root / "clean.pdf"
+        call(binary, "--review", "export", moved, clean, recipe, "clean")
+        assert inspect(clean) is None
+        assert streams(structure(source)) == streams(result) == streams(structure(clean))
+        assert "u:Reply" not in json.dumps(structure(clean))
+        assert "u:Foreign" in json.dumps(structure(clean))
+
+        previous = moved.read_bytes()
+        model["workspace"] = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        recipe.write_text(json.dumps(model))
+        assert call(binary, "--review", "export", threaded, moved, recipe, "current", check=False).returncode
+        alias = root / "recipe alias.pdf"
+        os.link(recipe, alias)
+        assert call(binary, "--review", "export", source, alias, recipe, "visible", check=False).returncode
+        assert moved.read_bytes() == previous and source.read_bytes() == original
+        assert alias.read_bytes() == recipe.read_bytes()
+    print("PASS: review inspection, moved remarks and replies, clean copy, and protected inputs")
 
 
 if __name__ == "__main__":
