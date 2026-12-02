@@ -1106,6 +1106,29 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         return active?.view.cancelPageGesture() == true
     }
 
+    fileprivate func dismissReaderTools() -> Bool {
+        guard let tab = active, !modalInProgress else { return false }
+        let cancelledGesture = cancelPageGesture()
+        let cancelledDrag = tab.view.cancelDraftDrag()
+        let clearedSelection = tab.view.currentSelection != nil
+        if clearedSelection { tab.view.clearSelection() }
+        let deselectedMark = !cancelledGesture && !cancelledDrag && tab.view.selectedDraft != nil
+        if deselectedMark { tab.view.selectDraft(nil) }
+        let cancelledPage = pageField.abortEditing()
+        let cancelledZoom = zoomField.abortEditing()
+        if searchVisible {
+            searchField.abortEditing()
+            searchField.stringValue = tab.search.query
+            hideFind()
+            return true
+        }
+        guard cancelledGesture || cancelledDrag || clearedSelection || deselectedMark || cancelledPage || cancelledZoom
+        else { return false }
+        window.makeFirstResponder(tab.view)
+        refreshPageAndScale()
+        return true
+    }
+
     @objc func undoReviewEdit() {
         withReview(allowNew: true) { tab, review in try review.stepDraft(undoing: true, in: tab.view) }
     }
@@ -1838,8 +1861,7 @@ final class ReaderWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if attachedSheet == nil, let workspace {
-            if event.type == .keyDown, event.keyCode == 53,
-               workspace.cancelPageGesture() || workspace.active?.view.cancelDraftDrag() == true { return }
+            if event.type == .keyDown, event.keyCode == 53, workspace.dismissReaderTools() { return }
             if workspace.active?.view.handlePageGesture(event) == true { return }
         }
         if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }

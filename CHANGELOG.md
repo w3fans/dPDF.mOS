@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m39 - 2026-12-02
+
+- Escape dismisses Find, clears the page text selection, and discards unfinished page-number and zoom input. Submitted search results remain in their tab.
+
 ## 0.1.59-m38 - 2026-12-02
 
 - Require a saved copy before sharing drafts or pending marks. Share PDF, Show in Finder, and Copy File Path offer the original file and the latest saved copy.

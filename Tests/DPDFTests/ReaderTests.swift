@@ -518,6 +518,56 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(selectedText.contains("Review clause 3:"))
     }
 
+    func testEscapeDismissesFindAndDiscardsUnfinishedReaderEdits() throws {
+        let directory = try TestDirectory()
+        let original = try makeSharedPDF(in: directory, pages: 3)
+        let bytes = try Data(contentsOf: original)
+        let workspace = Workspace()
+        workspace.openFiles([original])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        workspace.showFind()
+        workspace.searchField.stringValue = "payment"
+        workspace.submitFind()
+        try finish(tab.search)
+        XCTAssertFalse(tab.search.matches.isEmpty)
+        tab.go(to: 2)
+        tab.setZoom(1.25)
+        tab.view.selectAll(nil)
+        XCTAssertNotNil(tab.view.currentSelection)
+        XCTAssertTrue(workspace.window.makeFirstResponder(workspace.searchField))
+        try XCTUnwrap(workspace.searchField.currentEditor()).string = "unfinished query"
+
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        workspace.window.sendEvent(escape)
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
+        XCTAssertNil(workspace.searchField.currentEditor())
+        XCTAssertNil(tab.view.currentSelection)
+        XCTAssertTrue(workspace.window.firstResponder === tab.view)
+        XCTAssertEqual(tab.search.query, "payment")
+        XCTAssertFalse(tab.search.matches.isEmpty)
+        workspace.showFind()
+        XCTAssertEqual(workspace.searchField.stringValue, "payment")
+        workspace.hideFind()
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(workspace.pageField))
+        try XCTUnwrap(workspace.pageField.currentEditor()).string = "3"
+        workspace.window.sendEvent(escape)
+        XCTAssertNil(workspace.pageField.currentEditor())
+        XCTAssertEqual(workspace.pageField.stringValue, "2")
+        XCTAssertEqual(tab.pageNumber, 2)
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(workspace.zoomField))
+        try XCTUnwrap(workspace.zoomField.currentEditor()).string = "300%"
+        workspace.window.sendEvent(escape)
+        XCTAssertNil(workspace.zoomField.currentEditor())
+        XCTAssertEqual(workspace.zoomField.stringValue, "125%")
+        XCTAssertEqual(tab.zoomFactor, 1.25, accuracy: 0.001)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
     func testSwitchingTabsDiscardsUncommittedPageAndZoomEdits() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
