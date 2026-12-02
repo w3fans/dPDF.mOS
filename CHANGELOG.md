@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.1.61-m8 - 2026-12-02
+## 0.1.62-m1 - 2026-12-02
+
+- Export review remarks, signatures, and stamps in one qpdf rewrite. Keep the original page streams, including embedded JPEG scans.
 
 - Draw Find highlights only on visible pages. Keep the document-wide match count and next/previous navigation.
 

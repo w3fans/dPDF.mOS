@@ -4830,7 +4830,18 @@ final class ReaderTests: XCTestCase {
         XCTAssertNotNil(snapshot.bytes.range(of: jpeg))
         let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
 
-        let source = try OpenedPDF(url: input, protectedPDFTool: tool)
+        let rewriteLog = directory.file("rewrites.log")
+        let loggingTool = directory.file("qpdf")
+        let script = """
+            #!/bin/sh
+            for arg in "$@"; do
+                case "$arg" in --update-from-json=*) echo updated >> "\(rewriteLog.path)";; esac
+            done
+            exec "\(tool.path)" "$@"
+            """
+        try Data(script.utf8).write(to: loggingTool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: loggingTool.path)
+        let source = try OpenedPDF(url: input, protectedPDFTool: loggingTool)
         let workspace = Workspace()
         let tab = try workspace.addTab(source)
         defer { workspace.window.orderOut(nil) }
@@ -4847,12 +4858,16 @@ final class ReaderTests: XCTestCase {
         }
         let output = directory.file("review-and-marks.pdf")
         try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
+        XCTAssertEqual(try String(contentsOf: rewriteLog, encoding: .utf8), "updated\n")
         let result = try OpenedPDF(url: output, protectedPDFTool: tool)
         XCTAssertEqual(try ReviewRevisions(document: result.document).visibleRemarks.map(\.text), ["Scanned original"])
         let annotations = try XCTUnwrap(result.document.page(at: 0)?.annotations)
         let stamps = annotations.filter { $0.type == "Stamp" }
         XCTAssertEqual(stamps.compactMap(\.contents), labels)
         XCTAssertTrue(stamps.allSatisfy { $0.hasAppearanceStream && $0.shouldPrint })
+        let rendered = try XCTUnwrap(result.document.page(at: 0)?.thumbnail(
+            of: CGSize(width: 306, height: 396), for: .cropBox))
+        XCTAssertFalse(rendered.representations.isEmpty)
 
         let clean = directory.file("clean-with-marks.pdf")
         try ReviewRevisions.writeCleanCopy(of: result, to: clean, protecting: [source.source])

@@ -93,7 +93,9 @@ struct PDFMark {
             bytes = snapshot.bytes
             identifiers = [:]
         } else if let tool = tool ?? source.assemblyTool {
-            (bytes, identifiers) = try MarkAssembly.add(marks, to: document, source: snapshot.bytes, tool: tool)
+            (bytes, identifiers) = try ReviewAssembly.export(snapshot.bytes, pageCount: document.pageCount, changes: [:],
+                                                             catalog: .keep, marks: .init(marks: marks, document: document),
+                                                             tool: tool)
         } else {
             identifiers = try add(marks, to: document)
             guard let serialized = document.dataRepresentation() else { throw PDFMarkError.outputUnavailable }

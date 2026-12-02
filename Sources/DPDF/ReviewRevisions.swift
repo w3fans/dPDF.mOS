@@ -554,7 +554,7 @@ final class ReviewRevisions {
         }
         guard !changes.isEmpty else { return bytes }
         return try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes, catalog: .keep,
-                                         tool: tool, execution: execution)
+                                         tool: tool, execution: execution).data
     }
 
     private static func printState(in document: PDFDocument, state: ReviewState?, useSavedState: Bool,
@@ -758,10 +758,9 @@ final class ReviewRevisions {
 
     private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
                                        metadata: Data?, marks: [PlacedPDFMark], tool: URL) throws -> (Data, [Int: Set<String>]) {
-        let reviewed = try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes,
-                                                 catalog: .replaceReview(metadata), tool: tool)
-        if marks.isEmpty { return (reviewed, [:]) }
-        return try MarkAssembly.add(marks, to: document, source: reviewed, tool: tool)
+        try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes,
+                                  catalog: .replaceReview(metadata), marks: .init(marks: marks, document: document),
+                                  tool: tool)
     }
 
     private struct AnnotationSignature: Equatable {
