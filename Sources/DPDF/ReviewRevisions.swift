@@ -971,6 +971,7 @@ enum ReviewError: LocalizedError {
         case remarks = "review remarks"
         case visibility = "review visibility"
         case ownership = "annotation ownership"
+        case pageStreams = "original page streams"
     }
 
     case invalid

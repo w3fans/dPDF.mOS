@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.63-m3 - 2026-12-03
+
+- Verify original page content and page image streams byte for byte before publishing a review copy with signatures or stamps. When verification fails, the destination and pending edits are preserved.
+
 ## 0.1.63-m2 - 2026-12-02
 
 - Add Fedora’s command-line review inspection and export. Review copies keep original page streams and preserve foreign annotations. Retained replies and popups follow their remark when it moves to another page.

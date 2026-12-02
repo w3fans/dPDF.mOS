@@ -5023,20 +5023,31 @@ final class ReaderTests: XCTestCase {
         let jpeg = encoded as Data
         let scan = directory.file("scan.jpg")
         try jpeg.write(to: scan)
+        let captured = directory.file("captured.pdf")
         let input = directory.file("scanned.pdf")
         let snapshot = try PageInput(url: scan).editingSnapshot(photoSize: CGSize(width: 612, height: 792),
                                                                allowReviewMetadata: false)
-        try snapshot.bytes.write(to: input)
-        XCTAssertNotNil(snapshot.bytes.range(of: jpeg))
+        try snapshot.bytes.write(to: captured)
+        try PageAssembly.run(tool, arguments: [captured.path, "--stream-data=uncompress", input.path])
+        let sourceBytes = try Data(contentsOf: input)
+        XCTAssertNotNil(sourceBytes.range(of: jpeg))
         let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
 
         let rewriteLog = directory.file("rewrites.log")
+        let recompress = directory.file("recompress")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
+            updated=
             for arg in "$@"; do
-                case "$arg" in --update-from-json=*) echo updated >> "\(rewriteLog.path)";; esac
+                case "$arg" in --update-from-json=*) updated=1; echo updated >> "\(rewriteLog.path)";; esac
+                output="$arg"
             done
+            if [ -n "$updated" ] && [ -f "\(recompress.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                "\(tool.path)" "$output" --stream-data=compress "$output.recompressed" || exit $?
+                exec mv "$output.recompressed" "$output"
+            fi
             exec "\(tool.path)" "$@"
             """
         try Data(script.utf8).write(to: loggingTool)
@@ -5057,6 +5068,18 @@ final class ReaderTests: XCTestCase {
             try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
         }
         let output = directory.file("review-and-marks.pdf")
+        let previousCopy = Data("existing destination".utf8)
+        try previousCopy.write(to: output)
+        try Data().write(to: recompress)
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
+            guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
+                return XCTFail("Expected verification to reject rewritten page streams, got \($0)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
+        try FileManager.default.removeItem(at: recompress)
+        try FileManager.default.removeItem(at: rewriteLog)
         try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
         XCTAssertEqual(try String(contentsOf: rewriteLog, encoding: .utf8), "updated\n")
         let result = try OpenedPDF(url: output, protectedPDFTool: tool)
@@ -5078,7 +5101,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), inputStreams)
             XCTAssertNotNil(try Data(contentsOf: copy).range(of: jpeg))
         }
-        XCTAssertEqual(try Data(contentsOf: input), snapshot.bytes)
+        XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)
     }
 

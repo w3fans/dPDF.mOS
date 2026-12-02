@@ -116,7 +116,104 @@ enum ReviewAssembly {
                                                 "--object-streams=preserve", "--min-version=1.4", output.path],
                              execution: execution)
         try PageAssembly.run(tool, arguments: ["--check", output.path], execution: execution)
+        if !identifiers.isEmpty {
+            try verifyPageStreams(source.pages, from: input, in: output, directory: directory,
+                                  tool: tool, execution: execution)
+        }
         return (try Data(contentsOf: output, options: .mappedIfSafe), identifiers)
+    }
+
+    private struct PageStreams {
+        let contents: [String]
+        let images: [String: String]
+
+        init(_ page: [String: Any]) throws {
+            let failure = ReviewError.verificationFailed(.pageStreams)
+            guard let contents = page["contents"] as? [String],
+                  let images = page["images"] as? [[String: Any]] else { throw failure }
+            self.contents = contents
+            var references: [String: String] = [:]
+            for image in images {
+                guard let name = image["name"] as? String, let reference = image["object"] as? String,
+                      references.updateValue(reference, forKey: name) == nil else { throw failure }
+            }
+            self.images = references
+        }
+
+        var orderedReferences: [String] {
+            contents + images.keys.sorted().compactMap { images[$0] }
+        }
+    }
+
+    private static func verifyPageStreams(_ sourcePages: [[String: Any]], from input: URL, in output: URL,
+                                          directory: URL, tool: URL, execution: PrintExecution?) throws {
+        let failure = ReviewError.verificationFailed(.pageStreams)
+        let manifest = directory.appendingPathComponent("output-pages.json")
+        let metadata = try inspect(output, arguments: ["--json-key=pages"], into: manifest,
+                                   tool: tool, execution: execution)
+        guard let outputPages = metadata["pages"] as? [[String: Any]], sourcePages.count == outputPages.count
+        else { throw failure }
+        let original = try sourcePages.map(PageStreams.init)
+        let rewritten = try outputPages.map(PageStreams.init)
+        guard zip(original, rewritten).allSatisfy({
+            $0.contents.count == $1.contents.count && Set($0.images.keys) == Set($1.images.keys)
+        }) else { throw failure }
+        let sourceReferences = original.flatMap(\.orderedReferences)
+        let outputReferences = rewritten.flatMap(\.orderedReferences)
+        let sourceFiles = try rawStreamFiles(sourceReferences, from: input, directory: directory,
+                                             tool: tool, execution: execution)
+        let outputFiles = try rawStreamFiles(outputReferences, from: output, directory: directory,
+                                             tool: tool, execution: execution)
+        let comparisons = Dictionary(grouping: zip(sourceReferences, outputReferences), by: { $0.0 })
+        for (reference, pairs) in comparisons {
+            for candidate in Set(pairs.map { $0.1 }) {
+                try execution?.checkPreparation()
+                guard let source = sourceFiles[reference], let result = outputFiles[candidate],
+                      FileManager.default.contentsEqual(atPath: source, andPath: result) else { throw failure }
+            }
+        }
+    }
+
+    private static func rawStreamFiles(_ references: [String], from pdf: URL, directory: URL, tool: URL,
+                                       execution: PrintExecution?) throws -> [String: String] {
+        guard !references.isEmpty else { return [:] }
+        let failure = ReviewError.verificationFailed(.pageStreams)
+        let prefix = directory.appendingPathComponent(pdf.deletingPathExtension().lastPathComponent + "-stream")
+        let selection = try Set(references).sorted().map { reference in
+            let fields = reference.split(separator: " ")
+            guard fields.count == 3, Int(fields[0]) != nil, Int(fields[1]) != nil, fields[2] == "R"
+            else { throw failure }
+            return "--json-object=\(fields[0]),\(fields[1])"
+        }
+        // A qpdf argument file keeps large page sets within the process argument size limit.
+        let arguments = prefix.appendingPathExtension("args")
+        try Data(selection.joined(separator: "\n").utf8).write(to: arguments)
+        let json = try inspect(pdf, arguments: ["--json-key=qpdf", "--json-stream-data=file", "--decode-level=none",
+                                                "--json-stream-prefix=" + prefix.path, "@" + arguments.path],
+                               into: prefix.appendingPathExtension("json"), tool: tool, execution: execution)
+        guard let qpdf = json["qpdf"] as? [[String: Any]], qpdf.count == 2 else { throw failure }
+        var files: [String: String] = [:]
+        for reference in Set(references) {
+            guard let record = qpdf[1]["obj:" + reference] as? [String: Any],
+                  let stream = record["stream"] as? [String: Any],
+                  let path = stream["datafile"] as? String else { throw failure }
+            files[reference] = path
+        }
+        return files
+    }
+
+    private static func inspect(_ pdf: URL, arguments: [String], into manifest: URL, tool: URL,
+                                execution: PrintExecution?) throws -> [String: Any] {
+        let failure = ReviewError.verificationFailed(.pageStreams)
+        guard FileManager.default.createFile(atPath: manifest.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        else { throw failure }
+        let handle = try FileHandle(forWritingTo: manifest)
+        defer { try? handle.close() }
+        try PageAssembly.run(tool, arguments: ["--json"] + arguments + [pdf.path], stdout: handle, execution: execution)
+        guard let size = try manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 64 * 1024 * 1024,
+              let contents = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any]
+        else { throw failure }
+        return contents
     }
 
     private struct ObjectUpdate {
