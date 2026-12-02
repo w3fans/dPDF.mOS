@@ -39,9 +39,10 @@ enum PageAssembly {
         return try PDFSource.stage(data, to: destination, protecting: protected)
     }
 
-    static func printSubset(of data: Data, pages: IndexSet, tool: URL, execution: PrintExecution?) throws -> Data {
+    static func printSubset(of data: Data, pages: IndexSet, tool: URL, execution: PrintExecution?,
+                            preserveCatalog: Bool = false) throws -> Data {
         try assemble(sources: [data], selections: [.init(source: 0, pages: Array(pages))],
-                     preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024, execution: execution)
+                     preserveCatalog: preserveCatalog, tool: tool, sizeLimit: 256 * 1024 * 1024, execution: execution)
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotation: (pages: IndexSet, degrees: Int)? = nil,

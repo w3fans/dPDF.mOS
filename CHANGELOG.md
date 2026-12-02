@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m7 - 2026-12-02
+
+- Prepare selected pages for the macOS print dialog as a compact vector PDF when qpdf is available. Preserve the selected pages’ streams, crop boxes and review visibility.
+
 ## 0.1.61-m6 - 2026-12-02
 
 - Send Quick Print jobs to the chosen printer’s CUPS queue ID. Share the most recently successful printer between the Mac print dialog and Quick Print, even when its display name changes.

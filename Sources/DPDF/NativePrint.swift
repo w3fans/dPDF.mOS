@@ -122,6 +122,7 @@ final class NativePrint {
         private let snapshot: OpenedPDF.PrintSnapshot
         private let pageCount: Int
         private let selected: IndexSet
+        private let assemblyTool: URL?
         private let reviewState: ReviewState?
         private let useSavedReviewState: Bool
 
@@ -130,6 +131,7 @@ final class NativePrint {
             snapshot = try opened.printSnapshot()
             pageCount = opened.document.pageCount
             selected = try pages.indices(count: pageCount)
+            assemblyTool = snapshot.isEncrypted ? nil : opened.assemblyTool
             source = opened.source
             title = opened.url.deletingPathExtension().lastPathComponent
             self.fit = fit
@@ -141,9 +143,15 @@ final class NativePrint {
             try execution.checkPreparation()
             var document = try snapshot.documentForPrinting()
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
+            let needsPhysicalUnits = !fit && selected.contains { NativePrint.userUnit(of: document.page(at: $0)) != 1 }
+            if selected.count != pageCount, !needsPhysicalUnits, let assemblyTool,
+               let compact = try? compactDocument(document, tool: assemblyTool, execution: execution) {
+                try execution.checkPreparation()
+                return Prepared(document: compact, title: title, fit: fit)
+            }
+            try execution.checkPreparation()
             try ReviewRevisions.prepareForPrint(document, state: reviewState, useSavedState: useSavedReviewState,
                                                 checkCancellation: execution.checkPreparation)
-            let needsPhysicalUnits = !fit && selected.contains { NativePrint.userUnit(of: document.page(at: $0)) != 1 }
             // Protected documents may prohibit removing pages independently of print permissions.
             if document.isEncrypted || needsPhysicalUnits {
                 let highQuality = snapshot.allowsHighQualityPrinting(in: document, execution: execution)
@@ -162,6 +170,17 @@ final class NativePrint {
             try execution.checkPreparation()
             guard document.pageCount == selected.count else { throw PrintError.unavailable }
             return Prepared(document: document, title: title, fit: fit)
+        }
+
+        private func compactDocument(_ document: PDFDocument, tool: URL, execution: PrintExecution) throws -> PDFDocument {
+            let filtered = try ReviewRevisions.streamPreservingPrint(snapshot.bytes, document: document, state: reviewState,
+                                                                     useSavedState: useSavedReviewState, tool: tool,
+                                                                     execution: execution)
+            let data = try PageAssembly.printSubset(of: filtered, pages: selected, tool: tool,
+                                                    execution: execution, preserveCatalog: true)
+            guard let compact = PDFDocument(data: data), compact.pageCount == selected.count,
+                  compact.allowsPrinting else { throw PrintError.unavailable }
+            return compact
         }
     }
 

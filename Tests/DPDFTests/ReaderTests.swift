@@ -1057,6 +1057,77 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: alias), bytes)
     }
 
+    func testNativePrintPreparesCompactVectorRangesWithTheActiveReviewFilter() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let input = directory.file("original.pdf")
+        let openedPath = directory.file("opened.pdf")
+        let uncompressed = directory.file("uncompressed.pdf")
+        let id = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let reviewMetadata = """
+            {"schema_version":2,"workspace":"\(id)","current":1,"visible":true,"filter":"all",
+             "revisions":[{"id":1,"label":"Revision 1"}],"remarks":[{"id":1,"page":1,"revision":1,"kind":"note",
+             "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review note"}]}
+            """
+        try fixture(pages: 18, rotations: true, reviewMetadata: reviewMetadata, pageAnnotations: [[], [
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /Contents (Foreign note) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [95 500 115 520] /F 4 /NM (dpdf-review:\(id):1) /Contents (Review note) >>",
+        ]], catalogEntries: " /Lang (en-GB)").write(to: uncompressed)
+        try PageAssembly.run(tool, arguments: [uncompressed.path, "--stream-data=compress", input.path])
+        let bytes = try Data(contentsOf: input)
+        try bytes.write(to: openedPath)
+        let command = tool.path.replacingOccurrences(of: "'", with: "'\\''")
+        let helper = directory.file("capture-qpdf")
+        let script = """
+            #!/bin/sh
+            set -eu
+            '\(command)' "$@"
+            case "$1" in
+                --job-json-file=*)
+                    output=$(/usr/bin/plutil -extract outputFile raw -o - "${1#*=}")
+                    /bin/cp "$output" "$0.compact.pdf"
+                    ;;
+            esac
+            """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let opened = try OpenedPDF(url: openedPath, protectedPDFTool: helper)
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: openedPath, options: .atomic)
+
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        let state = ReviewState(current: 1, visible: false, filter: .all)
+        let job = try NativePrint(opened: opened, pages: .ranges("17,2,9"), fit: true, info: info, reviewState: state)
+        let selected = directory.file("capture-qpdf.compact.pdf")
+        let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
+        XCTAssertEqual(try rawStreams(at: selected, in: directory, tool: tool),
+                       [inputStreams[1], inputStreams[8], inputStreams[16]])
+        let compact = try XCTUnwrap(PDFDocument(url: selected))
+        let original = try XCTUnwrap(PDFDocument(url: input))
+        let notePage = try XCTUnwrap(compact.page(at: 0))
+        XCTAssertEqual(notePage.annotations.map(\.shouldPrint), [true, false])
+        XCTAssertEqual(notePage.rotation, original.page(at: 1)?.rotation)
+        XCTAssertEqual(notePage.bounds(for: .cropBox), original.page(at: 1)?.bounds(for: .cropBox))
+        var catalogLanguage: CGPDFStringRef?
+        XCTAssertTrue(CGPDFDictionaryGetString(try XCTUnwrap(compact.documentRef?.catalog), "Lang", &catalogLanguage))
+        let output = directory.file("printed.pdf")
+        try job.run(protecting: [opened.source]) { output }
+        let printed = try XCTUnwrap(PDFDocument(url: output))
+        XCTAssertEqual(printed.pageCount, 3)
+        for (index, number) in [2, 9, 17].enumerated() {
+            XCTAssertTrue(printed.page(at: index)?.string?.contains("clause \(number)") == true)
+        }
+        let fallbackSource = try OpenedPDF(url: input, protectedPDFTool: directory.file("missing-qpdf"))
+        let fallback = try NativePrint(opened: fallbackSource, pages: .current(9), fit: true, info: info)
+        let fallbackOutput = directory.file("fallback.pdf")
+        try fallback.run(protecting: [fallbackSource.source]) { fallbackOutput }
+        XCTAssertTrue(PDFDocument(url: fallbackOutput)?.page(at: 0)?.string?.contains("clause 9") == true)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: openedPath), replacement)
+    }
+
     func testNativePrintProtectsPDFsOpenedWhileChoosingAndRenderingOutput() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
