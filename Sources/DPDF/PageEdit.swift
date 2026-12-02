@@ -175,15 +175,19 @@ struct PageEdit {
             }
             guard !inputs.isEmpty else { throw PageEditError.invalidTarget }
             let photoSize: CGSize
-            if mode == .replace, let target = document.page(at: insertion) {
+            var imageUnit: CGFloat = 1
+            if mode == .replace, case .image = inputs[0], let target = document.page(at: insertion) {
                 let box = target.bounds(for: .cropBox)
                 let rotated = target.rotation % 180 != 0
                 var unit: CGPDFReal = 1
                 if let dictionary = target.pageRef?.dictionary {
                     _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
                 }
-                photoSize = CGSize(width: (rotated ? box.height : box.width) * unit,
-                                   height: (rotated ? box.width : box.height) * unit)
+                // PDFKit-only edits use physical points. qpdf can retain the original coordinate unit.
+                let scale = assembler == nil ? unit : 1
+                photoSize = CGSize(width: (rotated ? box.height : box.width) * scale,
+                                   height: (rotated ? box.width : box.height) * scale)
+                if assembler != nil { imageUnit = unit }
             } else {
                 photoSize = CGSize(width: 595.28, height: 841.89)
             }
@@ -195,7 +199,8 @@ struct PageEdit {
             var remainingPages = Self.maximumPages - count + (mode == .replace ? 1 : 0)
             let preserveWithQPDF = assembler != nil
             for input in inputs {
-                let prepared = try input.editingSnapshot(photoSize: photoSize, allowReviewMetadata: preserveWithQPDF)
+                let prepared = try input.editingSnapshot(photoSize: photoSize, photoUnit: imageUnit,
+                                                         allowReviewMetadata: preserveWithQPDF)
                 let other = prepared.document
                 let selected = try Self.selectedPages(sourcePages, count: other.pageCount, limit: remainingPages)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
@@ -219,7 +224,7 @@ struct PageEdit {
             if preserveWithQPDF, let assembler {
                 let selection = [.init(source: 0, pages: Array(0..<insertionStart))] + inserted
                     + [.init(source: 0, pages: Array((insertionStart + (mode == .replace ? 1 : 0))..<count))]
-                let replacement = mode == .replace ? insertionStart : nil
+                let replacement = mode == .replace ? (page: insertionStart, unit: imageUnit) : nil
                 return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement,
                                               reviewedSource: reviewed, reviewedDonors: reviewedDonors,
                                               copiedThreads: copiedThreads, tool: assembler,
@@ -255,10 +260,11 @@ enum PageInput {
         }
     }
 
-    func editingSnapshot(photoSize: CGSize, allowReviewMetadata: Bool) throws -> (document: PDFDocument, bytes: Data) {
+    func editingSnapshot(photoSize: CGSize, photoUnit: CGFloat = 1,
+                         allowReviewMetadata: Bool) throws -> (document: PDFDocument, bytes: Data) {
         switch self {
         case .pdf(let pdf): return try pdf.editingSnapshot(allowReviewMetadata: allowReviewMetadata)
-        case .image(let image): return try image.editingSnapshot(size: photoSize)
+        case .image(let image): return try image.editingSnapshot(size: photoSize, unit: photoUnit)
         }
     }
 }
@@ -286,9 +292,12 @@ struct ImagePageSource {
         self.bytes = data
     }
 
-    func editingSnapshot(size: CGSize) throws -> (document: PDFDocument, bytes: Data) {
+    func editingSnapshot(size: CGSize, unit: CGFloat) throws -> (document: PDFDocument, bytes: Data) {
         let maximumPoints: CGFloat = 14_400
-        guard size.width > 0, size.height > 0, size.width <= maximumPoints, size.height <= maximumPoints else {
+        let physicalWidth = size.width * unit
+        let physicalHeight = size.height * unit
+        guard size.width > 0, size.height > 0, physicalWidth > 0, physicalHeight > 0,
+              physicalWidth <= maximumPoints, physicalHeight <= maximumPoints else {
             throw PageEditError.invalidImagePageSize
         }
         let info = try Self.inspect(bytes, types: [.png, .jpeg])
@@ -297,7 +306,7 @@ struct ImagePageSource {
         let imageHeight = CGFloat(sideways ? info.width : info.height)
         let fit = min(size.width / imageWidth, size.height / imageHeight)
         let longestSide = max(imageWidth, imageHeight)
-        let pixelLimit = max(1, Int(min(4096, ceil(longestSide * fit * 300 / 72))))
+        let pixelLimit = max(1, Int(min(4096, ceil(longestSide * fit * unit * 300 / 72))))
         let image: CGImage
         if info.type == UTType.jpeg.identifier, info.orientation == 1, longestSide <= CGFloat(pixelLimit),
            let original = Self.jpegImage(bytes as CFData) {

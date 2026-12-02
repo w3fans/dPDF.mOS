@@ -281,7 +281,8 @@ extension PageAssembly {
         }
     }
 
-    static func restoreNavigationTargets(from primary: URL, in assembled: URL, page: Int, temporary: URL, tool: URL) throws -> URL {
+    static func restoreReplacementMetadata(from primary: URL, in assembled: URL, page: Int, unit: CGFloat,
+                                           temporary: URL, tool: URL) throws -> URL {
         let original = try DocumentMetadata(from: primary, into: temporary.appendingPathComponent("source-metadata.json"), tool: tool)
         let targets = try original.targets(for: page)
         let links = try original.linkTargets(for: page)
@@ -289,13 +290,18 @@ extension PageAssembly {
             throw PageEditError.assemblyFailed
         }
         let named = try original.namedDestinations().destinations.filter { $0.value.first as? String == originalPage }
-        guard !targets.isEmpty || !links.isEmpty || !named.isEmpty else { return assembled }
+        guard unit != 1 || !targets.isEmpty || !links.isEmpty || !named.isEmpty else { return assembled }
         let edited = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("result-metadata.json"), tool: tool)
         guard edited.pages.indices.contains(page), let ref = edited.pages[page]["object"] as? String else {
             throw PageEditError.assemblyFailed
         }
         let namedReplacements = try named.mapValues { [ref as Any] + (try original.normalized($0)).dropFirst() }
         var changes = try edited.namedDestinations(replacing: namedReplacements).changes
+        if unit != 1 {
+            guard var replacement = try edited.object(ref) as? [String: Any] else { throw PageEditError.assemblyFailed }
+            replacement["/UserUnit"] = unit
+            changes["obj:" + ref] = ["value": replacement]
+        }
         for target in targets {
             let node = try edited.outline(at: target.route)
             guard node["title"] as? String == target.title, let object = node["object"] as? String,
@@ -314,8 +320,10 @@ extension PageAssembly {
         let patch = temporary.appendingPathComponent("bookmark-update.json")
         let patched = temporary.appendingPathComponent("bookmarked.pdf")
         try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
-        try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
-                                  "--object-streams=preserve", patched.path])
+        var arguments = [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
+                         "--object-streams=preserve"]
+        if unit != 1 { arguments.append("--min-version=1.6") }
+        try run(tool, arguments: arguments + [patched.path])
         let verified = try DocumentMetadata(from: patched, into: temporary.appendingPathComponent("verified-bookmarks.json"), tool: tool)
         for target in targets {
             let node = try verified.outline(at: target.route)
@@ -325,6 +333,10 @@ extension PageAssembly {
         }
         guard verified.pages.indices.contains(page), let finalReference = verified.pages[page]["object"] as? String else {
             throw PageEditError.assemblyFailed
+        }
+        if unit != 1 {
+            guard let replacement = try verified.object(finalReference) as? [String: Any],
+                  replacement["/UserUnit"] as? Double == Double(unit) else { throw PageEditError.assemblyFailed }
         }
         for target in links {
             let annotations = try verified.links(on: target.page)

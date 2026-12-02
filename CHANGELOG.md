@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m3 - 2026-12-02
+
+- Keep the replaced page’s PDF coordinate unit when importing a scan with qpdf. Size the JPEG raster for the resulting physical page.
+
 ## 0.1.61-m2 - 2026-12-02
 
 - Give the active PDF view a display pass before attaching sidebar thumbnails. Detach thumbnails when the Pages sidebar is hidden.

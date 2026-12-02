@@ -28,7 +28,7 @@ enum PageAssembly {
     }
 
     static func stage(sources: [Data], selections: [Selection], rotation: (pages: IndexSet, degrees: Int)? = nil,
-                      replacement: Int? = nil,
+                      replacement: (page: Int, unit: CGFloat)? = nil,
                       preserveCatalog: Bool = true, reviewedSource: PDFDocument? = nil,
                       reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [],
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
@@ -45,7 +45,8 @@ enum PageAssembly {
     }
 
     private static func assemble(sources: [Data], selections: [Selection], rotation: (pages: IndexSet, degrees: Int)? = nil,
-                                 replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil,
+                                 replacement: (page: Int, unit: CGFloat)? = nil, preserveCatalog: Bool,
+                                 reviewedSource: PDFDocument? = nil,
                                  reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [], tool: URL,
                                  sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
         func verifiedReview(_ source: PDFDocument) throws -> ReviewRevisions {
@@ -100,8 +101,8 @@ enum PageAssembly {
                                                         in: result, temporary: temporary, tool: tool)
         }
         if let replacement {
-            result = try restoreNavigationTargets(from: urls[0], in: result, page: replacement,
-                                                temporary: temporary, tool: tool)
+            result = try restoreReplacementMetadata(from: urls[0], in: result, page: replacement.page,
+                                                    unit: replacement.unit, temporary: temporary, tool: tool)
         }
         if preserveCatalog, let reviewedSource, let originalReview {
             let order = selections.flatMap { selection in

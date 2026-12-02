@@ -2628,6 +2628,38 @@ final class ReaderTests: XCTestCase {
         XCTAssertGreaterThan(bottom.blueComponent - bottom.redComponent, 0.4)
         XCTAssertEqual(try Data(contentsOf: phone), phoneBytes)
 
+        let plans = directory.file("custom-unit-plans.pdf")
+        let planBytes = fixture(pages: 3, rotations: true, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Link /Rect [45 640 100 655] /Dest [8 0 R /XYZ 120 400 null] >>",
+        ]], physicalUnits: [1, 0.5, 2])
+        try planBytes.write(to: plans)
+        let plan = try OpenedPDF(url: plans, protectedPDFTool: tool)
+        let streams = try rawStreams(at: plans, in: directory, tool: tool)
+        for (pageNumber, unit) in [(2, 0.5), (3, 2.0)] {
+            let copy = directory.file("plan-page-\(pageNumber).pdf")
+            try PageEdit(mode: .replace, pages: String(pageNumber), sourcePages: "1", inputs: [try PageInput(url: large)])
+                .write(plan, to: copy, protecting: [])
+            let replacedPlan = try XCTUnwrap(PDFDocument(url: copy))
+            let page = try XCTUnwrap(replacedPlan.page(at: pageNumber - 1))
+            XCTAssertEqual(PhysicalPDF.unit(of: page.pageRef), unit)
+            let expected = try XCTUnwrap(plan.document.page(at: pageNumber - 1)?.pageRef).getBoxRect(.cropBox)
+            let actual = try XCTUnwrap(page.pageRef).getBoxRect(.mediaBox)
+            XCTAssertEqual(actual.width, pageNumber == 2 ? expected.height : expected.width, accuracy: 0.01)
+            XCTAssertEqual(actual.height, pageNumber == 2 ? expected.width : expected.height, accuracy: 0.01)
+            let raster = try imageOnPage(page)
+            XCTAssertEqual(Double(raster.image.width), min(4096, ceil(actual.width * unit * 300 / 72)), accuracy: 1)
+            if unit == 2 { XCTAssertEqual(raster.data, largeBytes) }
+            let resultStreams = try rawStreams(at: copy, in: directory, tool: tool)
+            for index in streams.indices where index != pageNumber - 1 {
+                XCTAssertEqual(resultStreams[index], streams[index])
+            }
+            XCTAssertEqual(replacedPlan.outlineRoot?.child(at: 0)?.destination?.page, replacedPlan.page(at: 2))
+            let link = try XCTUnwrap(replacedPlan.page(at: 0)?.annotations.first?.destination)
+            XCTAssertEqual(link.page, replacedPlan.page(at: 2))
+            XCTAssertEqual(link.point, CGPoint(x: 120, y: 400))
+        }
+        XCTAssertEqual(try Data(contentsOf: plans), planBytes)
+
         let giant = directory.file("oversized.pdf")
         let giantBytes = fixture(pages: 1, userUnit: 100)
         try giantBytes.write(to: giant)
