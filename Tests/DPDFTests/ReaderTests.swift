@@ -426,7 +426,7 @@ final class ReaderTests: XCTestCase {
         workspace.searchField.stringValue = "payment"
         workspace.submitFind()
         try finish(tab.search)
-        XCTAssertEqual(tab.view.highlightedSelections?.count, 10)
+        XCTAssertEqual(tab.view.highlightedSelections?.count, 2)
         XCTAssertEqual(tab.view.currentPage, tab.opened.document.page(at: 0))
         workspace.previousMatch()
         XCTAssertEqual(tab.view.currentPage, tab.opened.document.page(at: 4))
@@ -642,6 +642,72 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.zoomField.stringValue, "125%")
         XCTAssertEqual(tab.zoomFactor, 1.25, accuracy: 0.001)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    func testFindKeepsAllMatchesNavigableButOnlyHighlightsVisiblePages() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("long-find.pdf")
+        try fixture(pages: 240, repeats: 48).write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.singlePage)
+        workspace.showFind()
+        workspace.searchField.stringValue = "payment"
+        workspace.submitFind()
+        try finish(tab.search)
+        XCTAssertEqual(tab.search.matches.count, 10_000)
+        XCTAssertTrue(tab.search.truncated)
+
+        let activeColor = NSColor.systemOrange.withAlphaComponent(0.75)
+        func waitForHighlights(on page: PDFPage) {
+            let deadline = Date().addingTimeInterval(2)
+            while tab.view.highlightedSelections?.contains(where: { $0.pages.contains(page) }) != true, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        func checkHighlights(on page: Int, active: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+            waitForHighlights(on: try XCTUnwrap(tab.opened.document.page(at: page - 1), file: file, line: line))
+            let visible = try XCTUnwrap(tab.view.highlightedSelections, file: file, line: line)
+            XCTAssertFalse(visible.isEmpty, file: file, line: line)
+            XCTAssertLessThanOrEqual(visible.count, 48, file: file, line: line)
+            let pages = Set(visible.flatMap(\.pages).map { tab.opened.document.index(for: $0) + 1 })
+            XCTAssertEqual(pages, [page], file: file, line: line)
+            XCTAssertEqual(visible.filter { $0.color == activeColor }.count, active ? 1 : 0, file: file, line: line)
+        }
+        try checkHighlights(on: 1, active: true)
+        tab.go(to: 100)
+        try checkHighlights(on: 100, active: false)
+        XCTAssertEqual(tab.search.index, 0)
+        workspace.previousMatch()
+        XCTAssertEqual(tab.search.index, 9_999)
+        let last = try XCTUnwrap(tab.search.matches.last?.pages.last)
+        try checkHighlights(on: tab.opened.document.index(for: last) + 1, active: true)
+        workspace.nextMatch()
+        XCTAssertEqual(tab.search.index, 0)
+        try checkHighlights(on: 1, active: true)
+
+        tab.setLayout(.singlePageContinuous)
+        tab.fit(.page)
+        let middle = try XCTUnwrap(tab.opened.document.page(at: 99))
+        let box = middle.bounds(for: .cropBox)
+        let view = tab.view
+        view.placeViewport(on: middle, anchor: CGPoint(x: box.midX, y: box.midY),
+                           at: CGPoint(x: view.bounds.midX, y: view.bounds.midY))
+        waitForHighlights(on: middle)
+        let visible = try XCTUnwrap(view.highlightedSelections)
+        let highlightedPages = Set(visible.flatMap(\.pages))
+        XCTAssertTrue(highlightedPages.contains(middle), "Highlights: \(highlightedPages); visible: \(view.visiblePages)")
+        XCTAssertTrue(highlightedPages.allSatisfy {
+            view.convert($0.bounds(for: view.displayBox), from: $0).standardized.intersects(view.bounds)
+        })
+        XCTAssertLessThan(visible.count, 200)
+        XCTAssertEqual(tab.search.index, 0)
+        workspace.searchField.stringValue = ""
+        workspace.submitFind()
+        XCTAssertNil(view.highlightedSelections)
     }
 
     func testSwitchingTabsDiscardsUncommittedPageAndZoomEdits() throws {

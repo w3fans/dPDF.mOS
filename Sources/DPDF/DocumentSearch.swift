@@ -6,6 +6,7 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
     private let document: PDFDocument
     private var request = UUID()
     private var acceptingMatches = false
+    private var matchesByPage: [Int: [Int]] = [:]
 
     private(set) var query = ""
     private(set) var matches: [PDFSelection] = []
@@ -36,6 +37,7 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
         cancel()
         self.query = query
         matches.removeAll()
+        matchesByPage.removeAll()
         index = 0
         truncated = false
         searching = !query.isEmpty
@@ -64,9 +66,17 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
         didUpdate?(matches[index])
     }
 
+    func matchIndices(on pages: [PDFPage]) -> [Int] {
+        Set(pages.flatMap { matchesByPage[document.index(for: $0)] ?? [] }).sorted()
+    }
+
     func didMatchString(_ instance: PDFSelection) {
         guard acceptingMatches else { return }
         if matches.count < Self.limit {
+            let index = matches.count
+            for page in instance.pages {
+                matchesByPage[document.index(for: page), default: []].append(index)
+            }
             matches.append(instance)
         } else {
             truncated = true

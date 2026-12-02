@@ -53,8 +53,9 @@ final class ReaderTab {
     private var displayRotation = 0
     var pendingReadingPosition: ReadingPosition?
     private var uniformUnit: CGFloat?
-    private weak var activeHighlight: PDFSelection?
-    private weak var styledFirstMatch: PDFSelection?
+    private weak var highlightedQueryFirst: PDFSelection?
+    private var highlightedIndex: Int?
+    private var highlightedMatches: [Int] = []
     private(set) var marks: [DraftMark] = []
     private(set) var draftGeneration = UUID()
     let recoveryID: UUID
@@ -235,6 +236,7 @@ final class ReaderTab {
             view.displayMode = layout
             go(to: page)
         }
+        view.documentView?.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
     }
 
     func rotate() {
@@ -360,21 +362,27 @@ final class ReaderTab {
     }
 
     func highlightMatches() {
-        let passiveColor = NSColor.systemYellow.withAlphaComponent(0.55)
-        if let first = search.matches.first {
-            if first !== styledFirstMatch {
-                search.matches.forEach { $0.color = passiveColor }
-                styledFirstMatch = first
-            }
-            activeHighlight?.color = passiveColor
-            activeHighlight = search.matches[search.index]
-            activeHighlight?.color = NSColor.systemOrange.withAlphaComponent(0.75)
-            view.highlightedSelections = search.matches
-        } else {
-            activeHighlight = nil
-            styledFirstMatch = nil
+        guard !search.searching, let first = search.matches.first else {
+            highlightedQueryFirst = nil
+            highlightedIndex = nil
+            highlightedMatches = []
             view.highlightedSelections = nil
+            return
         }
+        let indices = search.matchIndices(on: view.pagesForFindHighlights())
+        let index = search.index
+        guard highlightedQueryFirst !== first || highlightedIndex != index || highlightedMatches != indices else { return }
+        highlightedQueryFirst = first
+        highlightedIndex = index
+        highlightedMatches = indices
+        let passiveColor = NSColor.systemYellow.withAlphaComponent(0.55)
+        let activeColor = NSColor.systemOrange.withAlphaComponent(0.75)
+        let highlights = indices.map { matchIndex in
+            let match = search.matches[matchIndex]
+            match.color = matchIndex == index ? activeColor : passiveColor
+            return match
+        }
+        view.highlightedSelections = highlights.isEmpty ? nil : highlights
     }
 }
 
@@ -391,6 +399,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     var didResize: ((PDFPage?) -> Void)?
+    var didScrollViewport: (() -> Void)?
     var didRequestZoom: ((CGFloat, NSPoint) -> Void)?
     var didDropFiles: (([URL]) -> Void)?
     var didRequestPage: ((Int) -> Void)?
@@ -648,6 +657,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
             didRequestZoom?(exp(event.scrollingDeltaY * 0.025), point)
         } else {
             super.scrollWheel(with: event)
+            didScrollViewport?()
         }
     }
 
@@ -675,6 +685,25 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     private var viewportCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
 
+    func pagesForFindHighlights() -> [PDFPage] {
+        let visible = visiblePages
+        let fallback = visible.isEmpty ? currentPage.map { [$0] } ?? [] : visible
+        guard displayMode == .singlePageContinuous, let document,
+              let centerPage = page(for: viewportCenter, nearest: true), !visible.contains(centerPage) else {
+            return fallback
+        }
+        // After a scroll PDFKit can report the previous visible pages while hit testing
+        // already reflects the new viewport. Resolve the visible vertical band directly.
+        let edges = [CGPoint(x: bounds.midX, y: bounds.minY), CGPoint(x: bounds.midX, y: bounds.maxY)]
+        let indices = (edges.compactMap { page(for: $0, nearest: true) } + [centerPage]).map(document.index(for:))
+        guard let first = indices.min(), let last = indices.max(), first >= 0, last < document.pageCount else {
+            return fallback
+        }
+        return (first...last).compactMap { document.page(at: $0) }.filter { page in
+            convert(page.bounds(for: displayBox), from: page).standardized.intersects(bounds)
+        }
+    }
+
     private func viewportPage(at point: CGPoint) -> PDFPage? {
         guard displayMode == .singlePageContinuous else { return page(for: point, nearest: true) }
         // The visible page rectangles also handle points in the gap between pages.
@@ -696,6 +725,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         bounds.origin.y += newPoint.y - target.y
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
+        didScrollViewport?()
     }
 
     func revealFacingPage(_ page: PDFPage) {

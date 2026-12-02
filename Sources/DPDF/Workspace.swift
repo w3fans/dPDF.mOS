@@ -79,6 +79,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let markEditBar = MarkEditBar(frame: .zero)
     let searchField = NSSearchField()
     private let searchStatus = NSTextField(labelWithString: "")
+    private var highlightUpdatePending = false
     private let readerStatus = NSTextField(labelWithString: "")
     private let reviewStatus = NSTextField(labelWithString: "")
     private let messageStatus = NSTextField(labelWithString: "")
@@ -137,6 +138,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         )
         NotificationCenter.default.addObserver(
             self, selector: #selector(viewDidChange(_:)), name: .PDFViewScaleChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(visiblePagesDidChange(_:)), name: .PDFViewVisiblePagesChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(visiblePagesDidChange(_:)), name: NSView.boundsDidChangeNotification, object: nil
         )
     }
 
@@ -416,13 +423,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
         tab.search.didUpdate = { [weak self, weak tab] selection in
             guard let self, let tab, active === tab else { return }
-            tab.highlightMatches()
             if let selection { tab.reveal(selection) }
+            tab.highlightMatches()
             refreshFind()
         }
         tab.view.registerForDraggedTypes([.fileURL])
         tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
         tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
+        tab.view.didScrollViewport = { [weak self] in self?.scheduleHighlightUpdate() }
         tab.view.didSelectDraft = { [weak self, weak tab] in
             if let self, self.active === tab { self.refreshMarkEditBar() }
         }
@@ -461,17 +469,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             pin(tab.view, inside: canvas)
             outline.reloadData()
             searchField.stringValue = tab.search.query
-            tab.highlightMatches()
             if cancelledField || !searchVisible { window.makeFirstResponder(tab.view) }
         }
         rebuildTabs()
         refreshControls()
         root.layoutSubtreeIfNeeded()
+        tab.view.documentView?.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
         tab.refit()
         if tab.pendingReadingPosition != nil {
             tab.restorePendingReadingPosition()
             refreshControls()
         }
+        tab.highlightMatches()
         updateThumbnails()
     }
 
@@ -1790,6 +1799,30 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         navigationFeedback = nil
         if notification.name == .PDFViewPageChanged { active.updateFixedZoom() }
         refreshPageAndScale()
+        scheduleHighlightUpdate()
+    }
+
+    @objc private func visiblePagesDidChange(_ notification: Notification) {
+        guard let active else { return }
+        if notification.name == .PDFViewVisiblePagesChanged {
+            guard notification.object as? PDFView === active.view else { return }
+        } else {
+            guard let clip = notification.object as? NSClipView,
+                  clip === active.view.documentView?.enclosingScrollView?.contentView else { return }
+        }
+        scheduleHighlightUpdate()
+    }
+
+    private func scheduleHighlightUpdate() {
+        guard let active, !active.search.matches.isEmpty, !highlightUpdatePending else { return }
+        highlightUpdatePending = true
+        // PDFKit updates visible pages after the scroll callbacks. Coalesce to the next frame.
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            highlightUpdatePending = false
+            self.active?.highlightMatches()
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func refreshControls() {

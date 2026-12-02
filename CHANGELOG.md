@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m8 - 2026-12-02
+
+- Draw Find highlights only on visible pages. Keep the document-wide match count and next/previous navigation.
+
 ## 0.1.61-m7 - 2026-12-02
 
 - Prepare selected pages for the macOS print dialog as a compact vector PDF when qpdf is available. Preserve the selected pages’ streams, crop boxes and review visibility.
