@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.60-m2 - 2026-12-02
+
+- Rotate selected pages counterclockwise. Insert or append selected source pages in the entered order, including repeated pages. A blank append selection includes every page from each file.
+
 ## 0.1.60-m1 - 2026-12-02
 
 - Review copies with signatures or stamps require qpdf to keep the original page streams. If qpdf is unavailable, the export preserves the drafts and leaves the destination untouched.

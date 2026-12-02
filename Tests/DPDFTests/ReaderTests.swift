@@ -1949,6 +1949,18 @@ final class ReaderTests: XCTestCase {
             let fields = views(in: dialog).compactMap { $0 as? NSTextField }
             let pageField = fields.first { $0.accessibilityLabel() == "Page numbers or order" }
             XCTAssertEqual(pageField?.stringValue, "2")
+            let picker = views(in: dialog).compactMap { $0 as? NSPopUpButton }
+                .first { $0.itemTitles.contains(PageEditMode.rotateCounterclockwise.rawValue) }
+            guard let picker, let action = picker.action else { return XCTFail("Expected page operation picker") }
+            let source = fields.first { $0.accessibilityLabel() == "Source page numbers" }
+            XCTAssertFalse(source?.isEnabled ?? true)
+            picker.selectItem(withTitle: PageEditMode.replace.rawValue)
+            XCTAssertTrue(NSApp.sendAction(action, to: picker.target, from: picker))
+            XCTAssertEqual(source?.stringValue, "1")
+            picker.selectItem(withTitle: PageEditMode.append.rawValue)
+            XCTAssertTrue(NSApp.sendAction(action, to: picker.target, from: picker))
+            XCTAssertEqual(source?.stringValue, "")
+            XCTAssertTrue(source?.isEnabled == true)
         }
         RunLoop.main.add(timer, forMode: .modalPanel)
         defer { timer.invalidate() }
@@ -2018,13 +2030,18 @@ final class ReaderTests: XCTestCase {
         }
         func edit(_ mode: PageEditMode, _ pages: String, _ inputs: [PageInput] = []) throws -> PDFDocument {
             let output = directory.file(mode.rawValue + ".pdf")
-            try PageEdit(mode: mode, pages: pages, sourcePages: "2", inputs: inputs)
+            try PageEdit(mode: mode, pages: pages, sourcePages: mode == .append ? "" : "2", inputs: inputs)
                 .write(opened, to: output, protecting: [])
             return try XCTUnwrap(PDFDocument(url: output))
         }
         let rotated = try edit(.rotate, "2")
         XCTAssertEqual(rotated.page(at: 1)?.rotation, 180)
         XCTAssertEqual(try contents(rotated, 1), try contents(opened.document, 1))
+        let counterclockwise = try edit(.rotateCounterclockwise, "1–2")
+        XCTAssertEqual((0..<3).compactMap { counterclockwise.page(at: $0)?.rotation }, [270, 0, 180])
+        for index in 0..<3 {
+            XCTAssertEqual(try contents(counterclockwise, index), try contents(opened.document, index))
+        }
         let reordered = try edit(.reorder, "3,1,2")
         XCTAssertEqual(reordered.outlineRoot?.child(at: 0)?.label, "Last clause")
         let target = try XCTUnwrap(reordered.outlineRoot?.child(at: 0)?.destination?.page)
@@ -2307,7 +2324,7 @@ final class ReaderTests: XCTestCase {
         let donor = try OpenedPDF(url: donorURL)
         func edited(_ mode: PageEditMode, _ pages: String, _ incoming: [PageInput] = []) throws -> PDFDocument {
             let output = directory.file(mode.rawValue + ".pdf")
-            try PageEdit(mode: mode, pages: pages, sourcePages: "2", inputs: incoming)
+            try PageEdit(mode: mode, pages: pages, sourcePages: mode == .append ? "" : "2", inputs: incoming)
                 .write(source, to: output, protecting: [])
             return try XCTUnwrap(PDFDocument(url: output))
         }
@@ -2333,6 +2350,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(rotated.page(at: 0)?.rotation, 0)
         XCTAssertEqual(rotated.page(at: 1)?.rotation, 90)
         XCTAssertEqual(rotated.page(at: 6)?.rotation, 90)
+        let counterclockwise = try edited(.rotateCounterclockwise, "2,7")
+        XCTAssertEqual(counterclockwise.page(at: 0)?.rotation, 0)
+        XCTAssertEqual(counterclockwise.page(at: 1)?.rotation, 270)
+        XCTAssertEqual(counterclockwise.page(at: 6)?.rotation, 270)
         let reordered = try edited(.reorder, "10,9,8,7,6,5,4,3,2,1")
         XCTAssertTrue(reordered.page(at: 0)?.string?.contains("Review clause 10:") == true)
         XCTAssertTrue(reordered.page(at: 9)?.annotations.contains { $0.contents == note.contents } == true)
@@ -4821,6 +4842,53 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(PDFDocument(url: inserted)?.pageCount, 4)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
         XCTAssertEqual(try Data(contentsOf: primary), primaryBytes)
+    }
+
+    func testAppendingSelectedPagesPreservesOrderStreamsAndRepeatedAnnotationThreads() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let main = directory.file("main.pdf")
+        let first = directory.file("first.pdf")
+        let second = directory.file("second.pdf")
+        let original = fixture(pages: 1)
+        let threaded = fixture(pages: 3, repeats: 8, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /Popup 13 0 R /Contents (Note) >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [65 500 200 580] /Parent 12 0 R >>",
+        ]])
+        let other = fixture(pages: 3, repeats: 13)
+        for (url, bytes) in [(main, original), (first, threaded), (second, other)] {
+            try bytes.write(to: url)
+        }
+        let source = try OpenedPDF(url: main, protectedPDFTool: tool)
+        let donors = try [first, second].map(PageInput.init(url:))
+        let output = directory.file("appended.pdf")
+        try PageEdit(mode: .append, pages: "", sourcePages: "3,1,1", inputs: donors)
+            .write(source, to: output, protecting: [])
+        var expected = try rawStreams(at: main, in: directory, tool: tool)
+        for input in [first, second] {
+            let raw = try rawStreams(at: input, in: directory, tool: tool)
+            expected += [raw[2], raw[0], raw[0]]
+        }
+        XCTAssertEqual(try rawStreams(at: output, in: directory, tool: tool), expected)
+        let structure = try PageAssembly.DocumentMetadata(from: output, into: directory.file("links.json"), tool: tool)
+        var notes: [String] = []
+        for page in [2, 3] {
+            let entries = try XCTUnwrap(try structure.annotationEntries(on: page) as? [String])
+            XCTAssertEqual(entries.count, 2)
+            let note = try XCTUnwrap(try structure.object(entries[0]) as? [String: Any])
+            let popup = try XCTUnwrap(try structure.object(entries[1]) as? [String: Any])
+            XCTAssertEqual(note["/Popup"] as? String, entries[1])
+            XCTAssertEqual(popup["/Parent"] as? String, entries[0])
+            notes.append(entries[0])
+        }
+        XCTAssertEqual(Set(notes).count, 2)
+        let saved = try Data(contentsOf: output)
+        XCTAssertThrowsError(try PageEdit(mode: .append, pages: "", sourcePages: "4", inputs: donors)
+            .write(source, to: output, protecting: []))
+        XCTAssertEqual(try Data(contentsOf: output), saved)
+        for (url, bytes) in [(main, original), (first, threaded), (second, other)] {
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
     }
 
     func testPageEditingRefusesReviewCatalogWithoutWritingOutput() throws {

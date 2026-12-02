@@ -353,31 +353,34 @@ extension PageAssembly {
                                               into: temporary.appendingPathComponent("source-\(selection.source)-annots.json"),
                                               tool: tool)
             // qpdf may copy a linked annotation separately from its copy in /Annots.
-            var imported: [String: String] = [:]
+            var imported: [String: [String]] = [:]
             for (offset, page) in selection.pages.enumerated() {
                 let before = try source.annotationEntries(on: page)
                 let after = try output.annotationEntries(on: outputPage + offset)
                 guard before.count == after.count else { throw PageEditError.reviewMetadata }
                 for (original, copy) in zip(before, after) {
                     if let original = original as? String, let copy = copy as? String {
-                        imported[original] = copy
+                        imported[original, default: []].append(copy)
                     }
                 }
             }
-            for (original, copy) in imported {
+            for (original, copies) in imported {
                 guard let annotation = try source.object(original) as? [String: Any],
-                      var importedAnnotation = try output.object(copy) as? [String: Any],
-                      let subtype = annotation["/Subtype"] as? String,
-                      subtype == importedAnnotation["/Subtype"] as? String else { throw PageEditError.reviewMetadata }
+                      let subtype = annotation["/Subtype"] as? String else { throw PageEditError.reviewMetadata }
                 let keys = subtype == "/Popup" ? ["/Parent"] : ["/IRT", "/Popup"]
-                var changed = false
-                for key in keys {
-                    guard let target = annotation[key] as? String, let importedTarget = imported[target],
-                          importedAnnotation[key] as? String != importedTarget else { continue }
-                    importedAnnotation[key] = importedTarget
-                    changed = true
+                for (occurrence, copy) in copies.enumerated() {
+                    guard var importedAnnotation = try output.object(copy) as? [String: Any],
+                          subtype == importedAnnotation["/Subtype"] as? String else { throw PageEditError.reviewMetadata }
+                    var changed = false
+                    for key in keys {
+                        guard let target = annotation[key] as? String, let targets = imported[target] else { continue }
+                        let importedTarget = targets[min(occurrence, targets.count - 1)]
+                        guard importedAnnotation[key] as? String != importedTarget else { continue }
+                        importedAnnotation[key] = importedTarget
+                        changed = true
+                    }
+                    if changed { changes["obj:" + copy] = ["value": importedAnnotation] }
                 }
-                if changed { changes["obj:" + copy] = ["value": importedAnnotation] }
             }
         }
         guard !changes.isEmpty else { return assembled }

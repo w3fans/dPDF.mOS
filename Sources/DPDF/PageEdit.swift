@@ -10,6 +10,7 @@ enum PageEditError: LocalizedError {
     case invalidOrder
     case singleSourcePageRequired
     case invalidTarget
+    case tooManyPages
     case invalidImage
     case outputUnavailable
     case assemblyFailed
@@ -22,6 +23,7 @@ enum PageEditError: LocalizedError {
         case .invalidOrder: return "Enter every page number exactly once, in the intended order."
         case .singleSourcePageRequired: return "Choose exactly one source page for replacement."
         case .invalidTarget: return "Enter a valid target page number."
+        case .tooManyPages: return "Select at most 100,000 output pages."
         case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
@@ -33,6 +35,7 @@ enum PageEditMode: String, CaseIterable {
     case extract = "Extract Pages"
     case remove = "Remove Pages"
     case rotate = "Rotate Pages Clockwise"
+    case rotateCounterclockwise = "Rotate Pages Counterclockwise"
     case reorder = "Reorder Pages"
     case insert = "Insert from File"
     case replace = "Replace Page"
@@ -40,6 +43,14 @@ enum PageEditMode: String, CaseIterable {
 
     var usesExternalFile: Bool {
         self == .insert || self == .replace || self == .append
+    }
+
+    var rotationDegrees: Int? {
+        switch self {
+        case .rotate: return 90
+        case .rotateCounterclockwise: return -90
+        default: return nil
+        }
     }
 }
 
@@ -57,6 +68,20 @@ struct PageEdit {
             throw PageEditError.invalidOrder
         }
         return order
+    }
+
+    private func incomingPages(count: Int, limit: Int) throws -> [Int] {
+        if sourcePages.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard count <= limit else { throw PageEditError.tooManyPages }
+            return Array(0..<count)
+        }
+        var pages: [Int] = []
+        for group in sourcePages.split(separator: ",", omittingEmptySubsequences: false) {
+            let range = try PDFPageSelection.ranges(String(group)).indices(count: count)
+            guard range.count <= limit - pages.count else { throw PageEditError.tooManyPages }
+            pages.append(contentsOf: range)
+        }
+        return pages
     }
 
     func write(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
@@ -77,7 +102,7 @@ struct PageEdit {
         let count = document.pageCount
 
         switch mode {
-        case .extract, .remove, .rotate:
+        case .extract, .remove, .rotate, .rotateCounterclockwise:
             let selected = try PDFPageSelection.ranges(pages).indices(count: count)
             let all = IndexSet(integersIn: 0..<count)
             let retained = mode == .extract ? selected : mode == .remove ? all.subtracting(selected) : all
@@ -86,7 +111,7 @@ struct PageEdit {
                 let copiedThreads: Set<Int> = mode == .extract && PageAssembly.hasAnnotationThreads(in: document, pages: retained)
                     ? [0] : []
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
-                                              rotations: mode == .rotate ? selected : [],
+                                              rotation: mode.rotationDegrees.map { (pages: selected, degrees: $0) },
                                               preserveCatalog: mode != .extract, reviewedSource: reviewed,
                                               copiedThreads: copiedThreads, tool: assembler,
                                               to: destination, protecting: protected)
@@ -100,10 +125,10 @@ struct PageEdit {
                     extracted.insert(page, at: offset)
                 }
                 document = extracted
-            } else if mode == .rotate {
+            } else if let degrees = mode.rotationDegrees {
                 for index in selected {
                     guard let page = document.page(at: index) else { throw PageEditError.outputUnavailable }
-                    page.rotation = (page.rotation + 90) % 360
+                    page.rotation = (page.rotation + degrees + 360) % 360
                 }
             } else {
                 for index in selected.reversed() { document.removePage(at: index) }
@@ -155,18 +180,19 @@ struct PageEdit {
             var reviewedDonors: [Int: PDFDocument] = [:]
             var copiedThreads = Set<Int>()
             var inserted: [PageAssembly.Selection] = []
+            var remainingPages = 100_000 - count + (mode == .replace ? 1 : 0)
             let preserveWithQPDF = assembler != nil
             for input in inputs {
                 let prepared = try input.editingSnapshot(photoSize: photoSize, allowReviewMetadata: preserveWithQPDF)
                 let other = prepared.document
-                let selected = try (mode == .append ? PDFPageSelection.all : .ranges(sourcePages))
-                    .indices(count: other.pageCount)
+                let selected = try incomingPages(count: other.pageCount, limit: remainingPages)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
+                remainingPages -= selected.count
                 if preserveWithQPDF {
                     let sourceIndex = inputSnapshots.count
                     if ReviewRevisions.hasMetadata(in: other) { reviewedDonors[sourceIndex] = other }
-                    if PageAssembly.hasAnnotationThreads(in: other, pages: selected) { copiedThreads.insert(sourceIndex) }
-                    inserted.append(.init(source: sourceIndex, pages: Array(selected)))
+                    if PageAssembly.hasAnnotationThreads(in: other, pages: IndexSet(selected)) { copiedThreads.insert(sourceIndex) }
+                    inserted.append(.init(source: sourceIndex, pages: selected))
                     inputSnapshots.append(prepared.bytes)
                     continue
                 }

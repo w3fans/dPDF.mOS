@@ -27,11 +27,12 @@ enum PageAssembly {
         return false
     }
 
-    static func stage(sources: [Data], selections: [Selection], rotations: IndexSet = [], replacement: Int? = nil,
+    static func stage(sources: [Data], selections: [Selection], rotation: (pages: IndexSet, degrees: Int)? = nil,
+                      replacement: Int? = nil,
                       preserveCatalog: Bool = true, reviewedSource: PDFDocument? = nil,
                       reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [],
                       tool: URL, to destination: URL, protecting protected: [PDFSource]) throws -> PDFStagedWrite {
-        let data = try assemble(sources: sources, selections: selections, rotations: rotations,
+        let data = try assemble(sources: sources, selections: selections, rotation: rotation,
                                 replacement: replacement, preserveCatalog: preserveCatalog,
                                 reviewedSource: reviewedSource, reviewedDonors: reviewedDonors,
                                 copiedThreads: copiedThreads, tool: tool)
@@ -43,7 +44,7 @@ enum PageAssembly {
                      preserveCatalog: false, tool: tool, sizeLimit: 256 * 1024 * 1024, execution: execution)
     }
 
-    private static func assemble(sources: [Data], selections: [Selection], rotations: IndexSet = [],
+    private static func assemble(sources: [Data], selections: [Selection], rotation: (pages: IndexSet, degrees: Int)? = nil,
                                  replacement: Int? = nil, preserveCatalog: Bool, reviewedSource: PDFDocument? = nil,
                                  reviewedDonors: [Int: PDFDocument] = [:], copiedThreads: Set<Int> = [], tool: URL,
                                  sizeLimit: Int? = nil, execution: PrintExecution? = nil) throws -> Data {
@@ -89,7 +90,10 @@ enum PageAssembly {
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
         var arguments = ["--job-json-file=" + jobURL.path]
         // The rotation option has different JSON types in qpdf 11 and 12.
-        if !rotations.isEmpty { arguments.append("--rotate=+90:" + range(Array(rotations))) }
+        if let rotation {
+            let sign = rotation.degrees > 0 ? "+" : ""
+            arguments.append("--rotate=\(sign)\(rotation.degrees):" + range(Array(rotation.pages)))
+        }
         try run(tool, arguments: arguments, execution: execution)
         if !copiedThreads.isEmpty {
             result = try restoreCopiedAnnotationThreads(from: urls, copiedThreads: copiedThreads, selections: selections,

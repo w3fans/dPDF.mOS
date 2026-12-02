@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.60.
 
-The current Mac preview is `v0.1.60-m1`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.60-m2`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -49,8 +49,11 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   the CUPS job ID. Password-protected PDFs must be unlocked and allow
   printing. Quick Print preserves the encrypted source.
 - Choose **Edit Pages** in the Pages sidebar or the File menu to extract, remove, rotate, reorder, insert,
-  replace, or append pages in a separate copy. Insert, replace and append accept
-  PDF, PNG and JPEG. Page editing supports unlocked password-protected source
+  replace, or append pages in a separate copy. Rotate pages clockwise or
+  counterclockwise. Insert, replace and append accept PDF, PNG and JPEG.
+  For insert and append, leave the source selection blank to include every page
+  or enter ranges in the order you want them. Append applies the same selection
+  to each chosen file. Page editing supports unlocked password-protected source
   PDFs that allow page assembly when qpdf is installed (`brew install qpdf`).
   dPDF checks the absolute path in `DPDF_QPDF_BINARY`, its executable directory,
   absolute directories in `PATH`, and the standard Homebrew locations, in that order.

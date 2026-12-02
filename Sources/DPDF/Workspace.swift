@@ -3,6 +3,28 @@ import CoreFoundation
 import PDFKit
 import UniformTypeIdentifiers
 
+private final class PageEditModePicker: NSPopUpButton {
+    let sourcePages = NSTextField()
+    var mode: PageEditMode { PageEditMode.allCases[indexOfSelectedItem] }
+
+    init() {
+        super.init(frame: .zero, pullsDown: false)
+        addItems(withTitles: PageEditMode.allCases.map(\.rawValue))
+        target = self
+        action = #selector(updateSourcePages)
+        sourcePages.setAccessibilityLabel("Source page numbers")
+        sourcePages.placeholderString = "Blank means all pages"
+        updateSourcePages()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func updateSourcePages() {
+        sourcePages.isEnabled = mode.usesExternalFile
+        sourcePages.stringValue = mode == .replace ? "1" : ""
+    }
+}
+
 enum ReaderAppearance: String, CaseIterable {
     case system = "System"
     case light = "Light"
@@ -736,18 +758,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         modalInProgress = true
         defer { modalInProgress = false }
 
-        let action = NSPopUpButton()
-        action.addItems(withTitles: PageEditMode.allCases.map(\.rawValue))
+        let action = PageEditModePicker()
         let pages = NSTextField(string: String(current))
         pages.setAccessibilityLabel("Page numbers or order")
-        let incoming = NSTextField(string: "1")
-        incoming.setAccessibilityLabel("Source page numbers")
+        let incoming = action.sourcePages
         for field in [pages, incoming] {
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
         }
         let controls = NSStackView(views: [
             action, NSTextField(labelWithString: "Pages, order, or target"), pages,
-            NSTextField(labelWithString: "Source pages for Insert or Replace"), incoming
+            NSTextField(labelWithString: "Source pages for Insert, Replace, or Append"), incoming
         ])
         controls.orientation = .vertical
         controls.alignment = .leading
@@ -761,7 +781,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let mode = PageEditMode.allCases[action.indexOfSelectedItem]
+        let mode = action.mode
         var selectedPages = pages.stringValue
         if mode == .reorder {
             let typed = selectedPages == String(current) ? nil : selectedPages
