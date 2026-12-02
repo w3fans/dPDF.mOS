@@ -122,11 +122,11 @@ extension PageAssembly {
         }
 
         func normalized(_ dest: [Any]) throws -> [Any] {
-            guard (2...6).contains(dest.count) else { throw PageEditError.assemblyFailed }
+            guard (2...6).contains(dest.count) else { throw PageEditError.invalidBookmarkCoordinate }
             let coordinates = try dest.dropFirst().map {
                 let value = try resolveReferences($0)
                 guard value is NSNull || value is NSNumber || (value as? String)?.hasPrefix("/") == true else {
-                    throw PageEditError.assemblyFailed
+                    throw PageEditError.invalidBookmarkCoordinate
                 }
                 return value
             }

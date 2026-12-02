@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.62-m6 - 2026-12-02
+
+- Add Fedora’s eight command-line page assembly operations. Edited PDFs retain the original page streams and source files stay unchanged.
+
 ## 0.1.62-m5 - 2026-12-02
 
 - Correct remaining scroll offset after PDFKit lays out a new scale so the reader keeps its reading point.

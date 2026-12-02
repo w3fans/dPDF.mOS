@@ -16,6 +16,7 @@ enum PageEditError: LocalizedError {
     case invalidImagePageSize
     case outputUnavailable
     case assemblyFailed
+    case invalidBookmarkCoordinate
 
     var errorDescription: String? {
         switch self {
@@ -31,6 +32,7 @@ enum PageEditError: LocalizedError {
         case .invalidImagePageSize: return "Image pages must be at most 200 inches wide and high at actual size."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
+        case .invalidBookmarkCoordinate: return "An unsupported bookmark coordinate prevents preserving the page destination."
         }
     }
 }
@@ -165,12 +167,15 @@ struct PageEdit {
             }
         case .insert, .replace, .append:
             var insertion = count
-            if mode != .append {
-                let last = mode == .insert ? count + 1 : count
-                guard let target = Int(pages.trimmingCharacters(in: .whitespaces)),
-                      (1...last).contains(target), inputs.count == 1 else {
+            if mode == .replace {
+                guard inputs.count == 1,
+                      let targets = try? Self.selectedPages(pages, count: count, limit: 1), targets.count == 1 else {
                     throw PageEditError.invalidTarget
                 }
+                insertion = targets[0]
+            } else if mode == .insert {
+                guard inputs.count == 1, let target = Int(pages.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      (1...(count + 1)).contains(target) else { throw PageEditError.invalidTarget }
                 insertion = target - 1
             }
             guard !inputs.isEmpty else { throw PageEditError.invalidTarget }

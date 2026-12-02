@@ -10,6 +10,7 @@ enum ReaderCommand {
         case search = "--probe-search"
         case select = "--probe-select"
         case render = "--render-page"
+        case assemble = "--assemble"
 
         var usage: String {
             switch self {
@@ -19,6 +20,7 @@ enum ReaderCommand {
             case .search: return rawValue + " PDF QUERY"
             case .select: return rawValue + " PDF PAGE X Y WIDTH HEIGHT"
             case .render: return rawValue + " PDF PAGE OUTPUT.ppm [WIDTH]"
+            case .assemble: return rawValue + " OPERATION INPUT OUTPUT PAGES SOURCE_PAGES [SOURCE ...]"
             }
         }
 
@@ -29,6 +31,7 @@ enum ReaderCommand {
             case .page, .search: return 2...2
             case .select: return 6...6
             case .render: return 3...4
+            case .assemble: return 5...Int.max
             }
         }
     }
@@ -62,9 +65,13 @@ enum ReaderCommand {
         case .help:
             print("Usage: dPDF [PDF ...]")
             for option in Command.allCases { print("       dPDF " + option.usage) }
+            print("Page operations: replace, insert, remove, extract, merge, rotate-right, rotate-left, reorder.")
             return
         case .version:
             print(installedVersion.map { "dPDF \($0) (reader development preview)" } ?? "dPDF (unbundled development build)")
+            return
+        case .assemble:
+            try assemble(arguments)
             return
         default:
             break
@@ -109,6 +116,43 @@ enum ReaderCommand {
         default:
             break
         }
+    }
+
+    private static func assemble(_ arguments: [String]) throws {
+        let operations: [String: PageEditMode] = [
+            "replace": .replace, "insert": .insert, "remove": .remove, "extract": .extract,
+            "merge": .append, "rotate-right": .rotate, "rotate-left": .rotateCounterclockwise, "reorder": .reorder,
+        ]
+        let operation = arguments[0]
+        guard let mode = operations[operation] else { throw Failure(message: "Unknown page operation: \(operation)") }
+        let paths = arguments.dropFirst(5)
+        guard mode.usesExternalFile ? !paths.isEmpty : paths.isEmpty,
+              (mode != .insert && mode != .replace) || paths.count == 1 else {
+            throw Failure(message: "Insert and replace take one source, merge takes one or more, and other operations take none.")
+        }
+        guard let tool = ProtectedPDF.installedTool else {
+            throw Failure(message: "Install qpdf to assemble pages while preserving the original page streams.")
+        }
+        let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[1]), protectedPDFTool: tool)
+        let destination = URL(fileURLWithPath: arguments[2])
+        let inputs: [PageInput] = try paths.map { path in
+            let url = URL(fileURLWithPath: path)
+            if ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()) {
+                return .image(try ImagePageSource(url: url))
+            }
+            return .pdf(try OpenedPDF(url: url, protectedPDFTool: tool))
+        }
+        let edit = PageEdit(mode: mode, pages: arguments[3], sourcePages: arguments[4], inputs: inputs)
+        if PDFSignatures.hasSignedFields(in: source.document) || inputs.contains(where: {
+            if case .pdf(let pdf) = $0 { return PDFSignatures.hasSignedFields(in: pdf.document) }
+            return false
+        }) {
+            FileHandle.standardError.write(Data("Page assembly can invalidate existing digital signatures in the edited copy.\n".utf8))
+        }
+        let staged = try edit.stage(source, to: destination, protecting: [])
+        let count = try staged.pageCount()
+        try staged.publish(protecting: [])
+        print("saved_pages=\(count) output=\(destination.path)")
     }
 
     private static func checkExtraction(_ document: PDFDocument) throws {

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.62.
 
-The current Mac preview is `v0.1.62-m5`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.62-m6`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -29,6 +29,12 @@ for the reader and supports headless `--probe`, `--probe-page`, `--probe-search`
 `--version` for the packaged Mac version. Page numbers start at 1. Selection
 coordinates run from 0 to 1 from the top left of the rotated crop. Raster
 output is binary PPM.
+
+`--assemble` supports `extract`, `remove`, `reorder`, `rotate-right`,
+`rotate-left`, `insert`, `replace`, and `merge`. It requires qpdf and writes
+a separate PDF. Page lists use one-based ranges. Pass an empty string for
+unused selections. For example, extract pages 3 and 1 in that order with
+`dPDF --assemble extract input.pdf output.pdf "3,1" ""`.
 
 ## Read a PDF
 

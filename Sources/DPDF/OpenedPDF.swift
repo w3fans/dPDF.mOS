@@ -202,6 +202,12 @@ final class PDFStagedWrite: Sendable {
 
     deinit { _ = unlink(temporary) }
 
+    func pageCount() throws -> Int {
+        guard let document = PDFDocument(url: URL(fileURLWithPath: temporary)),
+              !document.isLocked, document.pageCount > 0 else { throw PDFError.invalidDocument }
+        return document.pageCount
+    }
+
     func publish(protecting newlyOpened: [PDFSource]) throws {
         try PDFSource.check(output, against: sources + newlyOpened)
         // Rename replaces the directory entry without editing an existing inode.

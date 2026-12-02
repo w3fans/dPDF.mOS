@@ -57,6 +57,10 @@ window. The unchanged upstream reader suite checks rotation and crop
 coordinates, case-insensitive occurrence counts and the 10,000-hit boundary.
 Additional packaged checks validate the native version, PPM dimensions and
 source-alias protection. Probe timings and pixel checksums describe PDFKit.
+The Fedora-compatible `--assemble` entry point uses the native page assembly
+backend with qpdf. Its packaged tests verify all eight operation names, ordered
+and repeated page selections, exact raw page streams, last-page replacement
+bookmarks, and source and destination preservation on failure.
 
 ## Validation
 
