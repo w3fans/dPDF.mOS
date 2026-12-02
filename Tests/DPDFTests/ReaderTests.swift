@@ -4523,6 +4523,62 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.window.frame.width, originalWidth)
     }
 
+    func testOpeningReviewedPDFRestoresCatalogVisibilityBeforeAttachingThumbnails() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("edited-elsewhere.pdf")
+        let workspaceID = "d790ba9d-5414-4a2e-a004-55c338baabf1"
+        let metadata = """
+            {"schema_version":2,"workspace":"\(workspaceID)","current":2,"visible":true,"filter":"current",
+             "revisions":[{"id":1,"label":"First pass"},{"id":2,"label":"Current"}],
+             "remarks":[
+                {"id":1,"page":0,"revision":1,"kind":"note","bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"Old"},
+                {"id":2,"page":0,"revision":2,"kind":"note","bounds":{"x":0.2,"y":0.2,"width":0.1,"height":0.1},"text":"Current"}
+             ]}
+            """
+        let bytes = fixture(pages: 2, reviewMetadata: metadata, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [70 500 95 525] /F 4 /NM (dpdf-review:\(workspaceID):1) /Contents (Old) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [140 500 165 525] /F 38 /NM (dpdf-review:\(workspaceID):2) /Contents (Current) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [210 500 235 525] /F 4 /NM (outside-review) /Contents (Foreign) >>",
+        ], [
+            "<< /Type /Annot /Subtype /Text /Rect [70 500 95 525] /F 4 /IRT 10 0 R /RT /R /Contents (Reply to Old) >>",
+        ]])
+        try bytes.write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let document = tab.opened.document
+        let first = try XCTUnwrap(document.page(at: 0))
+        let second = try XCTUnwrap(document.page(at: 1))
+        let flags = PDFAnnotationKey(rawValue: "/F")
+        func annotationFlags(_ page: PDFPage) -> [Int] {
+            page.annotations.map { ($0.value(forAnnotationKey: flags) as? NSNumber)?.intValue ?? 0 }
+        }
+        XCTAssertEqual(annotationFlags(first), [4, 38, 4])
+        XCTAssertEqual(annotationFlags(second), [4])
+
+        func findThumbnails(in view: NSView) -> PDFThumbnailView? {
+            (view as? PDFThumbnailView) ?? view.subviews.lazy.compactMap { findThumbnails(in: $0) }.first
+        }
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let thumbnails = try XCTUnwrap(findThumbnails(in: content))
+        let deadline = Date().addingTimeInterval(2)
+        while thumbnails.pdfView == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(thumbnails.pdfView === tab.view)
+        XCTAssertTrue(tab.reviewWasOpened)
+        XCTAssertEqual(annotationFlags(first), [38, 4, 4])
+        XCTAssertEqual(annotationFlags(second), [38])
+        XCTAssertEqual(try tab.review.get().visibleRemarks.map(\.text), ["Current"])
+        XCTAssertFalse(tab.hasReviewDraft)
+
+        let pristine = directory.file("byte-copy.pdf")
+        try tab.opened.saveAs(pristine)
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+        XCTAssertEqual(try Data(contentsOf: pristine), bytes)
+    }
+
     func testFedoraReviewRevisionsFilterOnlyOwnedRemarksAndPreserveSourceBytes() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

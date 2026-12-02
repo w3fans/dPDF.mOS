@@ -38,6 +38,7 @@ final class ReaderTab {
         let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
                                          presentationUnits: opened.presentationUnits)
         observeReview(review)
+        review.apply(review.state, to: view)
         return review
     }
     private(set) var reviewWasOpened = false

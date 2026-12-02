@@ -481,6 +481,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             refreshControls()
         }
         tab.highlightMatches()
+        if tab.hasReview, !tab.reviewWasOpened {
+            DispatchQueue.main.async { [weak self, weak tab] in
+                guard let self, let tab, active === tab else { return }
+                _ = tab.review
+                refreshReviewSidebar()
+                refreshReaderStatus()
+            }
+        }
         updateThumbnails()
     }
 

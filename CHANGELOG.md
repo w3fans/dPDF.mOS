@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.62-m3 - 2026-12-02
+
+- Restore the saved review filter when opening a PDF, even if an external editor changed the visibility flags on owned remarks. Apply the filter before attaching the thumbnail sidebar.
+- Build native printer selection with older and newer macOS SDKs.
+
 ## 0.1.62-m2 - 2026-12-02
 
 - Cancel unfinished searches when Find closes so a late result cannot move the reader. Reopening Find lets you run the same query again.

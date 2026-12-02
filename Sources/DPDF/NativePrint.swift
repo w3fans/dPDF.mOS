@@ -83,8 +83,17 @@ struct PrintQueue: Equatable {
     }
 
     private static func queue(for printer: PMPrinter) -> PrintQueue? {
-        guard let id = PMPrinterGetID(printer) as String?, !id.isEmpty else { return nil }
-        return PrintQueue(id: id, displayName: (PMPrinterGetName(printer) as String?) ?? id)
+        guard let id = printerString(PMPrinterGetID(printer)), !id.isEmpty else { return nil }
+        return PrintQueue(id: id, displayName: printerString(PMPrinterGetName(printer)) ?? id)
+    }
+
+    // Older SDKs import these borrowed PrintCore strings as Unmanaged.
+    private static func printerString(_ value: Unmanaged<CFString>?) -> String? {
+        value?.takeUnretainedValue() as String?
+    }
+
+    private static func printerString(_ value: CFString?) -> String? {
+        value as String?
     }
 
     func select(in info: NSPrintInfo) {
