@@ -1,27 +1,33 @@
 import Foundation
 
 // PDFKit preserves the existing review catalog entry but exposes no catalog setter.
-// Update that single object in PDFKit's classic cross-reference output.
+// Update the catalog and any transport fields in PDFKit's classic cross-reference output.
 enum ReviewCatalog {
-    static func replacingMetadata(in data: Data, with metadata: Data, inserting: Bool = false) throws -> Data {
-        guard let json = String(data: metadata, encoding: .utf8),
-              let utf16 = json.data(using: .utf16BigEndian) else { throw ReviewError.verificationFailed(.catalog) }
+    static func replacingMetadata(in data: Data, with metadata: Data, inserting: Bool = false,
+                                  annotationNames: [String: String] = [:]) throws -> Data {
+        guard let json = String(data: metadata, encoding: .utf8) else { throw ReviewError.verificationFailed(.catalog) }
+        let encoded = Data(((inserting ? " /dPDFReview " : "/dPDFReview ") + pdfString(json) + (inserting ? " " : "")).utf8)
+        return try rewritingMetadata(in: data, with: encoded, inserting: inserting, annotationNames: annotationNames)
+    }
+
+    private static func pdfString(_ value: String) -> String {
+        let utf16 = value.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] }
         let hexDigits = Array("0123456789ABCDEF".utf8)
-        var encoded = Data((inserting ? " /dPDFReview <FEFF" : "/dPDFReview <FEFF").utf8)
+        var encoded = Array("<FEFF".utf8)
         for byte in utf16 {
             encoded.append(hexDigits[Int(byte >> 4)])
             encoded.append(hexDigits[Int(byte & 15)])
         }
         encoded.append(62)
-        if inserting { encoded.append(32) }
-        return try rewritingMetadata(in: data, with: encoded, inserting: inserting)
+        return String(decoding: encoded, as: UTF8.self)
     }
 
     static func removingMetadata(in data: Data) throws -> Data {
         try rewritingMetadata(in: data, with: Data())
     }
 
-    private static func rewritingMetadata(in data: Data, with encoded: Data, inserting: Bool = false) throws -> Data {
+    private static func rewritingMetadata(in data: Data, with encoded: Data, inserting: Bool = false,
+                                          annotationNames: [String: String] = [:]) throws -> Data {
         let tail = String(decoding: data.suffix(1024), as: UTF8.self)
         guard let match = groups(#"startxref\s+(\d+)\s+%%EOF\s*$"#, in: tail),
               let xref = Int(match[0]), xref > 0, xref < data.count else { throw ReviewError.verificationFailed(.catalog) }
@@ -67,23 +73,89 @@ enum ReviewCatalog {
             field = try metadataRange(in: objectText)
         }
         let range = (entry.offset + field.lowerBound)..<(entry.offset + field.upperBound)
-        let delta = encoded.count - range.count
+        let sortedEntries = entries.values.sorted { $0.offset < $1.offset }
+        var edits = try annotationEdits(in: data, entries: sortedEntries, end: xref, names: annotationNames)
+        edits.append(Replacement(range: range, bytes: encoded))
+        edits.sort { $0.range.lowerBound < $1.range.lowerBound }
         var tableLines = lines
-        for item in entries.values {
-            let offset = item.offset >= next ? item.offset + delta : item.offset
+        var delta = 0
+        var editIndex = 0
+        for item in sortedEntries {
+            while editIndex < edits.count, edits[editIndex].range.upperBound <= item.offset {
+                delta += edits[editIndex].bytes.count - edits[editIndex].range.count
+                editIndex += 1
+            }
+            let offset = item.offset + delta
             guard offset > 0, offset <= 9_999_999_999 else { throw ReviewError.verificationFailed(.catalog) }
             tableLines[item.line] = String(format: "%010lld %05d n ", Int64(offset), item.generation)
         }
         for index in tableLines.indices where tableLines[index].hasSuffix(" f") {
             tableLines[index].append(" ")
         }
-        var result = Data(data[..<range.lowerBound])
-        result.append(encoded)
-        result.append(data[range.upperBound..<xref])
+        var result = Data()
+        var position = 0
+        for edit in edits {
+            guard position <= edit.range.lowerBound else { throw ReviewError.verificationFailed(.catalog) }
+            result.append(data[position..<edit.range.lowerBound])
+            result.append(edit.bytes)
+            position = edit.range.upperBound
+        }
+        result.append(data[position..<xref])
         let newXref = result.count
         result.append(Data((tableLines.joined(separator: "\n")
                            + "\ntrailer\n\(trailer)\nstartxref\n\(newXref)\n%%EOF\n").utf8))
         return result
+    }
+
+    private struct Replacement {
+        let range: Range<Int>
+        let bytes: Data
+    }
+
+    private static func annotationEdits(in data: Data, entries: [Entry], end: Int,
+                                        names: [String: String]) throws -> [Replacement] {
+        guard !names.isEmpty else { return [] }
+        let author = try NSRegularExpression(pattern: #"/T[\x00\t\n\f\r ]*(\(dpdf-export:[\da-f-]+:\d+\)|<[\da-fA-F\t\n\f\r ]+>)"#)
+        let subtype = try NSRegularExpression(pattern: #"/Subtype[\x00\t\n\f\r ]*/(?:Text|Highlight|Underline)\b"#)
+        let subtypeToken = Data("/Subtype".utf8)
+        var remaining = names
+        var edits: [Replacement] = []
+        for (index, entry) in entries.enumerated() {
+            let next = index + 1 < entries.count ? entries[index + 1].offset : end
+            guard entry.offset < next, next <= end else { throw ReviewError.verificationFailed(.catalog) }
+            // A transport field lives in a small standalone annotation dictionary.
+            let raw = data[entry.offset..<next]
+            guard raw.count <= 64 * 1024, raw.range(of: subtypeToken) != nil else { continue }
+            let object = String(decoding: raw.map(UInt16.init), as: UTF16.self)
+            let search = NSRange(location: 0, length: object.utf16.count)
+            guard subtype.firstMatch(in: object, range: search) != nil else { continue }
+            for match in author.matches(in: object, range: search) {
+                guard let value = Range(match.range(at: 1), in: object),
+                      let marker = transportString(object[value]),
+                      let name = remaining.removeValue(forKey: marker) else { continue }
+                let range = (entry.offset + match.range.location)..<(entry.offset + NSMaxRange(match.range))
+                edits.append(Replacement(range: range, bytes: Data(("/NM " + pdfString(name)).utf8)))
+            }
+        }
+        guard remaining.isEmpty else { throw ReviewError.verificationFailed(.remarkIdentity) }
+        return edits
+    }
+
+    private static func transportString(_ token: Substring) -> String? {
+        let body = token.dropFirst().dropLast()
+        if token.hasPrefix("(") { return String(body) }
+        let hex = body.filter { !$0.isWhitespace }
+        guard hex.count.isMultiple(of: 2), hex.count <= 512 else { return nil }
+        var bytes = Data()
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        if bytes.starts(with: [0xfe, 0xff]) { return String(data: bytes.dropFirst(2), encoding: .utf16BigEndian) }
+        return String(data: bytes, encoding: .utf8)
     }
 
     private struct Entry {

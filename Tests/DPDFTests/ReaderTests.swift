@@ -2049,7 +2049,12 @@ final class ReaderTests: XCTestCase {
         let page = try XCTUnwrap(view.currentPage)
         let scroll = try XCTUnwrap(view.documentView?.enclosingScrollView)
         let clip = scroll.contentView
-        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        func visibleCenter() throws -> CGPoint {
+            let currentClip = try XCTUnwrap(view.documentView?.enclosingScrollView?.contentView)
+            let visible = view.convert(currentClip.bounds, from: currentClip).intersection(view.bounds)
+            return CGPoint(x: visible.midX, y: visible.midY)
+        }
+        let center = try visibleCenter()
         let focal = CGPoint(x: 310, y: 390)
         let difference = clip.convert(view.convert(focal, from: page), from: view)
         let original = clip.convert(center, from: view)
@@ -2067,13 +2072,13 @@ final class ReaderTests: XCTestCase {
             XCTAssertEqual(actual.y, expected.y, accuracy: 1.5, file: file, line: line)
         }
         assertAnchor(pointerAnchor, at: pointer)
-        let readingAnchor = view.convert(center, to: page)
+        let readingAnchor = view.convert(try visibleCenter(), to: page)
         tab.setLayout(.singlePageContinuous)
-        assertAnchor(readingAnchor, at: center)
+        assertAnchor(readingAnchor, at: try visibleCenter())
         XCTAssertEqual(tab.pageNumber, 2)
         tab.rotate()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        assertAnchor(readingAnchor, at: center)
+        assertAnchor(readingAnchor, at: try visibleCenter())
         XCTAssertEqual(tab.pageNumber, 2)
         XCTAssertEqual(page.rotation, 90)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
@@ -5038,7 +5043,14 @@ final class ReaderTests: XCTestCase {
     }
 
     func testReviewCatalogUpdatesClassicTrailerWithInlineDictionary() throws {
-        let original = fixture(pages: 2)
+        let first = "dpdf-export:32e04799-cb09-42f3-a78a-63d79115fdf8:1"
+        let second = "dpdf-export:32e04799-cb09-42f3-a78a-63d79115fdf8:2"
+        let hex = try XCTUnwrap(second.data(using: .utf16BigEndian)).map { String(format: "%02X", $0) }.joined()
+        let original = fixture(pages: 2, pageAnnotations: [
+            ["<< /Type /Annot /Subtype /Text /Rect [20 50 42 72] /T (\(first)) /Contents (First) >>"],
+            ["<< /Type /Annot /Subtype /Text /Rect [30 80 52 102] /T<FEFF\(hex)> /Contents (Second) >>",
+             "<< /Type /Annot /Subtype /Text /Rect [65 80 87 102] /T (External author) /Contents (Other note) >>"],
+        ])
         let raw = Data("trailer\n<<".utf8)
         let trailer = try XCTUnwrap(original.range(of: raw))
         var source = original
@@ -5047,8 +5059,19 @@ final class ReaderTests: XCTestCase {
             {"schema_version":2,"workspace":"d790ba9d-5414-4a2e-a004-55c338baabf1","current":1,
              "visible":true,"filter":"current","revisions":[{"id":1,"label":"Contrôle"}],"remarks":[]}
             """.utf8)
-        let annotated = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true)
+        let namePrefix = "dpdf-review:d790ba9d-5414-4a2e-a004-55c338baabf1:"
+        let annotated = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
+                                                            annotationNames: [first: namePrefix + "1", second: namePrefix + "2"])
+        XCTAssertThrowsError(try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
+                                                                  annotationNames: ["missing": namePrefix + "3"]))
         let document = try XCTUnwrap(PDFDocument(data: annotated))
+        let nameKey = PDFAnnotationKey(rawValue: "/NM")
+        for index in 0..<2 {
+            let note = try XCTUnwrap(document.page(at: index)?.annotations.first)
+            XCTAssertEqual(note.value(forAnnotationKey: nameKey) as? String, namePrefix + String(index + 1))
+            XCTAssertNil(note.userName)
+        }
+        XCTAssertEqual(document.page(at: 1)?.annotations.last?.userName, "External author")
         let review = try ReviewRevisions(document: document)
         XCTAssertEqual(review.revisions.map(\.label), ["Contrôle"])
         XCTAssertEqual(review.state.filter, .current)

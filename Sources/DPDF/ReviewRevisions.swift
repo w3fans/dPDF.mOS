@@ -656,11 +656,24 @@ final class ReviewRevisions {
             for item in retained where item.isRoot {
                 if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
             }
-            for item in generated { item.page.addAnnotation(item.annotation) }
+            // Older PDFKit writers drop /NM from freshly created annotations,
+            // but serialize the standard author field. Convert this temporary
+            // author to /NM before the copy can be published.
+            let transportID = UUID().uuidString.lowercased()
+            var annotationNames: [String: String] = [:]
+            for item in generated {
+                guard let name = Self.name(of: item.annotation) else { throw ReviewError.verificationFailed(.remarkIdentity) }
+                let marker = "dpdf-export:\(transportID):\(item.id)"
+                annotationNames[marker] = name
+                item.annotation.removeValue(forAnnotationKey: nameKey)
+                item.annotation.userName = marker
+                item.page.addAnnotation(item.annotation)
+            }
             identifiers = [:]
             try setPrintVisibility(of: retained + generated, state: state)
             guard let serialized = document.dataRepresentation() else { throw ReviewError.verificationFailed(.document) }
-            output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
+            output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting,
+                                                        annotationNames: annotationNames)
         }
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.verificationFailed(.document)

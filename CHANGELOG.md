@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.64-m3 - 2026-12-03
+
+- Preserve standard annotation IDs when exporting new review remarks without qpdf, including on PDFKit versions that omit the IDs when saving.
+- Verify rotation and layout reading anchors from the visible PDF area under both scrollbar styles.
+
 ## 0.1.64-m2 - 2026-12-03
 
 - Add native print command-line entry points for an interactive print job and a file-only diagnostic. The diagnostic checks page selection and physical size through the AppKit print engine.
