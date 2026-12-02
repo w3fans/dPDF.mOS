@@ -21,9 +21,26 @@ enum ProtectedPDF {
     private static let limit = 256 * 1024 * 1024
 
     static var installedTool: URL? {
-        ["/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
+        locateTool(environment: ProcessInfo.processInfo.environment, executable: Bundle.main.executableURL)
+    }
+
+    static func locateTool(environment: [String: String], executable: URL?) -> URL? {
+        let configured = environment["DPDF_QPDF_BINARY"].flatMap { absoluteURL($0) }
+        let bundled = executable?.deletingLastPathComponent().appendingPathComponent("qpdf")
+        let searchPath = environment["PATH"]?.split(separator: ":").compactMap {
+            absoluteURL(String($0))?.appendingPathComponent("qpdf")
+        } ?? []
+        let standard = ["/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"].compactMap(absoluteURL)
+        return ([configured, bundled].compactMap { $0 } + searchPath + standard).first { candidate in
+            let resolved = candidate.resolvingSymlinksInPath()
+            return (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                && FileManager.default.isExecutableFile(atPath: resolved.path)
+        }
+    }
+
+    private static func absoluteURL(_ path: String) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path)
     }
 
     static func canSendPassword(_ password: String) -> Bool {

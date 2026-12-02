@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m36 - 2026-12-02
+
+- Find qpdf in configured, bundled, PATH, and Homebrew installations. Use the same page rotation option with qpdf 11 and 12.
+
 ## 0.1.59-m35 - 2026-12-02
 
 - Keep the page editing button, draft mark controls, and review revision picker within their panels on macOS 15. Verify replacement page streams directly alongside extracted text.

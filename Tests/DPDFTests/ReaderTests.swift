@@ -275,11 +275,33 @@ final class ReaderTests: XCTestCase {
     }
 
     private func qpdfTool() throws -> URL {
-        let locations = [ProcessInfo.processInfo.environment["DPDF_TEST_QPDF"], "/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"]
-        guard let executable = locations.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        var environment = ProcessInfo.processInfo.environment
+        if let configured = environment["DPDF_TEST_QPDF"] { environment["DPDF_QPDF_BINARY"] = configured }
+        guard let executable = ProtectedPDF.locateTool(environment: environment, executable: Bundle.main.executableURL) else {
             throw XCTSkip("Protected PDF editing tests require qpdf")
         }
-        return URL(fileURLWithPath: executable)
+        return executable
+    }
+
+    func testQPDFDiscoveryHonorsConfiguredBundledAndPathInstallations() throws {
+        let directory = try TestDirectory()
+        let files = FileManager.default
+        let binary = directory.file("Custom qpdf")
+        let app = directory.file("Application")
+        let path = directory.file("Tools")
+        try files.createDirectory(at: app, withIntermediateDirectories: false)
+        try files.createDirectory(at: path, withIntermediateDirectories: false)
+        let bundled = app.appendingPathComponent("qpdf")
+        let onPath = path.appendingPathComponent("qpdf")
+        for executable in [binary, bundled, onPath] {
+            try files.createSymbolicLink(at: executable, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        }
+        let reader = app.appendingPathComponent("dPDF")
+        var environment = ["DPDF_QPDF_BINARY": binary.path, "PATH": ":relative:" + path.path]
+        XCTAssertEqual(ProtectedPDF.locateTool(environment: environment, executable: reader)?.path, binary.path)
+        environment["DPDF_QPDF_BINARY"] = app.path
+        XCTAssertEqual(ProtectedPDF.locateTool(environment: environment, executable: reader)?.path, bundled.path)
+        XCTAssertEqual(ProtectedPDF.locateTool(environment: environment, executable: nil)?.path, onPath.path)
     }
 
     func testSearchOccurrencesGeometryWrappingAndReplacement() throws {

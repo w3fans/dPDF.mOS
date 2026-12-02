@@ -85,10 +85,12 @@ enum PageAssembly {
         } else {
             job["empty"] = ""
         }
-        if !rotations.isEmpty { job["rotate"] = ["+90:" + range(Array(rotations))] }
         let jobURL = temporary.appendingPathComponent("assembly.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL)
-        try run(tool, arguments: ["--job-json-file=" + jobURL.path], execution: execution)
+        var arguments = ["--job-json-file=" + jobURL.path]
+        // The rotation option has different JSON types in qpdf 11 and 12.
+        if !rotations.isEmpty { arguments.append("--rotate=+90:" + range(Array(rotations))) }
+        try run(tool, arguments: arguments, execution: execution)
         if !copiedThreads.isEmpty {
             result = try restoreCopiedAnnotationThreads(from: urls, copiedThreads: copiedThreads, selections: selections,
                                                         in: result, temporary: temporary, tool: tool)
