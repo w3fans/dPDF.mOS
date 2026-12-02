@@ -1186,8 +1186,6 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let hadFeedback = navigationFeedback != nil
         navigationFeedback = nil
         if searchVisible {
-            searchField.abortEditing()
-            searchField.stringValue = tab.search.query
             hideFind()
             return true
         }
@@ -1673,6 +1671,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func hideFind() {
         searchVisible = false
+        searchField.abortEditing()
+        active?.search.cancelPendingSearch()
+        searchField.stringValue = active?.search.query ?? ""
         refreshControls()
         window.makeFirstResponder(active?.view)
     }
@@ -2002,7 +2003,10 @@ final class ReaderWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if attachedSheet == nil, let workspace {
             if event.type == .keyDown, event.keyCode == 53, workspace.dismissReaderTools() { return }
-            if workspace.active?.view.handlePageGesture(event) == true { return }
+            if let reader = workspace.active?.view {
+                if event.type == .scrollWheel, reader.handleWheelZoom(event) { return }
+                if reader.handlePageGesture(event) { return }
+            }
         }
         if attachedSheet == nil, workspace?.active?.view.handleDraftEvent(event) == true { return }
         super.sendEvent(event)

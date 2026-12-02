@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.62-m2 - 2026-12-02
+
+- Cancel unfinished searches when Find closes so a late result cannot move the reader. Reopening Find lets you run the same query again.
+- Anchor Command-wheel zoom to the nearest page edge in margins and page gaps. Keep the current reading position when changing fit modes.
+
 ## 0.1.62-m1 - 2026-12-02
 
 - Export review remarks, signatures, and stamps in one qpdf rewrite. Keep the original page streams, including embedded JPEG scans.

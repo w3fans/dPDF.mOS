@@ -644,6 +644,43 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), bytes)
     }
 
+    func testClosingFindCancelsPendingNavigationAndCanReopenTheSameQuery() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("find.pdf")
+        try fixture(pages: 30, repeats: 12).write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.singlePage)
+        tab.go(to: 19)
+        workspace.showFind()
+        workspace.searchField.stringValue = "payment"
+        workspace.submitFind()
+        XCTAssertTrue(tab.search.searching)
+
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        workspace.window.sendEvent(escape)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(tab.pageNumber, 19)
+        XCTAssertFalse(tab.search.searching)
+        XCTAssertTrue(tab.search.status.isEmpty)
+        XCTAssertTrue(tab.search.matches.isEmpty)
+        XCTAssertNil(tab.view.highlightedSelections)
+
+        workspace.showFind()
+        XCTAssertEqual(workspace.searchField.stringValue, "payment")
+        workspace.submitFind()
+        try finish(tab.search)
+        XCTAssertEqual(tab.search.matches.count, 360)
+        XCTAssertEqual(tab.pageNumber, 1)
+        workspace.hideFind()
+        XCTAssertEqual(tab.search.matches.count, 360)
+    }
+
     func testFindKeepsAllMatchesNavigableButOnlyHighlightsVisiblePages() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2033,6 +2070,63 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testCommandWheelZoomUsesNearestPageInMarginsAndGaps() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("wheel.pdf")
+        try fixture(pages: 12).write(to: input)
+        let workspace = Workspace()
+        workspace.openFiles([input])
+        defer { workspace.window.orderOut(nil) }
+        workspace.show()
+        let tab = try XCTUnwrap(workspace.active)
+        let view = tab.view
+        tab.setLayout(.singlePageContinuous)
+        tab.go(to: 6)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let page = try XCTUnwrap(tab.opened.document.page(at: 5))
+        let crop = page.bounds(for: .cropBox)
+        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        func wheel(at point: CGPoint, delta: Int32) throws {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                              wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+            let screen = workspace.window.convertPoint(toScreen: view.convert(point, to: nil))
+            event.location = CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
+            event.flags = .maskCommand
+            workspace.window.sendEvent(try XCTUnwrap(NSEvent(cgEvent: event)))
+        }
+
+        tab.setZoom(0.55)
+        view.placeViewport(on: page, anchor: CGPoint(x: crop.midX, y: crop.midY), at: center)
+        let frame = view.convert(crop, from: page).standardized
+        let side = CGPoint(x: frame.maxX + 16, y: frame.midY + 45)
+        XCTAssertTrue(view.bounds.contains(side))
+        XCTAssertNil(view.page(for: side, nearest: false))
+        let edge = view.convert(CGPoint(x: frame.maxX, y: side.y), to: page)
+        try wheel(at: side, delta: 20)
+        XCTAssertGreaterThan(tab.zoomFactor, 0.55)
+        XCTAssertEqual(view.convert(edge, from: page).y, side.y, accuracy: 2)
+
+        tab.setZoom(0.7)
+        var pageFrame = view.convert(crop, from: page).standardized
+        let next = try XCTUnwrap(tab.opened.document.page(at: 6))
+        let nextFrame = view.convert(next.bounds(for: .cropBox), from: next).standardized
+        let lowerEdge = pageFrame.midY < nextFrame.midY ? pageFrame.maxY : pageFrame.minY
+        let direction: CGFloat = pageFrame.midY < nextFrame.midY ? 1 : -1
+        let boundary = view.convert(CGPoint(x: pageFrame.midX, y: lowerEdge), to: page)
+        view.placeViewport(on: page, anchor: boundary, at: center)
+        pageFrame = view.convert(crop, from: page).standardized
+        let edgeLocation = view.convert(boundary, from: page)
+        let gap = CGPoint(x: pageFrame.midX, y: edgeLocation.y + direction * 2)
+        XCTAssertTrue(view.bounds.contains(gap))
+        XCTAssertNil(view.page(for: gap, nearest: false))
+        try wheel(at: gap, delta: 24)
+        XCTAssertGreaterThan(tab.zoomFactor, 0.7)
+        XCTAssertEqual(view.convert(boundary, from: page).y, edgeLocation.y, accuracy: 2)
+    }
+
     func testContinuousReaderPreservesItsAnchorWhileResizingALongPDF() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2078,7 +2172,12 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(tab.zoomFactor, 2.5, accuracy: 0.01)
 
         tab.fit(.width)
-        view.placeViewport(on: page, anchor: anchor, at: center())
+        assertAnchor()
+        tab.fit(.page)
+        assertAnchor()
+        tab.setZoom(1)
+        assertAnchor()
+        tab.fit(.width)
         assertAnchor()
         let oldFit = tab.zoomFactor
         resize(width: 890, height: 620)

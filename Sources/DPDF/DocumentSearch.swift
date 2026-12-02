@@ -6,6 +6,7 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
     private let document: PDFDocument
     private var request = UUID()
     private var acceptingMatches = false
+    private var hasCompletedSearch = false
     private var matchesByPage: [Int: [Int]] = [:]
 
     private(set) var query = ""
@@ -23,23 +24,19 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
 
     var status: String {
         if searching { return "Searching…" }
-        if query.isEmpty { return "" }
+        if !hasCompletedSearch { return "" }
         if matches.isEmpty { return "No matches" }
         return "\(index + 1) / \(matches.count)\(truncated ? "+" : "") matches"
     }
 
     func submit(_ text: String) {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query == self.query {
+        if query == self.query, searching || hasCompletedSearch {
             step(1)
             return
         }
         cancel()
         self.query = query
-        matches.removeAll()
-        matchesByPage.removeAll()
-        index = 0
-        truncated = false
         searching = !query.isEmpty
         didUpdate?(nil)
         guard searching else { return }
@@ -57,7 +54,18 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
         request = UUID()
         acceptingMatches = false
         searching = false
+        hasCompletedSearch = false
+        matches.removeAll()
+        matchesByPage.removeAll()
+        index = 0
+        truncated = false
         if document.isFinding { document.cancelFindString() }
+    }
+
+    func cancelPendingSearch() {
+        guard searching else { return }
+        cancel()
+        didUpdate?(nil)
     }
 
     func step(_ direction: Int) {
@@ -95,6 +103,7 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
     private func finish() {
         acceptingMatches = false
         searching = false
+        hasCompletedSearch = true
         didUpdate?(matches.first)
     }
 }

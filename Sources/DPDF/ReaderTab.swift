@@ -289,6 +289,7 @@ final class ReaderTab {
     }
 
     func fit(_ mode: ZoomMode) {
+        view.cancelResizeAnchor()
         zoomMode = mode
         refit()
     }
@@ -369,7 +370,7 @@ final class ReaderTab {
             view.highlightedSelections = nil
             return
         }
-        let indices = search.matchIndices(on: view.pagesForFindHighlights())
+        let indices = search.matchIndices(on: view.visibleReaderPages())
         let index = search.index
         guard highlightedQueryFirst !== first || highlightedIndex != index || highlightedMatches != indices else { return }
         highlightedQueryFirst = first
@@ -652,13 +653,21 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     override func scrollWheel(with event: NSEvent) {
         cancelResizeAnchor()
-        if event.modifierFlags.contains(.command), event.scrollingDeltaY != 0 {
-            let point = convert(event.locationInWindow, from: nil)
-            didRequestZoom?(exp(event.scrollingDeltaY * 0.025), point)
-        } else {
-            super.scrollWheel(with: event)
-            didScrollViewport?()
-        }
+        guard !handleWheelZoom(event) else { return }
+        super.scrollWheel(with: event)
+        didScrollViewport?()
+    }
+
+    func handleWheelZoom(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.command), event.scrollingDeltaY != 0,
+              let didRequestZoom else { return false }
+        let windowPoint = event.window == nil
+            ? window?.convertPoint(fromScreen: event.locationInWindow) ?? event.locationInWindow
+            : event.locationInWindow
+        let point = convert(windowPoint, from: nil)
+        guard bounds.contains(point) else { return false }
+        didRequestZoom(exp(event.scrollingDeltaY * 0.025), point)
+        return true
     }
 
     override func magnify(with event: NSEvent) {
@@ -668,7 +677,15 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     func scale(to factor: CGFloat, at location: NSPoint? = nil) {
         let candidate = min(maxScaleFactor, max(minScaleFactor, factor))
         guard candidate.isFinite, abs(scaleFactor - candidate) > 0.0001 else { return }
-        preservingViewport(at: location) { scaleFactor = candidate }
+        let point = location ?? viewportCenter
+        guard let page = viewportPage(at: point) else {
+            scaleFactor = candidate
+            return
+        }
+        let frame = convert(page.bounds(for: displayBox), from: page).standardized
+        let target = CGPoint(x: min(max(point.x, frame.minX), frame.maxX),
+                             y: min(max(point.y, frame.minY), frame.maxY))
+        preservingViewport(on: page, at: target) { scaleFactor = candidate }
     }
 
     func preservingViewport(on preferredPage: PDFPage? = nil, at location: NSPoint? = nil,
@@ -685,7 +702,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     private var viewportCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
 
-    func pagesForFindHighlights() -> [PDFPage] {
+    func visibleReaderPages() -> [PDFPage] {
         let visible = visiblePages
         let fallback = visible.isEmpty ? currentPage.map { [$0] } ?? [] : visible
         guard displayMode == .singlePageContinuous, let document,
@@ -707,7 +724,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private func viewportPage(at point: CGPoint) -> PDFPage? {
         guard displayMode == .singlePageContinuous else { return page(for: point, nearest: true) }
         // The visible page rectangles also handle points in the gap between pages.
-        return visiblePages.map { page in
+        return visibleReaderPages().map { page in
             let rect = convert(page.bounds(for: displayBox), from: page).standardized
             let x = max(rect.minX - point.x, point.x - rect.maxX, 0)
             let y = max(rect.minY - point.y, point.y - rect.maxY, 0)
