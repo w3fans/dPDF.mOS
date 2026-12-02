@@ -1386,6 +1386,53 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.file("shared copy.pdf").path))
     }
 
+    func testNativeSaveSheetExportsReviewDraftUsingCurrentFilter() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("source.pdf")
+        let bytes = fixture(pages: 2)
+        try bytes.write(to: input)
+        let workspace = Workspace()
+        let tab = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: try? qpdfTool()))
+        workspace.show()
+        defer {
+            workspace.window.attachedSheet?.close()
+            workspace.window.orderOut(nil)
+        }
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        let review = try tab.review.get()
+        try review.addRemark(kind: .note, text: "First revision", rectangle: CGRect(x: 120, y: 400, width: 24, height: 24),
+                             on: page, to: tab.view)
+        try review.addRevision(label: "Second revision", to: tab.view)
+        try review.addRemark(kind: .note, text: "Second revision", rectangle: CGRect(x: 170, y: 400, width: 24, height: 24),
+                             on: page, to: tab.view)
+        let current = ReviewState(current: 2, visible: true, filter: .current)
+        review.apply(current, to: tab.view)
+
+        workspace.savePanel()
+        let save = try XCTUnwrap(workspace.window.attachedSheet as? NSSavePanel)
+        XCTAssertEqual(save.nameFieldStringValue, "source review.pdf")
+        save.cancel(nil)
+        waitForFileDialogToClose(workspace)
+        XCTAssertTrue(tab.hasReviewDraft)
+        let output = directory.file("saved-review.pdf")
+        workspace.saveCopy { panel, selected in
+            XCTAssertEqual(panel.nameFieldStringValue, "source review.pdf")
+            selected(output)
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while tab.savedCopy == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(tab.savedCopy, output)
+        XCTAssertFalse(tab.hasReviewDraft)
+        let document = try XCTUnwrap(PDFDocument(url: output))
+        let exported = try ReviewRevisions(document: document, requireVerifiedThreads: true)
+        XCTAssertEqual(exported.state, current)
+        XCTAssertEqual(exported.visibleRemarks.map(\.text), ["Second revision"])
+        XCTAssertEqual(document.page(at: 0)?.annotations.map(\.shouldPrint), [false, true])
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testReaderActualSizeTracksPhysicalUnitsAcrossSinglePagesAndUniformSpreads() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

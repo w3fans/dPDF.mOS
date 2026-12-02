@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m33 - 2026-12-02
+
+- Save a review draft directly through the native destination picker using the current tab filter. The dedicated review export still offers all revisions and a clean copy.
+
 ## 0.1.59-m32 - 2026-12-02
 
 - Preserve the original PDF page streams when qpdf exports review remarks with signatures or stamps. Filtered and clean copies also preserve page streams and retain unrelated annotation threads.

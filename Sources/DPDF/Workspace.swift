@@ -476,33 +476,39 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func savePanel() {
-        guard let active, !modalInProgress, activeSaves == 0 else { return }
-        if active.hasReviewDraft {
-            exportReviewCopy()
-            return
+        saveCopy { panel, selected in
+            panel.beginSheetModal(for: window) { response in
+                selected(response == .OK ? panel.url : nil)
+            }
         }
+    }
+
+    func saveCopy(chooseDestination: (NSSavePanel, @escaping (URL?) -> Void) -> Void) {
+        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        let hasReviewDraft = active.hasReviewDraft
+        let savingDraft = hasReviewDraft || !active.marks.isEmpty
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
         panel.directoryURL = active.opened.url.deletingLastPathComponent()
-        let suffix = active.marks.isEmpty ? " copy.pdf" : " marked.pdf"
+        let suffix = hasReviewDraft ? " review.pdf" : savingDraft ? " marked.pdf" : " copy.pdf"
         panel.nameFieldStringValue = active.opened.url.deletingPathExtension().lastPathComponent + suffix
         modalInProgress = true
-        if !active.marks.isEmpty, !confirmEditedCopy(of: active.opened) {
+        if savingDraft, !confirmEditedCopy(of: active.opened) {
             modalInProgress = false
             return
         }
-        panel.beginSheetModal(for: window) { [weak self] result in
+        chooseDestination(panel) { [weak self] destination in
             guard let self else { return }
             modalInProgress = false
-            guard result == .OK, let url = panel.url else { return }
-            if active.marks.isEmpty {
+            guard let url = destination else { return }
+            if !savingDraft {
                 writeCopy(of: active, to: url)
             } else {
                 do {
                     try writeMarkedCopy(of: active, to: url, allowUnencryptedOutput: active.opened.document.isEncrypted)
                 } catch {
-                    presentError("Could not save marked copy", error: error)
+                    presentError("Could not save \(url.lastPathComponent)", error: error)
                 }
             }
         }
@@ -1641,7 +1647,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         saveButton?.isEnabled = hasDocument && activeSaves == 0
         shareButton?.isEnabled = hasDocument && activeSaves == 0
         if active?.hasReviewDraft == true {
-            saveButton?.title = "Export Review Copy…"
+            saveButton?.title = "Save Review Copy…"
         } else {
             saveButton?.title = active?.marks.isEmpty == false ? "Save Marked Copy…" : "Save As…"
         }
