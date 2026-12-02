@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.62-m4 - 2026-12-02
+
+- Add Fedora-compatible headless reader probes for PDF opening, page rendering, search and rectangular text selection. The Mac app executable also reports its version and renders pages to PPM.
+
 ## 0.1.62-m3 - 2026-12-02
 
 - Restore the saved review filter when opening a PDF, even if an external editor changed the visibility flags on owned remarks. Apply the filter before attaching the thumbnail sidebar.

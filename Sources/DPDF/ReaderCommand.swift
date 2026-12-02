@@ -1,0 +1,202 @@
+import AppKit
+import PDFKit
+
+enum ReaderCommand {
+    private enum Command: String, CaseIterable {
+        case help = "--help"
+        case version = "--version"
+        case probe = "--probe"
+        case page = "--probe-page"
+        case search = "--probe-search"
+        case select = "--probe-select"
+        case render = "--render-page"
+
+        var usage: String {
+            switch self {
+            case .help, .version: return rawValue
+            case .probe: return rawValue + " PDF"
+            case .page: return rawValue + " PDF PAGE"
+            case .search: return rawValue + " PDF QUERY"
+            case .select: return rawValue + " PDF PAGE X Y WIDTH HEIGHT"
+            case .render: return rawValue + " PDF PAGE OUTPUT.ppm [WIDTH]"
+            }
+        }
+
+        var argumentCount: ClosedRange<Int> {
+            switch self {
+            case .help, .version: return 0...0
+            case .probe: return 1...1
+            case .page, .search: return 2...2
+            case .select: return 6...6
+            case .render: return 3...4
+            }
+        }
+    }
+
+    private struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static var installedVersion: String? {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
+        return "\(version)-m\(build)"
+    }
+
+    static func runIfRequested(_ arguments: [String]) -> Int32? {
+        guard let first = arguments.first,
+              let command = Command(rawValue: first == "-h" ? "--help" : first) else { return nil }
+        do {
+            try run(command, arguments: Array(arguments.dropFirst()))
+            return EXIT_SUCCESS
+        } catch {
+            FileHandle.standardError.write(Data("dPDF: \(error.localizedDescription)\n".utf8))
+            return EXIT_FAILURE
+        }
+    }
+
+    private static func run(_ command: Command, arguments: [String]) throws {
+        guard command.argumentCount.contains(arguments.count) else { throw Failure(message: "Usage: dPDF " + command.usage) }
+        switch command {
+        case .help:
+            print("Usage: dPDF [PDF ...]")
+            for option in Command.allCases { print("       dPDF " + option.usage) }
+            return
+        case .version:
+            print(installedVersion.map { "dPDF \($0) (reader development preview)" } ?? "dPDF (unbundled development build)")
+            return
+        default:
+            break
+        }
+
+        let start = ProcessInfo.processInfo.systemUptime
+        let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[0]))
+        let document = source.document
+        guard !document.isLocked else { throw Failure(message: "This PDF requires a password.") }
+        let opened = ProcessInfo.processInfo.systemUptime
+        if command == .search {
+            try checkExtraction(document)
+            try search(document, query: arguments[1])
+            return
+        }
+        let number = command == .probe ? 1 : Int(arguments[1]) ?? 0
+        guard (1...document.pageCount).contains(number), let page = document.page(at: number - 1) else {
+            throw Failure(message: "Page number must be between 1 and \(document.pageCount).")
+        }
+
+        switch command {
+        case .select:
+            try checkExtraction(document)
+            try select(page, arguments: arguments.dropFirst(2))
+        case .render:
+            try checkExtraction(document)
+            let width = arguments.count == 4 ? Int(arguments[3]) ?? 0 : 1000
+            guard (32...3072).contains(width) else { throw Failure(message: "Raster width must be between 32 and 3072.") }
+            let destination = URL(fileURLWithPath: arguments[2])
+            try PDFSource.check(destination, against: [source.source])
+            let raster = try render(page, width: width)
+            try PDFSource.write(try ppm(raster), to: destination, protecting: [source.source])
+        case .probe, .page:
+            let raster = try render(page, width: 1000)
+            let rendered = ProcessInfo.processInfo.systemUptime
+            let bytes = try pixels(in: raster)
+            let checksum = bytes.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
+            let count = document.allowsCopying ? page.string?.unicodeScalars.count ?? 0 : 0
+            print("pages=\(document.pageCount) first_frame=\(raster.width)x\(raster.height) text_chars=\(count)"
+                  + " open_ms=\(Int((opened - start) * 1000)) first_frame_ms=\(Int((rendered - start) * 1000))"
+                  + " rgba_checksum=\(String(format: "%016llx", checksum))")
+        default:
+            break
+        }
+    }
+
+    private static func checkExtraction(_ document: PDFDocument) throws {
+        guard document.allowsCopying else { throw Failure(message: "This PDF does not allow content extraction.") }
+    }
+
+    private static func search(_ document: PDFDocument, query: String) throws {
+        let search = DocumentSearch(document: document)
+        search.submit(query)
+        while search.searching { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        var rectangles = 0
+        var first: [CGFloat] = []
+        for hit in search.matches {
+            let lines = hit.selectionsByLine()
+            for line in lines.isEmpty ? [hit] : lines {
+                for page in line.pages {
+                    let bounds = line.bounds(for: page).intersection(page.bounds(for: .cropBox))
+                    guard !bounds.isEmpty else { continue }
+                    rectangles += 1
+                    if first.isEmpty {
+                        let rect = ReviewGeometry(rectangle: bounds, on: page).normalized
+                        first = [rect.minX, rect.minY, rect.width, rect.height]
+                    }
+                }
+            }
+        }
+        try printJSON(["matches": search.matches.count, "rectangles": rectangles, "truncated": search.truncated, "first": first])
+    }
+
+    private static func select(_ page: PDFPage, arguments: ArraySlice<String>) throws {
+        let values = arguments.compactMap(Double.init).map { CGFloat($0) }
+        guard values.count == 4, values.allSatisfy(\.isFinite),
+              values[0] >= -0.00001, values[1] >= -0.00001, values[2] > 0, values[3] > 0,
+              values[0] + values[2] <= 1.00001, values[1] + values[3] <= 1.00001,
+              let geometry = page.pageRef else {
+            throw Failure(message: "Text selection must be a nonempty rectangle inside the page.")
+        }
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let bounds = CGRect(x: values[0], y: 1 - values[1] - values[3], width: values[2], height: values[3])
+        let transform = geometry.getDrawingTransform(.cropBox, rect: unit, rotate: 0, preserveAspectRatio: false)
+        let selection = page.selection(for: bounds.intersection(unit).applying(transform.inverted()))
+        let lines = selection?.selectionsByLine().compactMap(\.string) ?? []
+        try printJSON(["text": lines.isEmpty ? selection?.string ?? "" : lines.joined(separator: "\n")])
+    }
+
+    private static func printJSON(_ fields: [String: Any]) throws {
+        let bytes = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+        print(String(decoding: bytes, as: UTF8.self))
+    }
+
+    private static func render(_ page: PDFPage, width requestedWidth: Int) throws -> CGContext {
+        let crop = page.bounds(for: .cropBox)
+        let sideways = page.rotation % 180 != 0
+        let width = sideways ? crop.height : crop.width
+        let height = sideways ? crop.width : crop.height
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else {
+            throw Failure(message: "Invalid PDF page geometry.")
+        }
+        let pixelsWide = max(1, Int(min(CGFloat(requestedWidth), 4096 * (width / height)).rounded()))
+        let pixelsHigh = max(1, Int(min(4096, CGFloat(requestedWidth) * (height / width)).rounded()))
+        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let raster = CGContext(data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8,
+                                     bytesPerRow: pixelsWide * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: format) else { throw Failure(message: "Could not render the PDF page.") }
+        raster.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        raster.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
+        raster.scaleBy(x: CGFloat(pixelsWide) / width, y: CGFloat(pixelsHigh) / height)
+        page.draw(with: .cropBox, to: raster)
+        return raster
+    }
+
+    private static func pixels(in raster: CGContext) throws -> UnsafeRawBufferPointer {
+        guard let data = raster.data else { throw Failure(message: "Could not read the rendered PDF page.") }
+        return UnsafeRawBufferPointer(start: data, count: raster.bytesPerRow * raster.height)
+    }
+
+    private static func ppm(_ raster: CGContext) throws -> Data {
+        let rgba = try pixels(in: raster)
+        var output = Data("P6\n\(raster.width) \(raster.height)\n255\n".utf8)
+        var rgb = Data(count: raster.width * raster.height * 3)
+        rgb.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for index in 0..<(raster.width * raster.height) {
+                bytes[index * 3] = rgba[index * 4]
+                bytes[index * 3 + 1] = rgba[index * 4 + 1]
+                bytes[index * 3 + 2] = rgba[index * 4 + 2]
+            }
+        }
+        output.append(rgb)
+        return output
+    }
+}

@@ -3,6 +3,7 @@ import AppKit
 @main
 enum DPDFApplication {
     static func main() {
+        if let status = ReaderCommand.runIfRequested(Array(CommandLine.arguments.dropFirst())) { exit(status) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let delegate = AppDelegate()
@@ -48,13 +49,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAbout() {
-        let bundle = Bundle.main
-        guard let base = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              let iteration = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+        guard let version = ReaderCommand.installedVersion else {
             NSApp.orderFrontStandardAboutPanel(nil)
             return
         }
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: "\(base)-m\(iteration)", .version: ""])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: version, .version: ""])
     }
 
     private func makeMenu(for workspace: Workspace) -> NSMenu {

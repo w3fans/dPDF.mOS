@@ -34,3 +34,6 @@ install -m 644 "$source_root/Packaging/Info.plist" "$bundle/Contents/Info.plist"
 install -m 644 "$source_root/LICENSE" "$source_root/NOTICE" "$bundle/Contents/Resources/"
 plutil -lint "$bundle/Contents/Info.plist"
 printf 'Built %s\n' "$bundle"
+if [[ "$mode" == test ]]; then
+  python3 "$source_root/Tests/check-reader-cli.py" "$bundle"
+fi

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.62.
 
-The current Mac preview is `v0.1.62-m3`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.62-m4`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -20,6 +20,15 @@ credentials.
 
 Run `./verify` to build and test an exact Git commit and produce an artifact
 receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
+
+## Use Terminal
+
+The app bundle executable, `dPDF.app/Contents/MacOS/dPDF`, accepts PDF paths
+for the reader and supports headless `--probe`, `--probe-page`, `--probe-search`,
+`--probe-select`, and `--render-page`. Use `--help` for argument order and
+`--version` for the packaged Mac version. Page numbers start at 1. Selection
+coordinates run from 0 to 1 from the top left of the rotated crop. Raster
+output is binary PPM.
 
 ## Read a PDF
 

@@ -12,3 +12,6 @@ distributions retain their applicable licenses and notices.
 Tests/Fixtures/make-sample.py is the upstream dPDF generated fixture utility
 from GitHub commit b9afaad0f084be9985cf21c4541498585b183518. It is included
 under Apache License, Version 2.0.
+
+Tests/Fixtures/check-reader.py is the upstream reader acceptance script from
+GitHub commit b0fb73442e9aaa180030741586f858943fcd5ba1 under the same license.
