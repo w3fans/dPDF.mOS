@@ -1817,6 +1817,67 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
+    func testContinuousReaderPreservesItsAnchorWhileResizingALongPDF() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("long.pdf")
+        let original = fixture(pages: 640, rotations: true)
+        try original.write(to: input)
+        let workspace = Workspace()
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        workspace.openFiles([input])
+        let tab = try XCTUnwrap(workspace.active)
+        let view = tab.view
+        tab.setLayout(.singlePageContinuous)
+        tab.go(to: 550)
+        tab.setZoom(2.5)
+        func center() -> CGPoint { CGPoint(x: view.bounds.midX, y: view.bounds.midY) }
+        func resize(width: CGFloat, height: CGFloat) {
+            workspace.window.setContentSize(NSSize(width: width, height: height))
+            workspace.window.contentView?.layoutSubtreeIfNeeded()
+            workspace.window.displayIfNeeded()
+        }
+        func drainResize() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        drainResize()
+        let page = try XCTUnwrap(tab.opened.document.page(at: 549))
+        let box = page.bounds(for: .cropBox)
+        // On this rotated page, the page's x axis runs along the scroll direction.
+        let anchor = CGPoint(x: box.midX + 40, y: box.midY)
+        func assertAnchor(file: StaticString = #filePath, line: UInt = #line) {
+            let actual = view.convert(center(), to: page)
+            XCTAssertEqual(actual.x, anchor.x, accuracy: 2, file: file, line: line)
+            XCTAssertEqual(actual.y, anchor.y, accuracy: 2, file: file, line: line)
+            XCTAssertTrue(view.visiblePages.contains(page), file: file, line: line)
+            XCTAssertLessThan(view.visiblePages.count, 10, file: file, line: line)
+        }
+        view.placeViewport(on: page, anchor: anchor, at: center())
+        assertAnchor()
+        resize(width: 940, height: 610)
+        resize(width: 1010, height: 680)
+        drainResize()
+        assertAnchor()
+        XCTAssertEqual(tab.zoomFactor, 2.5, accuracy: 0.01)
+
+        tab.fit(.width)
+        view.placeViewport(on: page, anchor: anchor, at: center())
+        assertAnchor()
+        let oldFit = tab.zoomFactor
+        resize(width: 890, height: 620)
+        drainResize()
+        assertAnchor()
+        XCTAssertLessThan(tab.zoomFactor, oldFit)
+
+        resize(width: 960, height: 690)
+        tab.go(to: 610)
+        drainResize()
+        XCTAssertTrue(view.visiblePages.contains(try XCTUnwrap(tab.opened.document.page(at: 609))))
+        XCTAssertFalse(view.visiblePages.contains(page))
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
     func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

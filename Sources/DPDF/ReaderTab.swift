@@ -203,7 +203,7 @@ final class ReaderTab {
         view.document = opened.document
         view.minScaleFactor = 0.1
         view.maxScaleFactor = 6
-        view.didResize = { [weak self] in self?.refit() }
+        view.didResize = { [weak self] page in self?.refit(anchoredOn: page) }
         view.didRequestZoom = { [weak self] factor, point in
             guard let self else { return }
             self.setZoom(self.zoomFactor * factor, at: point)
@@ -213,6 +213,7 @@ final class ReaderTab {
     func go(to number: Int) {
         guard (1...opened.document.pageCount).contains(number),
               let page = opened.document.page(at: number - 1) else { return }
+        view.cancelResizeAnchor()
         view.go(to: page)
         updateFixedZoom()
         refit()
@@ -292,6 +293,7 @@ final class ReaderTab {
 
     func setZoom(_ factor: CGFloat, at point: NSPoint? = nil) {
         guard factor.isFinite else { return }
+        view.cancelResizeAnchor()
         zoomMode = .fixed
         fixedZoom = min(6, max(0.1, factor))
         updateFixedZoom(at: point)
@@ -326,9 +328,9 @@ final class ReaderTab {
         if view.minScaleFactor != minimum { view.minScaleFactor = minimum }
     }
 
-    func refit() {
+    func refit(anchoredOn anchorPage: PDFPage? = nil) {
         guard zoomMode != .fixed, view.bounds.width > 30, view.bounds.height > 30,
-              let page = view.currentPage else { return }
+              let page = anchorPage ?? view.currentPage else { return }
         let pages: [PDFPage]
         if view.displayMode == .twoUp {
             let first = (pageNumber - 1) / 2 * 2
@@ -388,7 +390,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         var start: (PDFPage, CGPoint)?
     }
 
-    var didResize: (() -> Void)?
+    var didResize: ((PDFPage?) -> Void)?
     var didRequestZoom: ((CGFloat, NSPoint) -> Void)?
     var didDropFiles: (([URL]) -> Void)?
     var didRequestPage: ((Int) -> Void)?
@@ -403,6 +405,8 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     var hasPendingMarkPlacement: Bool { pageGesture?.isMark == true }
     private var gestureOutline: CALayer?
     private weak var rectangularSelection: PDFSelection?
+    private var resizePending = false
+    private var resizeAnchor: (page: PDFPage, point: CGPoint)?
     override var acceptsFirstResponder: Bool { true }
 
     func armPageGesture(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
@@ -597,12 +601,31 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let changed = frame.size != newSize
+        let scheduleResize = frame.size != newSize && !resizePending && didResize != nil
+        if scheduleResize {
+            resizePending = true
+            if window != nil, displayMode == .singlePageContinuous, bounds.width > 30, bounds.height > 30,
+               let page = viewportPage(at: viewportCenter) {
+                resizeAnchor = (page, convert(viewportCenter, to: page))
+            }
+        }
         super.setFrameSize(newSize)
-        if changed, let didResize {
-            DispatchQueue.main.async(execute: didResize)
+        if scheduleResize {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let anchor = resizeAnchor
+                resizeAnchor = nil
+                resizePending = false
+                didResize?(anchor?.page)
+                if let anchor, window != nil, displayMode == .singlePageContinuous,
+                   anchor.page.document === document {
+                    placeViewport(on: anchor.page, anchor: anchor.point, at: viewportCenter)
+                }
+            }
         }
     }
+
+    func cancelResizeAnchor() { resizeAnchor = nil }
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -619,6 +642,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        cancelResizeAnchor()
         if event.modifierFlags.contains(.command), event.scrollingDeltaY != 0 {
             let point = convert(event.locationInWindow, from: nil)
             didRequestZoom?(exp(event.scrollingDeltaY * 0.025), point)
@@ -639,14 +663,27 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     func preservingViewport(on preferredPage: PDFPage? = nil, at location: NSPoint? = nil,
                             changing change: () -> Void) {
-        let point = location ?? NSPoint(x: bounds.midX, y: bounds.midY)
-        let page = preferredPage ?? self.page(for: point, nearest: true)
+        let point = location ?? viewportCenter
+        let page = preferredPage ?? viewportPage(at: point)
         let anchor = page.map { convert(point, to: $0) }
 
         change()
 
         guard let page, let anchor else { return }
         placeViewport(on: page, anchor: anchor, at: point)
+    }
+
+    private var viewportCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
+
+    private func viewportPage(at point: CGPoint) -> PDFPage? {
+        guard displayMode == .singlePageContinuous else { return page(for: point, nearest: true) }
+        // The visible page rectangles also handle points in the gap between pages.
+        return visiblePages.map { page in
+            let rect = convert(page.bounds(for: displayBox), from: page).standardized
+            let x = max(rect.minX - point.x, point.x - rect.maxX, 0)
+            let y = max(rect.minY - point.y, point.y - rect.maxY, 0)
+            return (page: page, distance: x * x + y * y)
+        }.min { $0.distance < $1.distance }?.page ?? currentPage
     }
 
     func placeViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint) {

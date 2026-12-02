@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.60-m3 - 2026-12-02
+
+- Keep the reading point centered when resizing Continuous view. Choose the anchor from the visible pages and refit once for each batch of resize events.
+
 ## 0.1.60-m2 - 2026-12-02
 
 - Rotate selected pages counterclockwise. Insert or append selected source pages in the entered order, including repeated pages. A blank append selection includes every page from each file.

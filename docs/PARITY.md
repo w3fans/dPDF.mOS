@@ -47,7 +47,7 @@ The primary repository also changed its PDFium pin and Linux and Windows
 publication tooling. The native Mac build uses system PDFKit and its own
 release lane.
 
-The dPDF 0.1.60 continuous-rendering and resize-anchor performance changes remain unverified against the native macOS reader.
+PDFKit renders the continuous viewport. dPDF chooses the resize anchor from the visible pages and coalesces resize work. A 640-page regression checks the reading point at fixed zoom and Fit Width and checks that navigation takes precedence over a queued resize. Continuous-rendering throughput has yet to be compared with Fedora.
 
 ## Validation
 
