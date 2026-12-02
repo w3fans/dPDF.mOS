@@ -599,9 +599,18 @@ final class ReaderTests: XCTestCase {
         let original = try makeSharedPDF(in: directory, pages: 3)
         let bytes = try Data(contentsOf: original)
         let workspace = Workspace()
+        let find = NSMenuItem(title: "Find…", action: #selector(Workspace.showFind), keyEquivalent: "f")
+        let findNext = NSMenuItem(title: "Find Next", action: #selector(Workspace.nextMatch), keyEquivalent: "\u{F706}")
+        XCTAssertFalse(workspace.validateMenuItem(find))
+        XCTAssertFalse(workspace.validateMenuItem(findNext))
+        workspace.showFind()
+        workspace.nextMatch()
+        workspace.previousMatch()
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
         workspace.openFiles([original])
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
         workspace.showFind()
         workspace.searchField.stringValue = "payment"
         workspace.submitFind()
@@ -2141,8 +2150,15 @@ final class ReaderTests: XCTestCase {
         let view = tab.view
         tab.setLayout(.singlePageContinuous)
         tab.go(to: 550)
+        let scroll = try XCTUnwrap(view.documentView?.enclosingScrollView)
+        scroll.scrollerStyle = .legacy
+        scroll.tile()
         tab.setZoom(2.5)
-        func center() -> CGPoint { CGPoint(x: view.bounds.midX, y: view.bounds.midY) }
+        func center() -> CGPoint {
+            let clip = scroll.contentView
+            let visible = view.convert(clip.bounds, from: clip).intersection(view.bounds)
+            return CGPoint(x: visible.midX, y: visible.midY)
+        }
         func resize(width: CGFloat, height: CGFloat) {
             workspace.window.setContentSize(NSSize(width: width, height: height))
             workspace.window.contentView?.layoutSubtreeIfNeeded()
@@ -3209,10 +3225,10 @@ final class ReaderTests: XCTestCase {
             guard let window = NSApp.modalWindow, let root = window.contentView else {
                 return XCTFail("Expected saved marks picker")
             }
-            let picker = views(in: root).compactMap { $0 as? NSPopUpButton }
-                .first { $0.accessibilityLabel() == "Saved mark" }
-            XCTAssertEqual(picker?.numberOfItems, 1)
-            XCTAssertTrue(picker?.titleOfSelectedItem?.contains("QA stamp") == true)
+            let controls = views(in: root)
+            XCTAssertFalse(controls.contains { $0 is NSPopUpButton })
+            XCTAssertTrue(controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("QA stamp") })
+            XCTAssertTrue(controls.compactMap { $0 as? NSButton }.contains { $0.title == "Place on PDF…" && $0.isEnabled })
             guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
                 characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else {
@@ -3229,6 +3245,33 @@ final class ReaderTests: XCTestCase {
         escapeTimeout.invalidate()
         XCTAssertFalse(workspace.active?.view.hasPendingMarkPlacement ?? true)
         XCTAssertTrue(workspace.active?.marks.isEmpty == true)
+
+        let tab = try XCTUnwrap(workspace.active)
+        var pickerAccepted = false
+        let placementTimeout = Timer(timeInterval: 3, repeats: false) { _ in
+            XCTFail("The direct Place button did not open mark placement")
+            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+        }
+        let placementTimer = Timer(timeInterval: 0.06, repeats: true) { timer in
+            guard let root = NSApp.modalWindow?.contentView else { return }
+            let buttons = views(in: root).compactMap { $0 as? NSButton }
+            if !pickerAccepted, let place = buttons.first(where: { $0.title == "Place on PDF…" }) {
+                pickerAccepted = true
+                place.performClick(nil)
+            } else if let add = buttons.first(where: { $0.title == "Add to Draft" }) {
+                timer.invalidate()
+                add.performClick(nil)
+            }
+        }
+        RunLoop.main.add(placementTimer, forMode: .modalPanel)
+        RunLoop.main.add(placementTimeout, forMode: .modalPanel)
+        toolbar.performClick(nil)
+        placementTimer.invalidate()
+        placementTimeout.invalidate()
+        let draft = try XCTUnwrap(tab.marks.first?.placement.mark)
+        XCTAssertEqual(draft.label, "Stamp")
+        XCTAssertEqual(draft.widthMM, 37.5)
+        XCTAssertEqual(draft.opacity, 0.65, accuracy: 0.0001)
 
         let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
             guard let root = NSApp.modalWindow?.contentView,

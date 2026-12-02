@@ -968,8 +968,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         menu.autoenablesItems = false
         if let prompt { menu.addItem(withTitle: prompt, action: nil, keyEquivalent: "").isEnabled = false }
         for entry in entries {
-            let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
-            let item = menu.addItem(withTitle: "\(entry.name) (\(entry.kind), \(width) mm)", action: nil, keyEquivalent: "")
+            let item = menu.addItem(withTitle: savedMarkTitle(entry), action: nil, keyEquivalent: "")
             let used = entry.lastUsed.map { "Last placed \($0.formatted(date: .abbreviated, time: .shortened))" }
             item.toolTip = [entry.notes, used].compactMap { $0 }.joined(separator: "\n")
         }
@@ -979,6 +978,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         picker.frame.size = picker.fittingSize
         picker.frame.size.width = min(picker.frame.width, 360)
         return picker
+    }
+
+    private func savedMarkTitle(_ entry: SavedMark) -> String {
+        let width = entry.widthMM.formatted(.number.precision(.fractionLength(0...2)))
+        return "\(entry.name) (\(entry.kind), \(width) mm)"
     }
 
     @objc func placeSavedMark() {
@@ -992,6 +996,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             if entries.isEmpty {
                 alert.informativeText = "Import an image to add your first saved mark."
                 return alert.runModal() == .alertFirstButtonReturn ? try importMarkImage() : nil
+            }
+            if entries.count == 1, let entry = entries.first {
+                alert.informativeText = savedMarkTitle(entry)
+                return alert.runModal() == .alertFirstButtonReturn ? try loadSavedMark(entry, from: library) : nil
             }
             alert.informativeText = "Choose a saved mark to place at its preferred size."
             let picker = makeSavedMarkPicker(entries)

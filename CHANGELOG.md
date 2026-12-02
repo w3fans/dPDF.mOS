@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.64-m1 - 2026-12-03
+
+- Show a direct Place button with the saved mark’s name and size when the library holds one asset. Find commands keep the search panel closed when no PDF is open.
+
+- Use the visible PDF area to keep the reading point through zoom, fit, resize, and saved-copy navigation when scrollbars take up space.
+- Verify every saved review remark against the exported model and report missing remarks, changed text or placement, and lost or added thread annotations separately.
+
 ## 0.1.63-m4 - 2026-12-03
 
 - Add Fedora’s command-line mark cleanup, import, list, and sizing. Imported assets use Fedora’s portable library format and open in Mac Marks Studio alongside existing Mac assets.

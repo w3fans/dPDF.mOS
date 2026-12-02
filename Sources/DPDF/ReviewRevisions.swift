@@ -669,20 +669,22 @@ final class ReviewRevisions {
         guard check.state == state, check.revisions == review.originalRevisions + draft.revisions else {
             throw ReviewError.verificationFailed(.catalog)
         }
-        guard check.count == retained.count + generated.count,
-              draft.placements.allSatisfy({ placement in
-                  check.locations.contains { location in
-                      location.id == placement.remark.id && location.pageNumber == placement.remark.page + 1
-                          && location.kind == placement.remark.kind.annotationType
-                          && location.text == placement.remark.text && location.revision == placement.remark.revision
-                  }
-              }),
-              draft.edits.allSatisfy({ id, edit in
-                  switch edit {
-                  case .remove: return !check.locations.contains { $0.id == id }
-                  case .text(let text): return check.locations.contains { $0.id == id && $0.text == text }
-                  }
-              }) else { throw ReviewError.verificationFailed(.remarks) }
+        let expected = try decodeMetadata(metadata).remarks
+        let actual = Dictionary(uniqueKeysWithValues: check.locations.map { ($0.id, $0) })
+        guard actual.count == expected.count else {
+            throw ReviewError.remarkCount(expected: expected.count, actual: actual.count)
+        }
+        for remark in expected {
+            guard let location = actual[remark.id], location.pageNumber == remark.page + 1,
+                  location.kind == remark.kind.annotationType, location.revision == remark.revision
+            else { throw ReviewError.verificationFailed(.remarkIdentity) }
+            guard location.text == remark.text else { throw ReviewError.verificationFailed(.remarkText) }
+        }
+        let expectedThreads = retained.lazy.filter { !$0.isRoot }.count
+        let actualThreads = check.annotations.lazy.filter { !$0.isRoot }.count
+        guard actualThreads == expectedThreads else {
+            throw ReviewError.threadCount(expected: expectedThreads, actual: actualThreads)
+        }
         guard check.annotations.allSatisfy({ item in
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
@@ -969,6 +971,8 @@ enum ReviewError: LocalizedError {
         case document = "page structure"
         case catalog = "review catalog"
         case remarks = "review remarks"
+        case remarkIdentity = "review remark location, revision, or type"
+        case remarkText = "review remark text"
         case visibility = "review visibility"
         case ownership = "annotation ownership"
         case pageStreams = "original page streams"
@@ -977,6 +981,8 @@ enum ReviewError: LocalizedError {
     case invalid
     case outputUnavailable
     case verificationFailed(Verification)
+    case remarkCount(expected: Int, actual: Int)
+    case threadCount(expected: Int, actual: Int)
     case streamPreservationUnavailable
     case invalidRevision
     case invalidRemark
@@ -987,6 +993,10 @@ enum ReviewError: LocalizedError {
         case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
         case .outputUnavailable: return "dPDF could not verify the review copy."
         case .verificationFailed(let step): return "dPDF could not verify the \(step.rawValue) in the review copy."
+        case .remarkCount(let expected, let actual):
+            return "The review copy contains \(actual) remarks. dPDF expected \(expected)."
+        case .threadCount(let expected, let actual):
+            return "The review copy contains \(actual) replies or popups. dPDF expected \(expected)."
         case .streamPreservationUnavailable:
             return "Install qpdf to export a review copy with signatures or stamps while preserving the original page content."
         case .invalidRevision: return "Choose a unique revision label up to 128 bytes. A review can contain 64 revisions."
