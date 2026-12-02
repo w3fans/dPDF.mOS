@@ -8,6 +8,7 @@ enum ReviewAnnotationGraph {
         let annotation: PDFAnnotation
         let owner: String
         let rectangle: CGRect
+        let index: Int
     }
 
     private struct PageNodes {
@@ -71,7 +72,8 @@ enum ReviewAnnotationGraph {
             try checkCancellation()
             let native = record.page.annotations
             guard native.count == record.nodes.count else { throw ReviewError.outputUnavailable }
-            for (node, annotation) in zip(record.nodes, native) {
+            for (index, pair) in zip(record.nodes, native).enumerated() {
+                let (node, annotation) = pair
                 var subtype: UnsafePointer<CChar>?
                 guard CGPDFDictionaryGetName(node, "Subtype", &subtype), let subtype,
                       annotation.type == String(cString: subtype),
@@ -80,7 +82,7 @@ enum ReviewAnnotationGraph {
                       matchesBounds(annotation, in: rectangle, contents: string(in: node, key: "Contents"))
                 else { throw ReviewError.outputUnavailable }
                 if let owner = owned[node] {
-                    result.append(Owned(page: record.page, annotation: annotation, owner: owner, rectangle: rectangle))
+                    result.append(Owned(page: record.page, annotation: annotation, owner: owner, rectangle: rectangle, index: index))
                 }
             }
         }

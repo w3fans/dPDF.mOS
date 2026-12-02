@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m32 - 2026-12-02
+
+- Preserve the original PDF page streams when qpdf exports review remarks with signatures or stamps. Filtered and clean copies also preserve page streams and retain unrelated annotation threads.
+
 ## 0.1.59-m31 - 2026-12-02
 
 - Draw signature and stamp appearances with Core Graphics for qpdf-backed exports. This avoids background PDFKit annotation serialization while preserving the original page streams.

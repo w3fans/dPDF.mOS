@@ -2305,21 +2305,8 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(current.document.pageCount, 4)
         XCTAssertEqual(current.document.outlineRoot?.child(at: 0)?.label, "Last clause")
         if let tool {
-            func rawStreams(at pdf: URL, metadataName: String) throws -> [[String]] {
-                let structure = try PageAssembly.DocumentMetadata(from: pdf, into: directory.file(metadataName),
-                                                                  tool: tool, includeStreams: true)
-                return try structure.pages.map { page in
-                    let contents = try XCTUnwrap(page["contents"] as? [String])
-                    XCTAssertFalse(contents.isEmpty)
-                    return try contents.map { reference in
-                        let record = try XCTUnwrap(structure.objects["obj:" + reference] as? [String: Any])
-                        let stream = try XCTUnwrap(record["stream"] as? [String: Any])
-                        return try XCTUnwrap(stream["data"] as? String)
-                    }
-                }
-            }
-            XCTAssertEqual(try rawStreams(at: current.url, metadataName: "marked.json"),
-                           try rawStreams(at: input, metadataName: "original.json"))
+            XCTAssertEqual(try rawStreams(at: current.url, in: directory, tool: tool),
+                           try rawStreams(at: input, in: directory, tool: tool))
             let transparent = PDFMark(image: markImage, label: "Žig – 0%", widthMM: 29, opacity: 0, center: center)
             let transparentOutput = directory.file("transparent.pdf")
             try transparent.write(current, page: 0, to: transparentOutput, protecting: [asset.source])
@@ -4031,16 +4018,32 @@ final class ReaderTests: XCTestCase {
     }
 
     func testNativeReviewAuthoringExportsRemarksAndRevisionsWithoutChangingSources() throws {
+        try checkReviewAuthoringAndMixedExports(tool: nil)
+    }
+
+    func testMixedReviewAndStampExportPreservesOriginalPDFStreams() throws {
+        try checkReviewAuthoringAndMixedExports(tool: qpdfTool())
+    }
+
+    private func checkReviewAuthoringAndMixedExports(tool: URL?) throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
         let input = directory.file("source.pdf")
         let other = directory.file("open.pdf")
-        let bytes = fixture(pages: 2, rotations: true)
-        try bytes.write(to: input)
+        let fixtureBytes = fixture(pages: 2, rotations: true)
+        if let tool {
+            let raw = directory.file("uncompressed.pdf")
+            try fixtureBytes.write(to: raw)
+            try PageAssembly.run(tool, arguments: [raw.path, "--stream-data=compress", input.path])
+        } else {
+            try fixtureBytes.write(to: input)
+        }
+        let bytes = try Data(contentsOf: input)
         try fixture(pages: 1).write(to: other)
         let otherBytes = try Data(contentsOf: other)
         let workspace = Workspace()
-        workspace.openFiles([input, other])
+        _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: tool))
+        workspace.openFiles([other])
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.tabs.first)
         let otherTab = try XCTUnwrap(workspace.tabs.last)
@@ -4123,6 +4126,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(marks[3].hasAppearanceStream)
         XCTAssertEqual(marks[1].quadrilateralPoints?.count, 4)
         XCTAssertEqual(marks[2].quadrilateralPoints?.count, 4)
+        if tool != nil {
+            XCTAssertTrue(marks[1].hasAppearanceStream)
+            XCTAssertTrue(marks[2].hasAppearanceStream)
+        }
         XCTAssertEqual(marks[1].bounds.minX, 200, accuracy: 0.1)
         XCTAssertEqual(marks[1].bounds.maxY, 420, accuracy: 0.1)
         let catalog = try XCTUnwrap(saved.document.documentRef?.catalog)
@@ -4135,17 +4142,32 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(area["x"]), (400 - 22) / 748, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(area["y"]), (200 - 18) / 576, accuracy: 0.001)
         let markedAgain = directory.file("reviewed-with-stamp.pdf")
-        let reviewedTab = try XCTUnwrap(workspace.active)
+        let reviewedTab = try tool.map { try workspace.addTab(OpenedPDF(url: output, protectedPDFTool: $0)) }
+            ?? XCTUnwrap(workspace.active)
         try waitForMarkedCopy(in: workspace, of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
                                       to: markedAgain)
         let secondCopy = try OpenedPDF(url: markedAgain)
         XCTAssertEqual(try ReviewRevisions(document: secondCopy.document).visibleRemarks.count, 3)
         XCTAssertEqual(secondCopy.document.page(at: 1)?.annotations.filter { $0.type == "Stamp" }.count, 2)
+        if let tool {
+            let originalStreams = try rawStreams(at: input, in: directory, tool: tool)
+            for copy in [clean, output, markedAgain] {
+                XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), originalStreams)
+            }
+        }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: other), otherBytes)
     }
 
     func testReviewCopiesFilterOrRemoveOwnedThreadsAndKeepForeignAnnotations() throws {
+        try checkReviewCopiesAndThreads(tool: nil)
+    }
+
+    func testQPDFReviewCopiesKeepThreadLinksAndOriginalPDFStreams() throws {
+        try checkReviewCopiesAndThreads(tool: qpdfTool())
+    }
+
+    private func checkReviewCopiesAndThreads(tool: URL?) throws {
         let directory = try TestDirectory()
         let path = directory.file("review.pdf")
         let id = "58a7f023-3805-486d-bdb3-fcfd80e9c2ca"
@@ -4165,7 +4187,7 @@ final class ReaderTests: XCTestCase {
             "<< /Type /Annot /Subtype /Text /Rect [195 430 220 455] /F 4 /IRT 13 0 R /RT /R /Contents (Foreign reply) >>",
         ]])
         try bytes.write(to: path)
-        let source = try OpenedPDF(url: path)
+        let source = try OpenedPDF(url: path, protectedPDFTool: tool)
         let hidden = ReviewState(current: 1, visible: false, filter: .all)
         let review = try ReviewRevisions(document: source.document)
         let view = PDFView()
@@ -4235,6 +4257,12 @@ final class ReaderTests: XCTestCase {
         let cleanedBytes = try Data(contentsOf: output)
         XCTAssertNil(cleanedBytes.range(of: Data("/dPDFReview".utf8)))
         XCTAssertNil(cleanedBytes.range(of: Data("Private reply".utf8)))
+        if let tool {
+            let originalStreams = try rawStreams(at: path, in: directory, tool: tool)
+            for copy in [filteredPath, updatedPath, removedPath, output] {
+                XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), originalStreams)
+            }
+        }
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
@@ -4434,6 +4462,20 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: output), existing)
+    }
+
+    private func rawStreams(at pdf: URL, in directory: TestDirectory, tool: URL) throws -> [[String]] {
+        let structure = try PageAssembly.DocumentMetadata(from: pdf, into: directory.file(pdf.lastPathComponent + ".json"),
+                                                          tool: tool, includeStreams: true)
+        return try structure.pages.map { page in
+            let contents = try XCTUnwrap(page["contents"] as? [String])
+            XCTAssertFalse(contents.isEmpty)
+            return try contents.map { reference in
+                let record = try XCTUnwrap(structure.objects["obj:" + reference] as? [String: Any])
+                let stream = try XCTUnwrap(record["stream"] as? [String: Any])
+                return try XCTUnwrap(stream["data"] as? String)
+            }
+        }
     }
 
     private func waitForExport(file: StaticString = #filePath, line: UInt = #line,

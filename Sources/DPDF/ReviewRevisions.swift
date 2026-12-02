@@ -131,6 +131,7 @@ final class ReviewRevisions {
         let revision: Int
         let id: Int
         let isRoot: Bool
+        let sourceIndex: Int?
     }
 
     private struct Placement: Equatable, Codable {
@@ -233,12 +234,12 @@ final class ReviewRevisions {
         for index in 0..<document.pageCount {
             try checkCancellation()
             guard let page = document.page(at: index) else { continue }
-            for annotation in page.annotations {
+            for (annotationIndex, annotation) in page.annotations.enumerated() {
                 if let name = Self.name(of: annotation), name.hasPrefix(prefix) {
                     guard seen.insert(name).inserted else { throw ReviewError.invalid }
                     guard let remark = byName[name], annotation.type == remark.kind.annotationType else { continue }
                     items.append(Managed(annotation: annotation, page: page, revision: remark.revision,
-                                         id: remark.id, isRoot: true))
+                                         id: remark.id, isRoot: true, sourceIndex: annotationIndex))
                     locations.append(RemarkLocation(id: remark.id, page: page, pageNumber: index + 1, revision: remark.revision,
                                                     kind: remark.kind.annotationType, bounds: annotation.bounds,
                                                     text: annotation.contents ?? remark.text))
@@ -256,7 +257,7 @@ final class ReviewRevisions {
                     nativeRectangles[remark.id] = item.rectangle
                 } else if let remark = byName[item.owner] {
                     items.append(Managed(annotation: item.annotation, page: item.page, revision: remark.revision,
-                                         id: remark.id, isRoot: false))
+                                         id: remark.id, isRoot: false, sourceIndex: item.index))
                 }
             }
         } catch {
@@ -475,7 +476,8 @@ final class ReviewRevisions {
             if remark.kind != .note {
                 annotation.quadrilateralPoints = ReviewGeometry(rectangle: rectangle, on: page).quad
             }
-            return Managed(annotation: annotation, page: page, revision: remark.revision, id: remark.id, isRoot: true)
+            return Managed(annotation: annotation, page: page, revision: remark.revision, id: remark.id,
+                           isRoot: true, sourceIndex: nil)
         }
     }
 
@@ -514,11 +516,15 @@ final class ReviewRevisions {
         for item in annotations {
             try checkCancellation()
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
-            let updated = state.shows(item.revision) ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
+            let updated = printFlags(flags, visible: state.shows(item.revision))
             guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
                 throw ReviewError.outputUnavailable
             }
         }
+    }
+
+    private static func printFlags(_ flags: Int, visible: Bool) -> Int {
+        visible ? (flags & ~(2 | 32)) | 4 : (flags & ~4) | 2 | 32
     }
 
     static func writeCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
@@ -552,26 +558,57 @@ final class ReviewRevisions {
                                   marks: [PlacedPDFMark], allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
-                                                     requiresAssembly: false)
+        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
+                                                  requiresAssembly: false)
+        let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let inserting = !hasMetadata(in: document)
         let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
                                          newWorkspace: workspace)
         if let workspace, review.workspaceID != workspace { throw ReviewError.invalid }
         let removed = review.annotations.filter { draft.edits[$0.id] == .remove }
-        remove(removed.map { ($0.page, $0.annotation) })
         let retained = review.annotations.filter { draft.edits[$0.id] != .remove }
-        for item in retained where item.isRoot {
-            if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
-        }
         let generated = try review.prepareAnnotations(for: draft, in: document)
-        for item in generated { item.page.addAnnotation(item.annotation) }
-        let identifiers = try PDFMark.add(marks, to: document)
-        try setPrintVisibility(of: retained + generated, state: state)
-        guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
         let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount, reconcile: true)
-        let output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
+        let output: Data
+        let identifiers: [Int: Set<String>]
+        if let tool = source.assemblyTool {
+            var changes: [Int: ReviewAssembly.PageChanges] = [:]
+            for item in review.annotations {
+                guard let index = item.sourceIndex else { throw ReviewError.outputUnavailable }
+                let page = document.index(for: item.page)
+                guard changes[page]?.existing[index] == nil else { throw ReviewError.outputUnavailable }
+                let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+                let text: String?
+                if item.isRoot, case .text(let edited) = draft.edits[item.id] { text = edited } else { text = nil }
+                changes[page, default: .init()].existing[index] = draft.edits[item.id] == .remove
+                    ? .remove : .update(flags: printFlags(flags, visible: state.shows(item.revision)), text: text)
+            }
+            for item in generated {
+                let annotation = item.annotation
+                guard let name = Self.name(of: annotation), let kind = annotation.type,
+                      let subject = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/Subj")) as? String else {
+                    throw ReviewError.outputUnavailable
+                }
+                let page = document.index(for: item.page)
+                changes[page, default: .init()].additions.append(.init(
+                    kind: kind, name: name, text: annotation.contents ?? "", subject: subject,
+                    flags: printFlags(0, visible: state.shows(item.revision)), bounds: annotation.bounds,
+                    quad: annotation.quadrilateralPoints?.map(\.pointValue) ?? []))
+            }
+            (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
+                                                       metadata: metadata, marks: marks, tool: tool)
+        } else {
+            remove(removed.map { ($0.page, $0.annotation) })
+            for item in retained where item.isRoot {
+                if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
+            }
+            for item in generated { item.page.addAnnotation(item.annotation) }
+            identifiers = try PDFMark.add(marks, to: document)
+            try setPrintVisibility(of: retained + generated, state: state)
+            guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
+            output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
+        }
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.outputUnavailable
         }
@@ -619,16 +656,32 @@ final class ReviewRevisions {
         }
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let document = try source.documentForEditing(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
-                                                     requiresAssembly: false)
+        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
+                                                  requiresAssembly: false)
+        let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let review = try ReviewRevisions(document: document)
         let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }
-        remove(owned.map { ($0.page, $0.annotation) })
-        let expected = (0..<document.pageCount).map { annotationSignatures(on: document.page(at: $0)) }
-        let identifiers = try PDFMark.add(marks, to: document)
-        guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
-        let output = try ReviewCatalog.removingMetadata(in: serialized)
+        let removed = Set(owned.map { ObjectIdentifier($0.annotation) })
+        let expected = (0..<document.pageCount).map { index in
+            (document.page(at: index)?.annotations ?? []).filter { !removed.contains(ObjectIdentifier($0)) }
+                .map(AnnotationSignature.init)
+        }
+        let output: Data
+        let identifiers: [Int: Set<String>]
+        if let tool = source.assemblyTool {
+            var changes: [Int: ReviewAssembly.PageChanges] = [:]
+            for item in owned {
+                changes[document.index(for: item.page), default: .init()].existing[item.index] = .remove
+            }
+            (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
+                                                       metadata: nil, marks: marks, tool: tool)
+        } else {
+            remove(owned.map { ($0.page, $0.annotation) })
+            identifiers = try PDFMark.add(marks, to: document)
+            guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
+            output = try ReviewCatalog.removingMetadata(in: serialized)
+        }
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount,
               !hasMetadata(in: reopened),
               (0..<reopened.pageCount).map({
@@ -640,6 +693,13 @@ final class ReviewRevisions {
         }
         try PDFMark.verify(identifiers, in: reopened)
         return try PDFSource.stage(output, to: destination, protecting: protected)
+    }
+
+    private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
+                                       metadata: Data?, marks: [PlacedPDFMark], tool: URL) throws -> (Data, [Int: Set<String>]) {
+        let reviewed = try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes, metadata: metadata, tool: tool)
+        if marks.isEmpty { return (reviewed, [:]) }
+        return try MarkAssembly.add(marks, to: document, source: reviewed, tool: tool)
     }
 
     private struct AnnotationSignature: Equatable {
