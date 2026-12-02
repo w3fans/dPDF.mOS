@@ -350,6 +350,7 @@ final class ReviewRevisions {
         undo.append(previous)
         if undo.count > 50 { undo.removeFirst() }
         redo.removeAll()
+        didChangeDraft?()
     }
 
     func stepDraft(undoing: Bool, in view: PDFView) throws {
@@ -363,6 +364,7 @@ final class ReviewRevisions {
             redo.removeLast()
             undo.append(previous)
         }
+        didChangeDraft?()
     }
 
     func retireDraft(in view: PDFView) throws {
@@ -370,6 +372,7 @@ final class ReviewRevisions {
         try replaceDraft(empty, state: compatibleState(for: empty), in: view)
         undo.removeAll()
         redo.removeAll()
+        didChangeDraft?()
     }
 
     func checkpoint() throws -> Data? {
@@ -434,7 +437,6 @@ final class ReviewRevisions {
             }
             changed.insert(item.page)
         }
-        let changedDraft = draft != next
         draft = next
         draftAnnotations = newAnnotations
         draftLocations = zip(next.placements, newAnnotations).map { placed, item in
@@ -443,7 +445,6 @@ final class ReviewRevisions {
         }
         apply(state, to: view, checkpointChanges: false)
         for page in changed { view.annotationsChanged(on: page) }
-        if changedDraft { didChangeDraft?() }
     }
 
     private func presentationUnit(on index: Int) -> CGFloat {

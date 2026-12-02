@@ -271,11 +271,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
         }
         reviewSidebar.didToggleVisibility = { [weak self] isVisible in
-            self?.withReview { tab, review in
+            self?.withReview(allowNew: true) { tab, review in
                 var state = review.state
                 state.visible = isVisible
                 review.apply(state, to: tab.view)
             }
+        }
+        reviewSidebar.didStepHistory = { [weak self] undoing in
+            if undoing { self?.undoReviewEdit() } else { self?.redoReviewEdit() }
         }
     }
 
@@ -1101,6 +1104,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         withReview(allowNew: true) { tab, review in try review.stepDraft(undoing: false, in: tab.view) }
     }
 
+    fileprivate func stepHistoryShortcut(undoing: Bool) -> Bool {
+        guard let active, !modalInProgress else { return false }
+        if sidebarVisible && !reviewSidebar.isHidden {
+            if !draftEditingIsBusy, active.reviewWasOpened, let review = try? active.review.get(),
+               undoing ? review.canUndo : review.canRedo {
+                if undoing { undoReviewEdit() } else { redoReviewEdit() }
+            }
+            return true
+        }
+        guard undoing ? active.canUndoMark : active.canRedoMark else { return false }
+        if undoing { undoMark() } else { redoMark() }
+        return true
+    }
+
     @objc func reviewRevisions() {
         withReview { tab, review in
             if let state = ReviewPanel.run(review) { review.apply(state, to: tab.view) }
@@ -1630,7 +1647,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshReviewSidebar() {
         guard !reviewSidebar.isHidden else { return }
-        let review = active.flatMap { $0.hasReview ? try? $0.review.get() : nil }
+        let review = active.flatMap { $0.hasReview || $0.reviewWasOpened ? try? $0.review.get() : nil }
         reviewSidebar.show(review, in: active?.recoveryID, canEdit: active?.opened.document.allowsCommenting == true,
                            isBusy: draftEditingIsBusy)
     }
@@ -1808,16 +1825,17 @@ final class ReaderWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if attachedSheet == nil, !(firstResponder is NSTextView),
-           event.charactersIgnoringModifiers?.lowercased() == "z", let workspace {
-            if modifiers == .command, workspace.active?.canUndoMark == true {
-                workspace.undoMark()
-                return true
+        if attachedSheet == nil, event.charactersIgnoringModifiers?.lowercased() == "z",
+           modifiers == .command || modifiers == [.command, .shift] {
+            let undoing = modifiers == .command
+            if let text = firstResponder as? NSTextView {
+                if let manager = text.undoManager, undoing ? manager.canUndo : manager.canRedo {
+                    if undoing { manager.undo() } else { manager.redo() }
+                    return true
+                }
+                return super.performKeyEquivalent(with: event)
             }
-            if modifiers == [.command, .shift], workspace.active?.canRedoMark == true {
-                workspace.redoMark()
-                return true
-            }
+            if workspace?.stepHistoryShortcut(undoing: undoing) == true { return true }
         }
         if event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]) == .control,
            attachedSheet == nil, workspace?.active != nil {

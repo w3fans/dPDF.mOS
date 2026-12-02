@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m34 - 2026-12-02
+
+- Add Undo and Redo to the Review sidebar. Command-Z and Shift-Command-Z follow the active review or mark history, and text edits keep their own history.
+
 ## 0.1.59-m33 - 2026-12-02
 
 - Save a review draft directly through the native destination picker using the current tab filter. The dedicated review export still offers all revisions and a clean copy.

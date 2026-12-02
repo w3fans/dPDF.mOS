@@ -3976,6 +3976,77 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
+    func testDraftHistoryShortcutsKeepReviewMarksAndTextSeparate() throws {
+        let directory = try TestDirectory()
+        let path = directory.file("review.pdf")
+        try fixture(pages: 1).write(to: path)
+        let workspace = Workspace()
+        workspace.openFiles([path])
+        defer { workspace.window.orderOut(nil) }
+        let tab = try XCTUnwrap(workspace.active)
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        let review = try tab.review.get()
+        try review.addRemark(kind: .note, text: "Draft note", rectangle: CGRect(x: 120, y: 430, width: 40, height: 20),
+                             on: page, to: tab.view)
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 30, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29, opacity: 1,
+                           center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let selector = try XCTUnwrap(views(in: content).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "Reader sidebar section" })
+        let sidebar = try XCTUnwrap(views(in: content).compactMap { $0 as? ReviewSidebar }.first)
+        let undo = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSButton }.first { $0.title == "Undo" })
+        let redo = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSButton }.first { $0.title == "Redo" })
+        func step(redoing: Bool = false) throws {
+            let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: redoing ? [.command, .shift] : [.command], timestamp: 0,
+                windowNumber: workspace.window.windowNumber, context: nil,
+                characters: redoing ? "Z" : "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
+            XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+        }
+
+        selector.selectedSegment = 2
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(selector.action), to: selector.target, from: selector))
+        XCTAssertTrue(undo.isEnabled)
+        XCTAssertFalse(redo.isEnabled)
+        XCTAssertTrue(workspace.window.makeFirstResponder(tab.view))
+        try step()
+        XCTAssertFalse(tab.hasReviewDraft)
+        XCTAssertFalse(undo.isEnabled)
+        XCTAssertTrue(redo.isEnabled)
+        try step()
+        XCTAssertEqual(tab.marks.count, 1)
+        redo.performClick(nil)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Draft note"])
+
+        let list = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSTableView }.first)
+        let editor = try XCTUnwrap(views(in: sidebar).compactMap { $0 as? NSTextView }.first)
+        list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertTrue(workspace.window.makeFirstResponder(editor))
+        editor.insertText("!", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        editor.breakUndoCoalescing()
+        XCTAssertEqual(editor.string, "Draft note!")
+        try step()
+        XCTAssertEqual(editor.string, "Draft note")
+        try step(redoing: true)
+        XCTAssertEqual(editor.string, "Draft note!")
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Draft note"])
+        XCTAssertEqual(tab.marks.count, 1)
+
+        selector.selectedSegment = 0
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(selector.action), to: selector.target, from: selector))
+        XCTAssertTrue(workspace.window.makeFirstResponder(tab.view))
+        try step()
+        XCTAssertTrue(tab.marks.isEmpty)
+        try step(redoing: true)
+        XCTAssertEqual(tab.marks.count, 1)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Draft note"])
+    }
+
     func testReviewSidebarNavigatesEditsAndFiltersRemarksInItsOwnTab() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

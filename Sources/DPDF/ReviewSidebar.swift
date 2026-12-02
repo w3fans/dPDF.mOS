@@ -1,14 +1,17 @@
 import AppKit
 
-final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelegate {
+final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate {
     private let table = NSTableView()
     private let editorScroll = NSTextView.scrollableTextView()
     private var editor: NSTextView { editorScroll.documentView as! NSTextView }
     private let status = NSTextField(labelWithString: "")
+    private let textUndo = UndoManager()
     private lazy var visibility = NSButton(checkboxWithTitle: "Show Remarks", target: self,
                                           action: #selector(toggleVisibility))
     private lazy var update = NSButton(title: "Update Text", target: self, action: #selector(updateText))
     private lazy var remove = NSButton(title: "Remove", target: self, action: #selector(removeRemark))
+    private lazy var undo = NSButton(title: "Undo", target: self, action: #selector(undoEdit))
+    private lazy var redo = NSButton(title: "Redo", target: self, action: #selector(redoEdit))
     private var remarks: [ReviewRevisions.RemarkLocation] = []
     private var scope: UUID?
     private var canEdit = false
@@ -17,6 +20,7 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
     var didSelectRemark: ((ReviewRevisions.RemarkLocation) -> Void)?
     var didEditRemark: ((ReviewRevisions.RemarkLocation, String?) -> Void)?
     var didToggleVisibility: ((Bool) -> Void)?
+    var didStepHistory: ((Bool) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -41,6 +45,7 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
         editor.setAccessibilityLabel("Review remark text")
         editor.isRichText = false
         editor.allowsUndo = true
+        editor.delegate = self
         editor.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         editor.textContainerInset = NSSize(width: 4, height: 4)
         editorScroll.borderType = .bezelBorder
@@ -51,15 +56,23 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
         update.controlSize = .small
         remove.controlSize = .small
         remove.setAccessibilityLabel("Remove review remark")
+        undo.controlSize = .small
+        redo.controlSize = .small
+        undo.setAccessibilityLabel("Undo Review Edit")
+        redo.setAccessibilityLabel("Redo Review Edit")
         let commands = NSStackView(views: [update, remove])
         commands.spacing = 4
-        for view in [visibility, status, list, editorScroll, commands] {
+        let history = NSStackView(views: [undo, redo])
+        history.spacing = 4
+        for view in [visibility, status, list, editorScroll, commands, history] {
             addArrangedSubview(view)
         }
         for view in [status, list, editorScroll] {
             view.widthAnchor.constraint(equalTo: widthAnchor, constant: -16).isActive = true
         }
         updateSelection()
+        undo.isEnabled = false
+        redo.isEnabled = false
     }
 
     required init?(coder: NSCoder) { nil }
@@ -71,6 +84,8 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
         self.canEdit = canEdit && !isBusy
         visibility.state = review?.state.visible == true ? .on : .off
         visibility.isEnabled = review != nil && !isBusy
+        undo.isEnabled = self.canEdit && review?.canUndo == true
+        redo.isEnabled = self.canEdit && review?.canRedo == true
         let next = review?.visibleRemarks ?? []
         status.stringValue = review?.state.visible == false ? "Remarks hidden" : "No visible remarks"
         status.isHidden = !next.isEmpty
@@ -88,7 +103,7 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
             }
             reloading = false
             if changedDocument || previous?.id != selectedRemark?.id || previous?.text != selectedRemark?.text {
-                editor.string = selectedRemark?.text ?? ""
+                resetEditor()
             }
         }
         updateSelection()
@@ -119,11 +134,20 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !reloading else { return }
-        editor.string = selectedRemark?.text ?? ""
+        resetEditor()
         updateSelection()
         if let selectedRemark { didSelectRemark?(selectedRemark) }
     }
 
+    func undoManager(for view: NSTextView) -> UndoManager? { textUndo }
+
+    private func resetEditor() {
+        editor.string = selectedRemark?.text ?? ""
+        textUndo.removeAllActions()
+    }
+
+    @objc private func undoEdit() { didStepHistory?(true) }
+    @objc private func redoEdit() { didStepHistory?(false) }
     @objc private func toggleVisibility() { didToggleVisibility?(visibility.state == .on) }
     @objc private func updateText() {
         if let selectedRemark, canEdit { didEditRemark?(selectedRemark, editor.string) }
