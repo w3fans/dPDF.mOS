@@ -13,6 +13,7 @@ enum ReaderCommand {
         case assemble = "--assemble"
         case overlay = "--overlay"
         case review = "--review"
+        case marks = "--marks"
 
         var usage: String {
             switch self {
@@ -25,6 +26,7 @@ enum ReaderCommand {
             case .assemble: return rawValue + " OPERATION INPUT OUTPUT PAGES SOURCE_PAGES [SOURCE ...]"
             case .overlay: return rawValue + " INPUT PDF_OUTPUT PLACEMENTS.json"
             case .review: return rawValue + " inspect INPUT | export INPUT OUTPUT MODEL visible|current|clean"
+            case .marks: return MarkCommand.usage
             }
         }
 
@@ -38,6 +40,7 @@ enum ReaderCommand {
             case .assemble: return 5...Int.max
             case .overlay: return 3...3
             case .review: return 2...5
+            case .marks: return 1...6
             }
         }
     }
@@ -84,6 +87,9 @@ enum ReaderCommand {
             return
         case .review:
             try review(arguments)
+            return
+        case .marks:
+            try MarkCommand.run(arguments)
             return
         default:
             break

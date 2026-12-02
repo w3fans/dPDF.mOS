@@ -59,6 +59,7 @@ def main():
         assert invoke("--render-page", source, "1", alias, check=False).returncode != 0
         assert alias.read_bytes() == source.read_bytes() == original
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
+    check_marks(binary)
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
@@ -67,6 +68,65 @@ def main():
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
+
+
+def check_marks(binary):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-marks-") as directory:
+        root = Path(directory)
+        environment = dict(os.environ, DPDF_DATA_DIR=directory)
+
+        def call(*args, check=True):
+            return subprocess.run([binary, "--marks", *args], env=environment, capture_output=True,
+                                  check=check, timeout=30)
+
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        original = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0))
+        original += chunk(b"IDAT", zlib.compress((b"\0" + b"\xff" * 48 + b"\x11\x33\x99\xff" * 12) * 16))
+        original += chunk(b"IEND", b"")
+        source = root / "mark input.png"
+        source.write_bytes(original)
+        settings = root / "cleanup.json"
+        recipe = dict(crop=dict(x=8, y=2, width=16, height=10), deskew_degrees=5,
+                      remove_white=True, white_level=240, black_level=10)
+        settings.write_text(json.dumps(recipe))
+        output = root / "cleaned.png"
+        call("clean", source, output, settings)
+        library = root / "marks"
+        assert json.loads(call("list").stdout) == []
+        asset = json.loads(call("import", source, "Blue Stamp", "stamp", library, settings).stdout)
+        folder = library / asset["id"]
+        assert asset["source_format"] == "Png" and asset["pixels"] == [17, 12]
+        assert asset["cleanup"] == recipe and asset["last_used_at"] is None
+        assert (folder / "original").read_bytes() == original
+        assert (folder / "cleaned.png").read_bytes() == output.read_bytes()
+        assert (folder / "thumbnail.png").exists() and folder.stat().st_mode & 0o077 == 0
+        assert json.loads(call("list").stdout) == [asset]
+        saved = json.loads(call("size", asset["id"], "12", "9", library, "free").stdout)
+        assert saved["preferred_width_mm"] == 12 and saved["preferred_height_mm"] == 9
+        assert not saved["aspect_locked"] and json.loads(call("list").stdout) == [saved]
+
+        metadata = folder / "metadata.json"
+        saved["future_field"] = ["keep"]
+        metadata.write_text(json.dumps(saved))
+        call("size", asset["id"], "17", "12", library)
+        assert json.loads(metadata.read_bytes())["future_field"] == ["keep"]
+        before = metadata.read_bytes()
+        assert call("size", asset["id"], "12", "12", check=False).returncode
+        assert metadata.read_bytes() == before
+
+        alias = root / "source alias.png"
+        os.link(source, alias)
+        assert call("clean", source, alias, settings, check=False).returncode
+        assert call("clean", source, settings, settings, check=False).returncode
+        assert source.read_bytes() == alias.read_bytes() == original
+        assert json.loads(settings.read_text()) == recipe
+        metadata.write_text(json.dumps(dict(saved, schema_version=99)))
+        before = metadata.read_bytes()
+        assert call("list", check=False).returncode
+        assert metadata.read_bytes() == before
+    print("PASS: marks cleanup, portable import and default library, sizing, source aliases and future metadata")
 
 
 def check_assembly(binary, make_pdf, write_pdf, qpdf):

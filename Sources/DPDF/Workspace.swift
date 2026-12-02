@@ -1002,10 +1002,17 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func loadSavedMark(_ saved: SavedMark, from library: MarkLibrary) throws -> MarkPlacementInput {
+    private func loadSavedMark(_ mark: SavedMark, from library: MarkLibrary) throws -> MarkPlacementInput {
+        var saved = mark
         let image = try library.image(for: saved)
         let original = try library.original(for: saved)
-        let archived = try original.map { try ImagePageSource.decodePastedImage($0.bytes) }
+        let archived = try original.map {
+            try ImagePageSource.decodePastedImage($0.bytes, maxPixels: saved.assetSettings == nil ? 4096 : 16_000)
+        }
+        if let settings = saved.assetSettings, let archived {
+            let bounds = CGRect(x: 0, y: 0, width: archived.width, height: archived.height)
+            saved.cleanup = settings.adjustments(fullImage: bounds)
+        }
         return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: 8192), archived: archived,
                                   originalBytes: original?.bytes,
                                   sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)

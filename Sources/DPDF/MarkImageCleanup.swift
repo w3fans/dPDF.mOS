@@ -12,10 +12,18 @@ struct MarkImageAdjustments: Codable, Equatable {
         crop = CGRect(x: 0, y: 0, width: image.width, height: image.height)
     }
 
+    init(crop: CGRect, deskew: Double, removeWhite: Bool, white: Int, black: Int) {
+        self.crop = crop
+        self.deskew = deskew
+        self.removeWhite = removeWhite
+        self.white = white
+        self.black = black
+    }
+
     func render(_ image: CGImage) -> CGImage? {
         let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard crop.size.width > 0, crop.size.height > 0, crop == crop.integral, full.contains(crop),
-              (-15...15).contains(deskew), (150...255).contains(white), (0...149).contains(black),
+              (-15...15).contains(deskew), (1...255).contains(white), (0..<white).contains(black),
               let cropped = crop == full ? image : image.cropping(to: crop) else { return nil }
         let prepared = removeWhite ? MarkImageCleanup.removeWhite(from: cropped, white: white, black: black) : cropped
         guard let prepared else { return nil }
@@ -24,6 +32,12 @@ struct MarkImageAdjustments: Codable, Equatable {
 }
 
 enum MarkImageCleanup {
+    static func containsInk(_ image: CGImage) -> Bool {
+        guard let canvas = rgbaCanvas(for: image),
+              let bytes = canvas.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        return stride(from: 3, to: image.width * image.height * 4, by: 4).contains { bytes[$0] != 0 }
+    }
+
     static func pdfCompatibleImage(_ image: CGImage) -> CGImage? {
         if image.bitsPerComponent <= 8 { return image }
         return rgbaCanvas(for: image)?.makeImage()

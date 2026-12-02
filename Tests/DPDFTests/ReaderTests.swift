@@ -3531,6 +3531,27 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(refreshed.opacity, 0.75)
         XCTAssertEqual(refreshed.notes, "Keep these notes")
         XCTAssertEqual(refreshed.lastUsed, placed)
+
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        let portable = MarkAsset(id: "asset-fedora-sample", name: "Portable stamp", kind: "stamp", notes: "Fedora notes",
+                                 sourceFormat: "Png", pixels: [20, 10], preferredWidthMM: 40, preferredHeightMM: 20,
+                                 aspectLocked: true, cleanup: .standard, importedAt: 5)
+        try library.publish(portable, original: png, cleaned: png, thumbnail: png)
+        let portableEntry = try XCTUnwrap(library.entries().first { $0.id == portable.id })
+        XCTAssertEqual(portableEntry.widthMM, 40)
+        XCTAssertNil(portableEntry.heightMM)
+        XCTAssertEqual(portableEntry.notes, portable.notes)
+        XCTAssertEqual(portableEntry.assetSettings?.whiteLevel, 245)
+        XCTAssertEqual(try library.image(for: portableEntry).bytes, png)
+        XCTAssertEqual(try library.original(for: portableEntry)?.bytes, png)
+        try library.setDefaultSize(width: 50, height: 23, for: portableEntry)
+        try library.recordUse(of: portableEntry, at: placed)
+        let listed = try library.asset(for: portableEntry)
+        XCTAssertEqual(listed.preferredWidthMM, 50)
+        XCTAssertEqual(listed.preferredHeightMM, 23)
+        XCTAssertFalse(listed.aspectLocked)
+        XCTAssertEqual(listed.lastUsedAt, 20)
+        XCTAssertEqual(try library.entries().count, 2)
     }
 
     func testPlacementDragsAndResizesAnUnlockedMarkOnARotatedCustomUnitPage() throws {

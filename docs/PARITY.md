@@ -69,6 +69,12 @@ The command-line `--review` reads and exports the shared JSON model, including
 its visibility filters and clean copies. Packaged checks cover ownership,
 cross-page movement of existing remarks and replies, byte-identical streams,
 and rejection of a different workspace or aliased output.
+The `--marks` entry point implements Fedora’s cleanup, import, list, and sizing
+commands. Marks Studio and the CLI share the default Mac library. CLI imports
+keep the original image, cleaned PNG, thumbnail, and portable JSON metadata.
+The Mac reader opens both portable assets and existing Mac entries. Packaged
+checks cover crop and deskew, locked and free sizing, protected inputs, and
+unsupported metadata.
 
 ## Validation
 

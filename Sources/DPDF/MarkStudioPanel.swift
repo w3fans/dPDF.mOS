@@ -158,8 +158,8 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
               values[0] <= image.width, values[1] <= image.height,
               values[2] <= image.width - values[0], values[3] <= image.height - values[1],
               let degrees, (-15...15).contains(degrees),
-              let whiteLevel = Int(white.stringValue), (150...255).contains(whiteLevel),
-              let blackLevel = Int(black.stringValue), (0...149).contains(blackLevel) else { return nil }
+              let whiteLevel = Int(white.stringValue), (1...255).contains(whiteLevel),
+              let blackLevel = Int(black.stringValue), (0..<whiteLevel).contains(blackLevel) else { return nil }
         var settings = MarkImageAdjustments(image: image)
         settings.crop = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         settings.deskew = degrees
