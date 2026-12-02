@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.60-m4 - 2026-12-02
+
+- Extract pages in the entered order, including repeated pages. Accept ranges in the reorder preview and use a blank range to select all pages.
+
 ## 0.1.60-m3 - 2026-12-02
 
 - Keep the reading point centered when resizing Continuous view. Choose the anchor from the visible pages and refit once for each batch of resize events.

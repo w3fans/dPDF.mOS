@@ -2241,6 +2241,10 @@ final class ReaderTests: XCTestCase {
         let panel = PageReorderPanel(document: opened.document)
         XCTAssertFalse(panel.applyTypedOrder("4,1,1,3"))
         XCTAssertEqual(panel.order, [1, 2, 3, 4])
+        XCTAssertFalse(panel.applyTypedOrder("1–3,3–4"))
+        XCTAssertEqual(panel.order, [1, 2, 3, 4])
+        XCTAssertTrue(panel.applyTypedOrder("3–4, 1–2"))
+        XCTAssertEqual(panel.order, [3, 4, 1, 2])
         XCTAssertTrue(panel.applyTypedOrder("4, 1, 3, 2"))
         XCTAssertTrue(panel.movePage(4, before: 4))
         XCTAssertEqual(panel.order, [1, 3, 2, 4])
@@ -2404,6 +2408,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(extracted.pageCount, 3)
         XCTAssertTrue(extracted.page(at: 1)?.string?.contains("Review clause 3:") == true)
         XCTAssertEqual(extracted.page(at: 0)?.annotations.first?.contents, note.contents)
+        let repeated = try edited(.extract, "4,1–2,1")
+        for (index, original) in [4, 1, 2, 1].enumerated() {
+            XCTAssertTrue(repeated.page(at: index)?.string?.contains("Review clause \(original):") == true)
+        }
         let removed = try edited(.remove, "1–9")
         XCTAssertEqual(removed.pageCount, 1)
         XCTAssertTrue(removed.page(at: 0)?.string?.contains("Review clause 10:") == true)
@@ -2415,6 +2423,15 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(counterclockwise.page(at: 0)?.rotation, 0)
         XCTAssertEqual(counterclockwise.page(at: 1)?.rotation, 270)
         XCTAssertEqual(counterclockwise.page(at: 6)?.rotation, 270)
+        let allRotated = try edited(.rotate, "")
+        XCTAssertEqual((0..<10).compactMap { allRotated.page(at: $0)?.rotation }, Array(repeating: 90, count: 10))
+        let existing = directory.file("preserve-existing.pdf")
+        try donorBytes.write(to: existing)
+        XCTAssertThrowsError(try PageEdit(mode: .remove, pages: " ", sourcePages: "", inputs: [])
+            .write(source, to: existing, protecting: [])) {
+            guard case PageEditError.allPagesRemoved = $0 else { return XCTFail("Expected refusal to remove all pages") }
+        }
+        XCTAssertEqual(try Data(contentsOf: existing), donorBytes)
         let reordered = try edited(.reorder, "10,9,8,7,6,5,4,3,2,1")
         XCTAssertTrue(reordered.page(at: 0)?.string?.contains("Review clause 10:") == true)
         XCTAssertTrue(reordered.page(at: 9)?.annotations.contains { $0.contents == note.contents } == true)
@@ -4892,6 +4909,20 @@ final class ReaderTests: XCTestCase {
             .write(opened, to: extracted, protecting: [])
         try checkThread(at: extracted, on: [0, 0, 1])
         XCTAssertEqual(PDFDocument(url: extracted)?.pageCount, 2)
+
+        let repeated = directory.file("repeated.pdf")
+        try PageEdit(mode: .extract, pages: "3,1,3,1", sourcePages: "", inputs: [])
+            .write(opened, to: repeated, protecting: [])
+        let originalStreams = try rawStreams(at: source, in: directory, tool: tool)
+        XCTAssertEqual(try rawStreams(at: repeated, in: directory, tool: tool),
+                       [originalStreams[2], originalStreams[0], originalStreams[2], originalStreams[0]])
+        let structure = try PageAssembly.DocumentMetadata(from: repeated, into: directory.file("repeated-links.json"), tool: tool)
+        for index in [0, 2] {
+            let replyRef = try XCTUnwrap(try structure.annotationEntries(on: index).first as? String)
+            let noteRef = try XCTUnwrap(try structure.annotationEntries(on: index + 1).first as? String)
+            let reply = try XCTUnwrap(try structure.object(replyRef) as? [String: Any])
+            XCTAssertEqual(reply["/IRT"] as? String, noteRef)
+        }
 
         let primary = directory.file("primary.pdf")
         let primaryBytes = fixture(pages: 2)

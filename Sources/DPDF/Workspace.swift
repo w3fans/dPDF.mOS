@@ -775,7 +775,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
         let alert = NSAlert()
         alert.messageText = "Edit Pages"
-        alert.informativeText = "Enter ranges such as 1–3,7, a comma-separated order, or one target page."
+        alert.informativeText = "Enter ranges such as 3–5,1–2, or a target page for Insert or Replace. A blank range selects every page."
         alert.accessoryView = controls
         controls.frame.size = controls.fittingSize
         alert.addButton(withTitle: "Continue")

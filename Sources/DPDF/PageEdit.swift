@@ -7,6 +7,7 @@ enum PageEditError: LocalizedError {
     case restricted
     case reviewMetadata
     case allPagesRemoved
+    case invalidRange(Int)
     case invalidOrder
     case singleSourcePageRequired
     case invalidTarget
@@ -20,7 +21,8 @@ enum PageEditError: LocalizedError {
         case .restricted: return "This PDF must be unlocked and allow page editing."
         case .reviewMetadata: return "Page editing for reviewed PDFs requires qpdf and valid review metadata."
         case .allPagesRemoved: return "Keep at least one page in the edited PDF."
-        case .invalidOrder: return "Enter every page number exactly once, in the intended order."
+        case .invalidRange(let count): return "Enter page numbers or ranges within 1–\(count), such as 1–3,7."
+        case .invalidOrder: return "Include every page exactly once. Use page numbers or ranges in the intended order."
         case .singleSourcePageRequired: return "Choose exactly one source page for replacement."
         case .invalidTarget: return "Enter a valid target page number."
         case .tooManyPages: return "Select at most 100,000 output pages."
@@ -55,29 +57,36 @@ enum PageEditMode: String, CaseIterable {
 }
 
 struct PageEdit {
+    private static let maximumPages = 100_000
     let mode: PageEditMode
     let pages: String
     let sourcePages: String
     let inputs: [PageInput]
 
     static func pageOrder(_ text: String, count: Int) throws -> [Int] {
-        guard count > 0 else { throw PageEditError.invalidOrder }
-        let fields = text.split(separator: ",", omittingEmptySubsequences: false)
-        let order = fields.compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        guard fields.count == count, order.count == count, Set(order) == Set(1...count) else {
+        guard let order = try? selectedPages(text, count: count, limit: count),
+              order.count == count, Set(order).count == count else {
             throw PageEditError.invalidOrder
         }
-        return order
+        return order.map { $0 + 1 }
     }
 
-    private func incomingPages(count: Int, limit: Int) throws -> [Int] {
-        if sourcePages.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    private static func selectedPages(_ text: String, count: Int, limit: Int) throws -> [Int] {
+        guard count > 0 else { throw PageEditError.outputUnavailable }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
             guard count <= limit else { throw PageEditError.tooManyPages }
             return Array(0..<count)
         }
         var pages: [Int] = []
-        for group in sourcePages.split(separator: ",", omittingEmptySubsequences: false) {
-            let range = try PDFPageSelection.ranges(String(group)).indices(count: count)
+        for group in text.split(separator: ",", omittingEmptySubsequences: false) {
+            let rangeText = group.trimmingCharacters(in: .whitespacesAndNewlines)
+            let range: IndexSet
+            do {
+                range = try PDFPageSelection.ranges(rangeText).indices(count: count)
+            } catch PrintError.invalidRange {
+                throw PageEditError.invalidRange(count)
+            }
             guard range.count <= limit - pages.count else { throw PageEditError.tooManyPages }
             pages.append(contentsOf: range)
         }
@@ -103,14 +112,15 @@ struct PageEdit {
 
         switch mode {
         case .extract, .remove, .rotate, .rotateCounterclockwise:
-            let selected = try PDFPageSelection.ranges(pages).indices(count: count)
+            let order = try Self.selectedPages(pages, count: count, limit: Self.maximumPages)
+            let selected = IndexSet(order)
             let all = IndexSet(integersIn: 0..<count)
-            let retained = mode == .extract ? selected : mode == .remove ? all.subtracting(selected) : all
+            let retained = mode == .extract ? order : Array(mode == .remove ? all.subtracting(selected) : all)
             guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
             if let assembler {
-                let copiedThreads: Set<Int> = mode == .extract && PageAssembly.hasAnnotationThreads(in: document, pages: retained)
+                let copiedThreads: Set<Int> = mode == .extract && PageAssembly.hasAnnotationThreads(in: document, pages: selected)
                     ? [0] : []
-                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: Array(retained))],
+                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: retained)],
                                               rotation: mode.rotationDegrees.map { (pages: selected, degrees: $0) },
                                               preserveCatalog: mode != .extract, reviewedSource: reviewed,
                                               copiedThreads: copiedThreads, tool: assembler,
@@ -118,7 +128,7 @@ struct PageEdit {
             }
             if mode == .extract {
                 let extracted = PDFDocument()
-                for (offset, index) in selected.enumerated() {
+                for (offset, index) in retained.enumerated() {
                     guard let page = document.page(at: index)?.copy() as? PDFPage else {
                         throw PageEditError.outputUnavailable
                     }
@@ -180,12 +190,12 @@ struct PageEdit {
             var reviewedDonors: [Int: PDFDocument] = [:]
             var copiedThreads = Set<Int>()
             var inserted: [PageAssembly.Selection] = []
-            var remainingPages = 100_000 - count + (mode == .replace ? 1 : 0)
+            var remainingPages = Self.maximumPages - count + (mode == .replace ? 1 : 0)
             let preserveWithQPDF = assembler != nil
             for input in inputs {
                 let prepared = try input.editingSnapshot(photoSize: photoSize, allowReviewMetadata: preserveWithQPDF)
                 let other = prepared.document
-                let selected = try incomingPages(count: other.pageCount, limit: remainingPages)
+                let selected = try Self.selectedPages(sourcePages, count: other.pageCount, limit: remainingPages)
                 if mode == .replace, selected.count != 1 { throw PageEditError.singleSourcePageRequired }
                 remainingPages -= selected.count
                 if preserveWithQPDF {

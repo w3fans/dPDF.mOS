@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.60.
 
-The current Mac preview is `v0.1.60-m3`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.60-m4`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -51,6 +51,7 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 - Choose **Edit Pages** in the Pages sidebar or the File menu to extract, remove, rotate, reorder, insert,
   replace, or append pages in a separate copy. Rotate pages clockwise or
   counterclockwise. Insert, replace and append accept PDF, PNG and JPEG.
+  Extract preserves the entered page order and includes repeated pages.
   For insert and append, leave the source selection blank to include every page
   or enter ranges in the order you want them. Append applies the same selection
   to each chosen file. Page editing supports unlocked password-protected source
@@ -66,7 +67,7 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   resampling. Large scans are resized for the fitted print area.
   dPDF asks before exporting changes to a PDF containing existing digital signatures.
   **Reorder Pages** previews the output order. Drag thumbnails between rows,
-  use the move buttons, or type an order and press Return. Reset restores
+  use the move buttons, or type an order such as `3–5,1–2` and press Return. Reset restores
   the original order and Cancel discards the preview.
 - On the target page, choose **File → Marks** for a PNG or JPEG, or
   **Edit → Paste Signature or Stamp** for an image copied to the clipboard.
