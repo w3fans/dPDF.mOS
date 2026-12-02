@@ -524,15 +524,42 @@ final class ReviewRevisions {
     @discardableResult
     static func prepareForPrint(_ document: PDFDocument, state: ReviewState?, useSavedState: Bool = false,
                                 checkCancellation: () throws -> Void = {}) throws -> Bool {
-        let state = state ?? (useSavedState
-            ? try? ReviewRevisions(document: document, checkCancellation: checkCancellation).state
-            : nil)
+        let state = printState(in: document, state: state, useSavedState: useSavedState,
+                               checkCancellation: checkCancellation)
         try checkCancellation()
         guard let state else { return false }
         let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
                                          checkCancellation: checkCancellation)
         try setPrintVisibility(of: review.annotations, state: state, checkCancellation: checkCancellation)
         return true
+    }
+
+    static func streamPreservingPrint(_ bytes: Data, document: PDFDocument, state: ReviewState?,
+                                      useSavedState: Bool, tool: URL, execution: PrintExecution) throws -> Data {
+        let state = printState(in: document, state: state, useSavedState: useSavedState,
+                               checkCancellation: execution.checkPreparation)
+        try execution.checkPreparation()
+        guard let state else { return bytes }
+        let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
+                                         checkCancellation: execution.checkPreparation)
+        var changes: [Int: ReviewAssembly.PageChanges] = [:]
+        for item in review.annotations {
+            try execution.checkPreparation()
+            let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+            let updated = printFlags(flags, visible: state.shows(item.revision))
+            if flags != updated {
+                guard let index = item.sourceIndex else { throw ReviewError.outputUnavailable }
+                changes[document.index(for: item.page), default: .init()].existing[index] = .update(flags: updated, text: nil)
+            }
+        }
+        guard !changes.isEmpty else { return bytes }
+        return try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes, catalog: .keep,
+                                         tool: tool, execution: execution)
+    }
+
+    private static func printState(in document: PDFDocument, state: ReviewState?, useSavedState: Bool,
+                                   checkCancellation: () throws -> Void) -> ReviewState? {
+        state ?? (useSavedState ? try? ReviewRevisions(document: document, checkCancellation: checkCancellation).state : nil)
     }
 
     private static func setPrintVisibility(of annotations: [Managed], state: ReviewState,
@@ -731,7 +758,8 @@ final class ReviewRevisions {
 
     private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
                                        metadata: Data?, marks: [PlacedPDFMark], tool: URL) throws -> (Data, [Int: Set<String>]) {
-        let reviewed = try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes, metadata: metadata, tool: tool)
+        let reviewed = try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes,
+                                                 catalog: .replaceReview(metadata), tool: tool)
         if marks.isEmpty { return (reviewed, [:]) }
         return try MarkAssembly.add(marks, to: document, source: reviewed, tool: tool)
     }

@@ -15,7 +15,7 @@ struct QuickPrint: Sendable {
     private let useSavedReviewState: Bool
     private let options: [String]
     private let ranges: String?
-    private let subsetTool: URL?
+    private let assemblyTool: URL?
 
     init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String,
          reviewState: ReviewState? = nil, useSavedReviewState: Bool = false) throws {
@@ -29,15 +29,14 @@ struct QuickPrint: Sendable {
             "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=\(fit ? "fit" : "none")", "-o", "number-up=1", "-o", "job-sheets=none",
         ]
+        assemblyTool = snapshot.isEncrypted ? nil : opened.assemblyTool
         if !snapshot.isEncrypted, selected.count != pageCount {
             ranges = selected.rangeView.map { range in
                 let first = range.lowerBound + 1
                 return range.count == 1 ? String(first) : "\(first)-\(range.upperBound)"
             }.joined(separator: ",")
-            subsetTool = selected.rangeView.count > 1 ? opened.assemblyTool : nil
         } else {
             ranges = nil
-            subsetTool = nil
         }
     }
 
@@ -47,26 +46,33 @@ struct QuickPrint: Sendable {
         if snapshot.isEncrypted || reviewState != nil || useSavedReviewState {
             let document = try snapshot.documentForPrinting()
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
-            let appliedReview = try ReviewRevisions.prepareForPrint(document, state: reviewState,
-                                                                   useSavedState: useSavedReviewState,
-                                                                   checkCancellation: execution.checkPreparation)
-            try execution.checkPreparation()
-            if snapshot.isEncrypted {
-                data = try NativePrint.printablePDF(document, selecting: selected,
-                                                    highQuality: snapshot.allowsHighQualityPrinting(in: document,
-                                                                                                    execution: execution),
-                                                    checkCancellation: execution.checkPreparation)
-            } else if appliedReview {
-                guard let updated = document.dataRepresentation(),
-                      let reopened = PDFDocument(data: updated), reopened.pageCount == pageCount else {
-                    throw PrintError.unavailable
-                }
+            if let assemblyTool, let updated = try? ReviewRevisions.streamPreservingPrint(
+                data, document: document, state: reviewState, useSavedState: useSavedReviewState,
+                tool: assemblyTool, execution: execution
+            ) {
                 data = updated
+            } else {
+                try execution.checkPreparation()
+                let appliedReview = try ReviewRevisions.prepareForPrint(document, state: reviewState,
+                                                                       useSavedState: useSavedReviewState,
+                                                                       checkCancellation: execution.checkPreparation)
+                if snapshot.isEncrypted {
+                    data = try NativePrint.printablePDF(document, selecting: selected,
+                                                        highQuality: snapshot.allowsHighQualityPrinting(in: document,
+                                                                                                        execution: execution),
+                                                        checkCancellation: execution.checkPreparation)
+                } else if appliedReview {
+                    guard let updated = document.dataRepresentation(),
+                          let reopened = PDFDocument(data: updated), reopened.pageCount == pageCount else {
+                        throw PrintError.unavailable
+                    }
+                    data = updated
+                }
             }
         }
         var spoolRanges = ranges
-        if let subsetTool,
-           let compact = try? PageAssembly.printSubset(of: data, pages: selected, tool: subsetTool,
+        if let assemblyTool, ranges != nil, selected.rangeView.count > 1,
+           let compact = try? PageAssembly.printSubset(of: data, pages: selected, tool: assemblyTool,
                                                        execution: execution) {
             data = compact
             spoolRanges = nil

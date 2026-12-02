@@ -1194,11 +1194,14 @@ final class ReaderTests: XCTestCase {
              "revisions":[{"id":1,"label":"Revision 1"}],"remarks":[{"id":1,"page":1,"revision":1,"kind":"note",
              "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review note"}]}
             """
-        let source = fixture(pages: 6, rotations: true, repeats: 20, reviewMetadata: metadata, pageAnnotations: [[], [
+        let uncompressed = directory.file("uncompressed.pdf")
+        try fixture(pages: 6, rotations: true, repeats: 20, reviewMetadata: metadata, pageAnnotations: [[], [
             "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /Contents (Print this note) >>",
             "<< /Type /Annot /Subtype /Text /Rect [95 500 115 520] /F 4 /NM (dpdf-review:\(workspaceID):1) /Contents (Review note) >>",
-        ]], physicalUnits: [1, 2, 0.5, 1, 1, 3])
-        try source.write(to: input)
+        ]], physicalUnits: [1, 2, 0.5, 1, 1, 3]).write(to: uncompressed)
+        try PageAssembly.run(tool, arguments: [uncompressed.path, "--stream-data=compress", input.path])
+        let source = try Data(contentsOf: input)
+        let originalStreams = try rawStreams(at: input, in: directory, tool: tool)
         let opened = try OpenedPDF(url: input, protectedPDFTool: tool)
         let replacement = fixture(pages: 1)
         try replacement.write(to: input, options: .atomic)
@@ -1237,6 +1240,28 @@ final class ReaderTests: XCTestCase {
         let notes = try XCTUnwrap(filteredPDF.page(at: 0)?.annotations)
         XCTAssertEqual(notes.first(where: { $0.contents == "Print this note" })?.shouldPrint, true)
         XCTAssertEqual(notes.first(where: { $0.contents == "Review note" })?.shouldPrint, false)
+        let filteredPath = directory.file("filtered-spool.pdf")
+        try filtered.data.write(to: filteredPath)
+        XCTAssertEqual(try rawStreams(at: filteredPath, in: directory, tool: tool),
+                       [originalStreams[1], originalStreams[2], originalStreams[5]])
+        let shown = try QuickPrint(opened: opened, pages: .all, fit: true, queue: "Test_Queue",
+                                   reviewState: ReviewState(current: 1, visible: true, filter: .all))
+            .preparedForSubmission()
+        XCTAssertEqual(shown.data, source)
+        let filteredAll = try QuickPrint(opened: opened, pages: .all, fit: true, queue: "Test_Queue",
+                                         useSavedReviewState: true).preparedForSubmission()
+        let filteredAllPath = directory.file("filtered-complete-spool.pdf")
+        try filteredAll.data.write(to: filteredAllPath)
+        XCTAssertEqual(try rawStreams(at: filteredAllPath, in: directory, tool: tool), originalStreams)
+        let completePDF = try XCTUnwrap(PDFDocument(data: filteredAll.data))
+        XCTAssertTrue(ReviewRevisions.hasMetadata(in: completePDF))
+        XCTAssertEqual(completePDF.page(at: 1)?.annotations.map(\.shouldPrint), [true, false])
+        let fallbackSource = try OpenedPDF(url: uncompressed, protectedPDFTool: directory.file("missing-qpdf"))
+        let fallback = try QuickPrint(opened: fallbackSource, pages: .current(2), fit: true, queue: "Test_Queue",
+                                      useSavedReviewState: true).preparedForSubmission()
+        let fallbackPDF = try XCTUnwrap(PDFDocument(data: fallback.data))
+        XCTAssertEqual(fallbackPDF.page(at: 1)?.annotations.map(\.shouldPrint), [true, false])
+        XCTAssertEqual(Array(fallback.arguments.suffix(3)), ["-P", "2", "-"])
         let contiguous = try QuickPrint(opened: opened, pages: .ranges("2–3"), fit: true, queue: "Test_Queue")
             .preparedForSubmission()
         XCTAssertEqual(contiguous.data, source)
@@ -1411,19 +1436,37 @@ final class ReaderTests: XCTestCase {
         let release = directory.file("lp.release")
         defer { try? Data().write(to: release) }
         let opened = try OpenedPDF(url: input, protectedPDFTool: qpdf)
-        let preparing = try QuickPrint(opened: opened, pages: .ranges("1,3"), fit: true, queue: "DPDFLifecycle")
-        workspace.submitQuickPrint(preparing, to: "DPDFLifecycle", among: [], spooler: lp)
-        wait { (try? String(contentsOf: helperReady, encoding: .utf8)).flatMap(Int32.init) != nil }
-        let pid = try XCTUnwrap(Int32(String(contentsOf: helperReady, encoding: .utf8)))
+        let reviewedPath = directory.file("review-quit-print.pdf")
+        let id = "f1cb8170-5440-4c21-a231-9f934506be75"
+        let reviewMetadata = """
+            {"schema_version":2,"workspace":"\(id)","current":1,"visible":false,"filter":"all",
+             "revisions":[{"id":1,"label":"Revision 1"}],"remarks":[{"id":1,"page":0,"revision":1,"kind":"note",
+             "bounds":{"x":0.1,"y":0.2,"width":0.2,"height":0.1},"text":"Review note"}]}
+            """
+        let reviewBytes = fixture(pages: 1, reviewMetadata: reviewMetadata, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [45 500 65 520] /F 4 /NM (dpdf-review:\(id):1) /Contents (Review note) >>",
+        ]])
+        try reviewBytes.write(to: reviewedPath)
+        let reviewed = try OpenedPDF(url: reviewedPath, protectedPDFTool: qpdf)
         var reply: Bool?
-        XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
-        wait(.modalPanel) { reply != nil }
-        XCTAssertEqual(reply, true)
-        let processLookup = kill(pid, 0)
-        let lookupError = errno
-        XCTAssertEqual(processLookup, -1)
-        XCTAssertEqual(lookupError, ESRCH)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: spoolerReady.path))
+        for preparing in [
+            try QuickPrint(opened: opened, pages: .ranges("1,3"), fit: true, queue: "DPDFLifecycle"),
+            try QuickPrint(opened: reviewed, pages: .all, fit: true, queue: "DPDFLifecycle", useSavedReviewState: true),
+        ] {
+            reply = nil
+            workspace.submitQuickPrint(preparing, to: "DPDFLifecycle", among: [], spooler: lp)
+            wait { (try? String(contentsOf: helperReady, encoding: .utf8)).flatMap(Int32.init) != nil }
+            let pid = try XCTUnwrap(Int32(String(contentsOf: helperReady, encoding: .utf8)))
+            XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
+            wait(.modalPanel) { reply != nil }
+            XCTAssertEqual(reply, true)
+            let processLookup = kill(pid, 0)
+            let lookupError = errno
+            XCTAssertEqual(processLookup, -1)
+            XCTAssertEqual(lookupError, ESRCH)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: spoolerReady.path))
+            try FileManager.default.removeItem(at: helperReady)
+        }
 
         reply = nil
         let submitting = try QuickPrint(opened: opened, pages: .all, fit: true, queue: "DPDFLifecycle")
@@ -1445,6 +1488,7 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: directory.file("unconfirmed-lp.count"), encoding: .utf8), "launch\n")
         XCTAssertEqual(try Data(contentsOf: input), original)
+        XCTAssertEqual(try Data(contentsOf: reviewedPath), reviewBytes)
     }
 
     func testPhysicalQuickPrintOnePage() throws {

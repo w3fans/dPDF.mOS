@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.61.
 
-The current Mac preview is `v0.1.61-m3`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.61-m4`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -48,6 +48,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   print queue. Choose a printer, pages, and scaling. The confirmation shows
   the CUPS job ID. Password-protected PDFs must be unlocked and allow
   printing. Quick Print preserves the encrypted source.
+  With qpdf available, filtering review remarks for Quick Print keeps the
+  original page streams in the job sent to CUPS.
 - Choose **Edit Pages** in the Pages sidebar or the File menu to extract, remove, rotate, reorder, insert,
   replace, or append pages in a separate copy. Rotate pages clockwise or
   counterclockwise. Insert, replace and append accept PDF, PNG and JPEG.

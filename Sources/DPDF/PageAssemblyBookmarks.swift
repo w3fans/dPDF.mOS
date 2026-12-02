@@ -26,13 +26,15 @@ extension PageAssembly {
         let header: [String: Any]
         let objects: [String: Any]
 
-        init(from input: URL, into output: URL, tool: URL, includeStreams: Bool = false) throws {
+        init(from input: URL, into output: URL, tool: URL, includeStreams: Bool = false,
+             execution: PrintExecution? = nil) throws {
             guard FileManager.default.createFile(atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600])
             else { throw PageEditError.assemblyFailed }
             let handle = try FileHandle(forWritingTo: output)
             defer { try? handle.close() }
             let streams = includeStreams ? ["--json-stream-data=inline", "--decode-level=none"] : ["--json-stream-data=none"]
-            try PageAssembly.run(tool, arguments: ["--json"] + streams + [input.path], stdout: handle)
+            try PageAssembly.run(tool, arguments: ["--json"] + streams + [input.path], stdout: handle,
+                                 execution: execution)
             let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             let maximumSize = (includeStreams ? 192 : 64) * 1024 * 1024
             guard (1...maximumSize).contains(size),

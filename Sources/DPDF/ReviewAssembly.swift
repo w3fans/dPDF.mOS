@@ -2,6 +2,11 @@ import Foundation
 import CoreGraphics
 
 enum ReviewAssembly {
+    enum Catalog {
+        case keep
+        case replaceReview(Data?)
+    }
+
     enum Edit {
         case remove
         case update(flags: Int, text: String?)
@@ -22,8 +27,9 @@ enum ReviewAssembly {
         var additions: [Remark] = []
     }
 
-    static func export(_ bytes: Data, pageCount: Int, changes: [Int: PageChanges], metadata: Data?,
-                       tool: URL) throws -> Data {
+    static func export(_ bytes: Data, pageCount: Int, changes: [Int: PageChanges], catalog: Catalog,
+                       tool: URL, execution: PrintExecution? = nil) throws -> Data {
+        try execution?.checkPreparation()
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent("dpdf-review-" + UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -35,15 +41,20 @@ enum ReviewAssembly {
             throw ReviewError.outputUnavailable
         }
         let source = try PageAssembly.DocumentMetadata(from: input, into: directory.appendingPathComponent("source.json"),
-                                                       tool: tool)
-        guard source.pages.count == pageCount, let highestID = source.header["maxobjectid"] as? Int, highestID >= 0,
-              let trailer = source.objects["trailer"] as? [String: Any],
-              let trailerValue = trailer["value"] as? [String: Any], let root = trailerValue["/Root"] as? String,
-              var catalog = try source.object(root) as? [String: Any] else { throw ReviewError.outputUnavailable }
-        catalog["/dPDFReview"] = metadata.map { "u:" + String(decoding: $0, as: UTF8.self) }
-        var update = ObjectUpdate(highestID: highestID, objects: ["obj:" + root: ["value": catalog]])
+                                                       tool: tool, execution: execution)
+        guard source.pages.count == pageCount, let highestID = source.header["maxobjectid"] as? Int, highestID >= 0
+        else { throw ReviewError.outputUnavailable }
+        var update = ObjectUpdate(highestID: highestID, objects: [:])
+        if case .replaceReview(let metadata) = catalog {
+            guard let trailer = source.objects["trailer"] as? [String: Any],
+                  let trailerValue = trailer["value"] as? [String: Any], let root = trailerValue["/Root"] as? String,
+                  var dictionary = try source.object(root) as? [String: Any] else { throw ReviewError.outputUnavailable }
+            dictionary["/dPDFReview"] = metadata.map { "u:" + String(decoding: $0, as: UTF8.self) }
+            update.objects["obj:" + root] = ["value": dictionary]
+        }
 
         for (pageIndex, changes) in changes {
+            try execution?.checkPreparation()
             guard source.pages.indices.contains(pageIndex), let reference = source.pages[pageIndex]["object"] as? String,
                   var page = try source.object(reference) as? [String: Any] else { throw ReviewError.outputUnavailable }
             let original = try source.annotationEntries(on: pageIndex)
@@ -79,8 +90,9 @@ enum ReviewAssembly {
                                               options: .withoutEscapingSlashes)
         try json.write(to: patch)
         try PageAssembly.run(tool, arguments: [input.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
-                                                "--object-streams=preserve", "--min-version=1.4", output.path])
-        try PageAssembly.run(tool, arguments: ["--check", output.path])
+                                                "--object-streams=preserve", "--min-version=1.4", output.path],
+                             execution: execution)
+        try PageAssembly.run(tool, arguments: ["--check", output.path], execution: execution)
         return try Data(contentsOf: output, options: .mappedIfSafe)
     }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m4 - 2026-12-02
+
+- Preserve original PDF page streams when qpdf applies a review filter for Quick Print. Keep the saved source bytes unchanged and honor the selected remark visibility.
+
 ## 0.1.61-m3 - 2026-12-02
 
 - Keep the replaced page’s PDF coordinate unit when importing a scan with qpdf. Size the JPEG raster for the resulting physical page.
