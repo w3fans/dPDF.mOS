@@ -8,9 +8,11 @@ import plistlib
 import re
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 def main():
@@ -60,8 +62,9 @@ def main():
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
+        check_overlay(binary, make_pdf, Path(qpdf).resolve())
     else:
-        print("SKIP: command-line assembly checks require qpdf")
+        print("SKIP: command-line assembly and overlay checks require qpdf")
 
 
 
@@ -151,6 +154,81 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         assert alias.read_bytes() == sources[donor]
         assert all(path.read_bytes() == snapshot for path, snapshot in sources.items())
     print("PASS: all eight assembly operations, exact page streams, bookmarks, and source protection")
+
+
+def check_overlay(binary, make_pdf, qpdf):
+    environment = dict(os.environ, DPDF_QPDF_BINARY=str(qpdf))
+
+    def call(command, *args, check=True):
+        return subprocess.run([command, *args], env=environment, capture_output=True,
+                              check=check, timeout=60)
+
+    def structure(path):
+        return json.loads(call(qpdf, "--json", "--json-stream-data=inline", "--decode-level=none", path).stdout)
+
+    def streams(document, page):
+        return [document["qpdf"][1]["obj:" + ref]["stream"]["data"]
+                for ref in document["pages"][page]["contents"]]
+
+    def render(source, raster):
+        call(binary, "--render-page", source, "2", raster, "360")
+        _, dimensions, _, pixels = raster.read_bytes().split(b"\n", 3)
+        return (*map(int, dimensions.split()), pixels)
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-overlay-") as directory:
+        root = Path(directory)
+        source = root / "rotated source.pdf"
+        original = make_pdf(2, rotation=90, cropped=True, user_unit=2)
+        source.write_bytes(original)
+        recipe = root / "placements.json"
+        asset = root / "mark.png"
+        png = b"\x89PNG\r\n\x1a\n"
+        png += chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0))
+        left, right = bytes([190, 40, 30, 255]), bytes([30, 60, 180, 255])
+        png += chunk(b"IDAT", zlib.compress((b"\0" + left * 12 + right * 12) * 16))
+        png += chunk(b"IEND", b"")
+        asset.write_bytes(png)
+        placement = dict(page=2, image=asset.name, opacity=0.5,
+                         geometry=dict(x_mm=15, y_mm=30, width_mm=40, height_mm=20, quarter_turns=1))
+        recipe.write_text(json.dumps([placement]))
+        published = root / "marked copy.pdf"
+        result = call(binary, "--overlay", source, published, recipe)
+        assert result.stdout.decode().strip() == f"saved_pages=2 output={published}"
+        call(qpdf, "--check", published)
+        before, after = structure(source), structure(published)
+        assert streams(before, 0) == streams(after, 0)
+        assert streams(before, 1) == streams(after, 1)[1:-1]
+        assert [item["title"] for item in before["outlines"]] == [item["title"] for item in after["outlines"]]
+        assert len(after["pages"][1]["images"]) == 1
+
+        raster = root / "frame.ppm"
+        width, height, before_rgb = render(source, raster)
+        rendered_width, rendered_height, after_rgb = render(published, raster)
+        assert (width, height) == (rendered_width, rendered_height)
+        for vertical, color in [(0.25, left), (0.75, right)]:
+            x = int(25 * width / (692 * 2 * 25.4 / 72))
+            y = int((30 + 40 * vertical) * height / (532 * 2 * 25.4 / 72))
+            offset = (y * width + x) * 3
+            expected = [(base + overlay) / 2 for base, overlay in zip(before_rgb[offset:offset+3], color)]
+            assert all(abs(actual - value) < 4 for actual, value in zip(after_rgb[offset:offset+3], expected))
+
+        sentinel = root / "previous.pdf"
+        sentinel.write_bytes(b"previous output")
+        invalid = dict(placement, geometry=dict(placement["geometry"], quarter_turns=4))
+        recipe.write_text(json.dumps([invalid]))
+        assert call(binary, "--overlay", source, sentinel, recipe, check=False).returncode != 0
+        assert sentinel.read_bytes() == b"previous output"
+        recipe.write_text(json.dumps([placement]))
+        alias = root / "mark alias.pdf"
+        os.link(asset, alias)
+        for destination in (source, recipe, alias):
+            assert call(binary, "--overlay", source, destination, recipe, check=False).returncode != 0
+        assert source.read_bytes() == original and asset.read_bytes() == alias.read_bytes() == png
+        assert json.loads(recipe.read_bytes()) == [placement]
+    print("PASS: editable image overlays, rotated physical placement, alpha, and exact original streams")
 
 
 if __name__ == "__main__":

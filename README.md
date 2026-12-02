@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.62.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.63.
 
-The current Mac preview is `v0.1.62-m6`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.63-m1`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -35,6 +35,23 @@ output is binary PPM.
 a separate PDF. Page lists use one-based ranges. Pass an empty string for
 unused selections. For example, extract pages 3 and 1 in that order with
 `dPDF --assemble extract input.pdf output.pdf "3,1" ""`.
+
+`dPDF --overlay input.pdf output.pdf placements.json` adds editable PNG or
+JPEG images to an edited copy using qpdf. Image paths are relative to the
+recipe. Pages start at 1. The position is measured in millimetres from the
+top left of the rotated crop. Opacity defaults to 1, and
+`quarter_turns` defaults to 0 and turns clockwise.
+
+```json
+[
+  {
+    "page": 2,
+    "image": "stamp.png",
+    "geometry": {"x_mm": 25, "y_mm": 40, "width_mm": 40, "height_mm": 20, "quarter_turns": 1},
+    "opacity": 0.8
+  }
+]
+```
 
 ## Read a PDF
 

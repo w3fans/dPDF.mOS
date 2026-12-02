@@ -988,7 +988,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let alert = NSAlert()
             alert.messageText = "Saved Signatures and Stamps"
             alert.addButton(withTitle: entries.isEmpty ? "Import Image…" : "Place on PDF…")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1B}"
             if entries.isEmpty {
                 alert.informativeText = "Import an image to add your first saved mark."
                 return alert.runModal() == .alertFirstButtonReturn ? try importMarkImage() : nil

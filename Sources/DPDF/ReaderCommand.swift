@@ -11,6 +11,7 @@ enum ReaderCommand {
         case select = "--probe-select"
         case render = "--render-page"
         case assemble = "--assemble"
+        case overlay = "--overlay"
 
         var usage: String {
             switch self {
@@ -21,6 +22,7 @@ enum ReaderCommand {
             case .select: return rawValue + " PDF PAGE X Y WIDTH HEIGHT"
             case .render: return rawValue + " PDF PAGE OUTPUT.ppm [WIDTH]"
             case .assemble: return rawValue + " OPERATION INPUT OUTPUT PAGES SOURCE_PAGES [SOURCE ...]"
+            case .overlay: return rawValue + " INPUT PDF_OUTPUT PLACEMENTS.json"
             }
         }
 
@@ -32,6 +34,7 @@ enum ReaderCommand {
             case .select: return 6...6
             case .render: return 3...4
             case .assemble: return 5...Int.max
+            case .overlay: return 3...3
             }
         }
     }
@@ -72,6 +75,9 @@ enum ReaderCommand {
             return
         case .assemble:
             try assemble(arguments)
+            return
+        case .overlay:
+            try overlay(arguments)
             return
         default:
             break
@@ -152,6 +158,20 @@ enum ReaderCommand {
         let staged = try edit.stage(source, to: destination, protecting: [])
         let count = try staged.pageCount()
         try staged.publish(protecting: [])
+        print("saved_pages=\(count) output=\(destination.path)")
+    }
+
+    private static func overlay(_ arguments: [String]) throws {
+        guard let tool = ProtectedPDF.installedTool else {
+            throw Failure(message: "Install qpdf to place images while preserving the original page streams.")
+        }
+        let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[0]), protectedPDFTool: tool)
+        let destination = URL(fileURLWithPath: arguments[1])
+        let recipe = URL(fileURLWithPath: arguments[2])
+        if PDFSignatures.hasSignedFields(in: source.document) {
+            FileHandle.standardError.write(Data("Overlay placement can invalidate existing digital signatures in the edited copy.\n".utf8))
+        }
+        let count = try OverlayAssembly.write(source, recipe: recipe, to: destination, tool: tool)
         print("saved_pages=\(count) output=\(destination.path)")
     }
 

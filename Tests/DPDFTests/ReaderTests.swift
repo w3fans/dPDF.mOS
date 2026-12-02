@@ -3201,18 +3201,34 @@ final class ReaderTests: XCTestCase {
         let content = try XCTUnwrap(workspace.window.contentView)
         let toolbar = try XCTUnwrap(views(in: content).compactMap { $0 as? NSButton }
             .first { $0.title == "Saved Marks…" })
+        let escapeTimeout = Timer(timeInterval: 3, repeats: false) { _ in
+            XCTFail("Escape did not dismiss the saved marks picker")
+            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+        }
         let pickerTimer = Timer(timeInterval: 0.3, repeats: false) { _ in
-            defer { NSApp.stopModal(withCode: .alertSecondButtonReturn) }
-            guard let root = NSApp.modalWindow?.contentView else { return XCTFail("Expected saved marks picker") }
+            guard let window = NSApp.modalWindow, let root = window.contentView else {
+                return XCTFail("Expected saved marks picker")
+            }
             let picker = views(in: root).compactMap { $0 as? NSPopUpButton }
                 .first { $0.accessibilityLabel() == "Saved mark" }
             XCTAssertEqual(picker?.numberOfItems, 1)
             XCTAssertTrue(picker?.titleOfSelectedItem?.contains("QA stamp") == true)
+            guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53) else {
+                return XCTFail("Could not create an Escape event")
+            }
+            window.sendEvent(escape)
         }
         RunLoop.main.add(pickerTimer, forMode: .modalPanel)
-        defer { pickerTimer.invalidate() }
+        RunLoop.main.add(escapeTimeout, forMode: .modalPanel)
+        defer { pickerTimer.invalidate(); escapeTimeout.invalidate() }
         toolbar.performClick(nil)
         XCTAssertFalse(pickerTimer.isValid)
+        XCTAssertTrue(escapeTimeout.isValid)
+        escapeTimeout.invalidate()
+        XCTAssertFalse(workspace.active?.view.hasPendingMarkPlacement ?? true)
+        XCTAssertTrue(workspace.active?.marks.isEmpty == true)
 
         let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
             guard let root = NSApp.modalWindow?.contentView,
@@ -4022,8 +4038,14 @@ final class ReaderTests: XCTestCase {
         height.stringValue = "16"
         height.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: height))
         XCTAssertEqual(width.doubleValue, 64)
-        opacity.stringValue = "60"
-        apply.performClick(nil)
+        XCTAssertTrue(workspace.window.makeFirstResponder(opacity))
+        let fieldEditor = try XCTUnwrap(opacity.currentEditor())
+        fieldEditor.string = "60"
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        workspace.window.sendEvent(enter)
+        XCTAssertEqual(tab.marks.first?.placement.mark.opacity, 0.6)
         XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
         XCTAssertTrue(tab.marks.first?.placement.mark.isAspectLocked == true)
         try button("Reset Size").performClick(nil)

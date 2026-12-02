@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.63-m1 - 2026-12-02
+
+- Escape dismisses the saved signature and stamp picker. Return in the opacity field applies the draft opacity.
+- Add Fedora’s command-line `--overlay` with physical placement, clockwise quarter turns, and opacity. Editable images go in a separate drawing stream and preserve the original page streams.
+
 ## 0.1.62-m6 - 2026-12-02
 
 - Add Fedora’s eight command-line page assembly operations. Edited PDFs retain the original page streams and source files stay unchanged.

@@ -237,7 +237,7 @@ private struct FileIdentity: Codable, Equatable, Sendable {
     }
 }
 
-private extension URL {
+extension URL {
     func pdfCanonicalURL() throws -> URL {
         if let resolved = realpath(path, nil) {
             defer { free(resolved) }
