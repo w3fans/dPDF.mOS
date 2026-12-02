@@ -70,6 +70,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let sidebar = NSStackView()
     private let pageActions = NSView()
     private let thumbnails = PDFThumbnailView()
+    private var thumbnailUpdatePending = false
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
     private let reviewSidebar = ReviewSidebar(frame: .zero)
@@ -451,10 +452,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 cancelPageGesture()
                 active.view.removeFromSuperview()
             }
+            thumbnails.pdfView = nil
             active = tab
             pin(tab.view, inside: canvas)
-            thumbnails.pdfView = nil
-            thumbnails.pdfView = tab.view
             outline.reloadData()
             searchField.stringValue = tab.search.query
             tab.highlightMatches()
@@ -468,6 +468,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             tab.restorePendingReadingPosition()
             refreshControls()
         }
+        updateThumbnails()
     }
 
     func close(_ tab: ReaderTab) {
@@ -1727,6 +1728,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         sidebarVisible.toggle()
         preferences?.set(sidebarVisible, forKey: "ReaderSidebarVisible")
         refreshControls()
+        updateThumbnails()
     }
 
     @objc private func changeSidebar(_ selector: NSSegmentedControl) {
@@ -1735,8 +1737,27 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         thumbnails.isHidden = !showsPages
         outlineScroll.isHidden = selector.selectedSegment != 1
         reviewSidebar.isHidden = selector.selectedSegment != 2
+        updateThumbnails()
         refreshReviewSidebar()
         refreshReaderStatus()
+    }
+
+    private func updateThumbnails() {
+        guard sidebarVisible, !thumbnails.isHidden, let tab = active else {
+            thumbnails.pdfView = nil
+            return
+        }
+        guard thumbnails.pdfView !== tab.view, !thumbnailUpdatePending else { return }
+        thumbnailUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            thumbnailUpdatePending = false
+            guard sidebarVisible, !thumbnails.isHidden, let tab = active else { return }
+            // Give the active page a display pass before PDFThumbnailView requests images.
+            tab.view.displayIfNeeded()
+            guard active === tab, sidebarVisible, !thumbnails.isHidden else { return }
+            thumbnails.pdfView = tab.view
+        }
     }
 
     private func refreshReviewSidebar() {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m2 - 2026-12-02
+
+- Give the active PDF view a display pass before attaching sidebar thumbnails. Detach thumbnails when the Pages sidebar is hidden.
+
 ## 0.1.61-m1 - 2026-12-02
 
 - Bring the requested page into view when jumping in a zoomed two-page spread.

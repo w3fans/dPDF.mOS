@@ -2264,6 +2264,58 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
     }
 
+    func testPageThumbnailsWaitForTheActiveReaderAndDetachWhenHidden() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = directory.file("long.pdf")
+        let second = directory.file("other.pdf")
+        try fixture(pages: 120, rotations: true).write(to: first)
+        try fixture(pages: 2).write(to: second)
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        workspace.openFiles([first])
+        let long = try XCTUnwrap(workspace.active)
+        let content = try XCTUnwrap(workspace.window.contentView)
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let thumbnails = try XCTUnwrap(views(in: content).compactMap { $0 as? PDFThumbnailView }.first)
+        let selector = try XCTUnwrap(views(in: content).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "Reader sidebar section" })
+        let action = try XCTUnwrap(selector.action)
+        func waitFor(_ predicate: () -> Bool) {
+            let deadline = Date().addingTimeInterval(2)
+            while !predicate(), Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+
+        XCTAssertNil(thumbnails.pdfView)
+        long.go(to: 92)
+        workspace.openFiles([second])
+        let other = try XCTUnwrap(workspace.active)
+        XCTAssertNil(thumbnails.pdfView)
+        waitFor { thumbnails.pdfView === other.view }
+        XCTAssertTrue(thumbnails.pdfView === other.view)
+        XCTAssertEqual(other.pageNumber, 1)
+
+        workspace.toggleSidebar()
+        XCTAssertNil(thumbnails.pdfView)
+        workspace.select(long)
+        workspace.toggleSidebar()
+        selector.selectedSegment = 1
+        XCTAssertTrue(NSApp.sendAction(action, to: selector.target, from: selector))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(thumbnails.pdfView)
+        selector.selectedSegment = 0
+        XCTAssertTrue(NSApp.sendAction(action, to: selector.target, from: selector))
+        XCTAssertNil(thumbnails.pdfView)
+        waitFor { thumbnails.pdfView === long.view }
+        XCTAssertTrue(thumbnails.pdfView === long.view)
+        XCTAssertEqual(long.pageNumber, 92)
+        workspace.close(long)
+        workspace.close(other)
+        XCTAssertNil(thumbnails.pdfView)
+    }
+
     func testNativePageReorderPanelExportsPreviewedOrderAndKeepsSource() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

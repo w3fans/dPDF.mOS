@@ -47,7 +47,7 @@ The primary repository also changed its PDFium pin and Linux and Windows
 publication tooling. The native Mac build uses system PDFKit and its own
 release lane.
 
-PDFKit renders the continuous viewport. dPDF chooses the resize anchor from the visible pages and coalesces resize work. A 640-page regression checks the reading point at fixed zoom and Fit Width and checks that navigation takes precedence over a queued resize. In a zoomed two-page spread, a page jump brings the requested side into view. The native regression checks both sides and a fitted spread. PDFKit controls visible-page rendering order. Cross-platform rendering throughput and prefetch priority remain unmeasured.
+PDFKit renders the continuous viewport. dPDF chooses the resize anchor from the visible pages and coalesces resize work. A 640-page regression checks the reading point at fixed zoom and Fit Width and checks that navigation takes precedence over a queued resize. In a zoomed two-page spread, a page jump brings the requested side into view. The native regression checks both sides and a fitted spread. The active reader gets a display pass before dPDF attaches the thumbnail sidebar. A 120-page regression checks deferred attachment, tab switching and hidden sidebar sections. PDFKit controls page rendering and adjacent-page prefetch order. Cross-platform rendering throughput and prefetch priority remain unmeasured.
 
 ## Validation
 
