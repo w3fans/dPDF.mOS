@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.62-m5 - 2026-12-02
+
+- Correct remaining scroll offset after PDFKit lays out a new scale so the reader keeps its reading point.
+- Accept both inline and multiline PDF trailers when writing review metadata without qpdf. Report which verification step failed if an exported review copy cannot be published.
+
 ## 0.1.62-m4 - 2026-12-02
 
 - Add Fedora-compatible headless reader probes for PDF opening, page rendering, search and rectangular text selection. The Mac app executable also reports its version and renders pages to PPM.

@@ -569,7 +569,7 @@ final class ReviewRevisions {
             let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
             let updated = printFlags(flags, visible: state.shows(item.revision))
             guard flags == updated || item.annotation.setValue(updated, forAnnotationKey: flagsKey) else {
-                throw ReviewError.outputUnavailable
+                throw ReviewError.verificationFailed(.visibility)
             }
         }
     }
@@ -659,15 +659,17 @@ final class ReviewRevisions {
             for item in generated { item.page.addAnnotation(item.annotation) }
             identifiers = [:]
             try setPrintVisibility(of: retained + generated, state: state)
-            guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
+            guard let serialized = document.dataRepresentation() else { throw ReviewError.verificationFailed(.document) }
             output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
         }
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
-            throw ReviewError.outputUnavailable
+            throw ReviewError.verificationFailed(.document)
         }
         let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true)
-        guard check.state == state, check.revisions == review.originalRevisions + draft.revisions,
-              check.count == retained.count + generated.count,
+        guard check.state == state, check.revisions == review.originalRevisions + draft.revisions else {
+            throw ReviewError.verificationFailed(.catalog)
+        }
+        guard check.count == retained.count + generated.count,
               draft.placements.allSatisfy({ placement in
                   check.locations.contains { location in
                       location.id == placement.remark.id && location.pageNumber == placement.remark.page + 1
@@ -680,11 +682,11 @@ final class ReviewRevisions {
                   case .remove: return !check.locations.contains { $0.id == id }
                   case .text(let text): return check.locations.contains { $0.id == id && $0.text == text }
                   }
-              }),
-              check.annotations.allSatisfy({ item in
-                  let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
-                  return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
-              }) else { throw ReviewError.outputUnavailable }
+              }) else { throw ReviewError.verificationFailed(.remarks) }
+        guard check.annotations.allSatisfy({ item in
+            let flags = (item.annotation.value(forAnnotationKey: flagsKey) as? NSNumber)?.intValue ?? 0
+            return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
+        }) else { throw ReviewError.verificationFailed(.visibility) }
         try PDFMark.verify(identifiers, in: reopened)
         return try PDFSource.stage(output, to: destination, protecting: protected)
     }
@@ -866,8 +868,17 @@ final class ReviewRevisions {
 }
 
 enum ReviewError: LocalizedError {
+    enum Verification: String {
+        case document = "page structure"
+        case catalog = "review catalog"
+        case remarks = "review remarks"
+        case visibility = "review visibility"
+        case ownership = "annotation ownership"
+    }
+
     case invalid
     case outputUnavailable
+    case verificationFailed(Verification)
     case streamPreservationUnavailable
     case invalidRevision
     case invalidRemark
@@ -876,6 +887,7 @@ enum ReviewError: LocalizedError {
         switch self {
         case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
         case .outputUnavailable: return "dPDF could not verify the review copy."
+        case .verificationFailed(let step): return "dPDF could not verify the \(step.rawValue) in the review copy."
         case .streamPreservationUnavailable:
             return "Install qpdf to export a review copy with signatures or stamps while preserving the original page content."
         case .invalidRevision: return "Choose a unique revision label up to 128 bytes. A review can contain 64 revisions."

@@ -25,7 +25,7 @@ enum ReviewAnnotationGraph {
         for index in 0..<document.pageCount {
             try checkCancellation()
             guard let page = document.page(at: index), let dictionary = page.pageRef?.dictionary else {
-                throw ReviewError.outputUnavailable
+                throw ReviewError.verificationFailed(.ownership)
             }
             var entries: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(dictionary, "Annots", &entries), let entries else { continue }
@@ -33,7 +33,7 @@ enum ReviewAnnotationGraph {
             for item in 0..<CGPDFArrayGetCount(entries) {
                 var node: CGPDFDictionaryRef?
                 guard CGPDFArrayGetDictionary(entries, item, &node), let node else {
-                    throw ReviewError.outputUnavailable
+                    throw ReviewError.verificationFailed(.ownership)
                 }
                 nodes.append(node)
                 if let name = string(in: node, key: "NM"), isOwner(name) {
@@ -63,7 +63,7 @@ enum ReviewAnnotationGraph {
                 continue
             }
             owned[node] = owner
-            guard owned.count <= 10_000 else { throw ReviewError.outputUnavailable }
+            guard owned.count <= 10_000 else { throw ReviewError.verificationFailed(.ownership) }
             queue.append(contentsOf: (children[node] ?? []).map { ($0, owner) })
         }
         let nameKey = PDFAnnotationKey(rawValue: "/NM")
@@ -71,7 +71,7 @@ enum ReviewAnnotationGraph {
         for record in pages where record.nodes.contains(where: { owned[$0] != nil }) {
             try checkCancellation()
             let native = record.page.annotations
-            guard native.count == record.nodes.count else { throw ReviewError.outputUnavailable }
+            guard native.count == record.nodes.count else { throw ReviewError.verificationFailed(.ownership) }
             for (index, pair) in zip(record.nodes, native).enumerated() {
                 let (node, annotation) = pair
                 var subtype: UnsafePointer<CChar>?
@@ -80,7 +80,7 @@ enum ReviewAnnotationGraph {
                       (annotation.value(forAnnotationKey: nameKey) as? String) == string(in: node, key: "NM"),
                       let rectangle = rectangle(in: node),
                       matchesBounds(annotation, in: rectangle, contents: string(in: node, key: "Contents"))
-                else { throw ReviewError.outputUnavailable }
+                else { throw ReviewError.verificationFailed(.ownership) }
                 if let owner = owned[node] {
                     result.append(Owned(page: record.page, annotation: annotation, owner: owner, rectangle: rectangle, index: index))
                 }

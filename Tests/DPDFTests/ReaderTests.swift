@@ -4951,6 +4951,29 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
+    func testReviewCatalogUpdatesClassicTrailerWithInlineDictionary() throws {
+        let original = fixture(pages: 2)
+        let raw = Data("trailer\n<<".utf8)
+        let trailer = try XCTUnwrap(original.range(of: raw))
+        var source = original
+        source.replaceSubrange(trailer, with: Data("trailer <<".utf8))
+        let metadata = Data("""
+            {"schema_version":2,"workspace":"d790ba9d-5414-4a2e-a004-55c338baabf1","current":1,
+             "visible":true,"filter":"current","revisions":[{"id":1,"label":"Contrôle"}],"remarks":[]}
+            """.utf8)
+        let annotated = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true)
+        let document = try XCTUnwrap(PDFDocument(data: annotated))
+        let review = try ReviewRevisions(document: document)
+        XCTAssertEqual(review.revisions.map(\.label), ["Contrôle"])
+        XCTAssertEqual(review.state.filter, .current)
+        XCTAssertEqual(document.pageCount, 2)
+        XCTAssertEqual(document.outlineRoot?.child(at: 0)?.label, "Last clause")
+        let clean = try XCTUnwrap(PDFDocument(data: ReviewCatalog.removingMetadata(in: annotated)))
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: clean))
+        XCTAssertEqual(clean.string, document.string)
+        XCTAssertEqual(clean.outlineRoot?.child(at: 0)?.label, "Last clause")
+    }
+
     func testNativeReviewAuthoringExportsRemarksAndRevisionsWithoutChangingSources() throws {
         try checkReviewAuthoringAndMixedExports(tool: nil)
     }

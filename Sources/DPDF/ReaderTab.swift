@@ -735,14 +735,23 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     func placeViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint) {
         guard let scroll = documentView?.enclosingScrollView else { return }
+        scroll.layoutSubtreeIfNeeded()
         let clip = scroll.contentView
-        let newPoint = clip.convert(convert(anchor, from: page), from: self)
-        let target = clip.convert(point, from: self)
-        var bounds = clip.bounds
-        bounds.origin.x += newPoint.x - target.x
-        bounds.origin.y += newPoint.y - target.y
-        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-        scroll.reflectScrolledClipView(clip)
+        // Some PDFKit versions adjust the document view during the first scroll
+        // after changing scale. Measure the remaining error from the new layout.
+        for _ in 0..<2 {
+            let newPoint = clip.convert(convert(anchor, from: page), from: self)
+            let target = clip.convert(point, from: self)
+            let dx = newPoint.x - target.x
+            let dy = newPoint.y - target.y
+            guard abs(dx) > 0.25 || abs(dy) > 0.25 else { break }
+            let bounds = clip.bounds
+            let origin = clip.constrainBoundsRect(bounds.offsetBy(dx: dx, dy: dy)).origin
+            guard origin != bounds.origin else { break }
+            clip.scroll(to: origin)
+            scroll.reflectScrolledClipView(clip)
+            scroll.layoutSubtreeIfNeeded()
+        }
         didScrollViewport?()
     }
 
