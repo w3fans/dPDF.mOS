@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.60-m1 - 2026-12-02
+
+- Review copies with signatures or stamps require qpdf to keep the original page streams. If qpdf is unavailable, the export preserves the drafts and leaves the destination untouched.
+
 ## 0.1.59-m40 - 2026-12-02
 
 - Show the current page, layout, zoom, and review context in the window status bar. Long revision labels truncate within the status bar and remain available in the tooltip.

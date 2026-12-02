@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.59.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.60.
 
-The current Mac preview is `v0.1.59-m40`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.60-m1`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -110,6 +110,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   stamps together and opens the copy. A clean copy includes signatures and
   stamps and keeps the drafts in the original tab. Review exports also carry
   forward changes to existing PDF remarks made in another viewer.
+  Review copies with signatures or stamps require qpdf to preserve the original
+  page streams. If qpdf is unavailable, the drafts remain open.
   **Save to Library** keeps the original and prepared images, cleanup settings,
   width, opacity, and optional notes on this Mac. Choose **Saved Marks** in the
   toolbar to reuse it or reopen the original in **Crop & Clean**.

@@ -80,7 +80,8 @@ struct PDFMark {
     }
 
     static func stage(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
-                      protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false) throws -> PDFStagedWrite {
+                      protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false,
+                      preservingStreamsWith tool: URL? = nil) throws -> PDFStagedWrite {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
@@ -91,7 +92,7 @@ struct PDFMark {
         if marks.isEmpty {
             bytes = snapshot.bytes
             identifiers = [:]
-        } else if let tool = source.assemblyTool {
+        } else if let tool = tool ?? source.assemblyTool {
             (bytes, identifiers) = try MarkAssembly.add(marks, to: document, source: snapshot.bytes, tool: tool)
         } else {
             identifiers = try add(marks, to: document)

@@ -1251,9 +1251,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let protected = tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources) + extraSources
         let placements = tab.marks.map(\.placement) + (mark.map { [$0] } ?? [])
         try PDFSource.check(destination, against: protected + [tab.opened.source])
-        let prepare = review.prepareExport(of: tab.opened, with: state, clean: clean, to: destination,
-                                          protecting: protected, marks: placements,
-                                          allowUnencryptedOutput: allowUnencryptedOutput)
+        let prepare = try review.prepareExport(of: tab.opened, with: state, clean: clean, to: destination,
+                                               protecting: protected, marks: placements,
+                                               allowUnencryptedOutput: allowUnencryptedOutput)
         let retire: (() throws -> Void)? = clean ? nil : {
             try review.retireDraft(in: tab.view)
             tab.clearMarks()

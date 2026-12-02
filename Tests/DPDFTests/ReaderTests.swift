@@ -3083,6 +3083,7 @@ final class ReaderTests: XCTestCase {
 
     func testDraftExportKeepsNewEditsAndProtectsPDFsOpenedDuringSave() throws {
         let directory = try TestDirectory()
+        let tool = try qpdfTool()
         let input = directory.file("draft.pdf")
         let other = directory.file("other.pdf")
         let protected = directory.file("protected.pdf")
@@ -3092,7 +3093,7 @@ final class ReaderTests: XCTestCase {
         try existing.write(to: other)
         try existing.write(to: protected)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: tool))
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let page = try XCTUnwrap(tab.opened.document.page(at: 0))
@@ -4082,6 +4083,7 @@ final class ReaderTests: XCTestCase {
     func testReviewRecoveryRestoresReviewOnlyAndMixedDraftsAgainstCapturedSource() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
+        let tool = try qpdfTool()
         let storage = directory.file("Recovery")
         let input = directory.file("source.pdf")
         let source = fixture(pages: 2, rotations: true)
@@ -4128,7 +4130,7 @@ final class ReaderTests: XCTestCase {
 
         let replacement = fixture(pages: 1)
         try replacement.write(to: input, options: .atomic)
-        let recovery = try DraftRecovery(root: storage)
+        let recovery = try DraftRecovery(root: storage, protectedPDFTool: tool)
         let workspace = Workspace()
         workspace.draftRecovery = recovery
         workspace.show()
@@ -4319,6 +4321,69 @@ final class ReaderTests: XCTestCase {
         try checkReviewAuthoringAndMixedExports(tool: qpdfTool())
     }
 
+    func testMixedReviewExportPreservesScannedPageAndJPEGWithSignatureAndStamp() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 120, height: 80, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 0.9, green: 0.87, blue: 0.8, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        canvas.setFillColor(red: 0.16, green: 0.14, blue: 0.1, alpha: 1)
+        canvas.fill(CGRect(x: 14, y: 60, width: 90, height: 3))
+        canvas.fill(CGRect(x: 14, y: 47, width: 74, height: 3))
+        let image = try XCTUnwrap(canvas.makeImage())
+        let encoded = NSMutableData()
+        let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(encoder))
+        let jpeg = encoded as Data
+        let scan = directory.file("scan.jpg")
+        try jpeg.write(to: scan)
+        let input = directory.file("scanned.pdf")
+        let snapshot = try PageInput(url: scan).editingSnapshot(photoSize: CGSize(width: 612, height: 792),
+                                                               allowReviewMetadata: false)
+        try snapshot.bytes.write(to: input)
+        XCTAssertNotNil(snapshot.bytes.range(of: jpeg))
+        let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
+
+        let source = try OpenedPDF(url: input, protectedPDFTool: tool)
+        let workspace = Workspace()
+        let tab = try workspace.addTab(source)
+        defer { workspace.window.orderOut(nil) }
+        let page = try XCTUnwrap(source.document.page(at: 0))
+        XCTAssertTrue(page.string?.isEmpty ?? true)
+        let review = try tab.review.get()
+        try review.addRemark(kind: .note, text: "Scanned original", rectangle: CGRect(x: 48, y: 480, width: 24, height: 24),
+                             on: page, to: tab.view)
+        let labels = ["Signature", "Stamp"]
+        for (index, label) in labels.enumerated() {
+            let mark = PDFMark(image: image, label: label, widthMM: 29, opacity: 0.8,
+                               center: CGPoint(x: 0.25 + 0.5 * Double(index), y: 0.4))
+            try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        }
+        let output = directory.file("review-and-marks.pdf")
+        try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
+        let result = try OpenedPDF(url: output, protectedPDFTool: tool)
+        XCTAssertEqual(try ReviewRevisions(document: result.document).visibleRemarks.map(\.text), ["Scanned original"])
+        let annotations = try XCTUnwrap(result.document.page(at: 0)?.annotations)
+        let stamps = annotations.filter { $0.type == "Stamp" }
+        XCTAssertEqual(stamps.compactMap(\.contents), labels)
+        XCTAssertTrue(stamps.allSatisfy { $0.hasAppearanceStream && $0.shouldPrint })
+
+        let clean = directory.file("clean-with-marks.pdf")
+        try ReviewRevisions.writeCleanCopy(of: result, to: clean, protecting: [source.source])
+        let cleanPDF = try XCTUnwrap(PDFDocument(url: clean))
+        XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanPDF))
+        XCTAssertEqual(cleanPDF.page(at: 0)?.annotations.compactMap(\.contents), labels)
+        for copy in [output, clean] {
+            XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), inputStreams)
+            XCTAssertNotNil(try Data(contentsOf: copy).range(of: jpeg))
+        }
+        XCTAssertEqual(try Data(contentsOf: input), snapshot.bytes)
+        XCTAssertEqual(try Data(contentsOf: scan), jpeg)
+    }
+
     private func checkReviewAuthoringAndMixedExports(tool: URL?) throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -4336,7 +4401,8 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 1).write(to: other)
         let otherBytes = try Data(contentsOf: other)
         let workspace = Workspace()
-        _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: tool))
+        let exporter = tool ?? directory.file("missing-qpdf")
+        _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: exporter))
         workspace.openFiles([other])
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.tabs.first)
@@ -4389,18 +4455,34 @@ final class ReaderTests: XCTestCase {
                                 heightMM: 22, opacity: 1, center: CGPoint(x: 0.6, y: 0.4))
         try tab.addMark(signature, pageIndex: 1, sourcePage: page, protecting: [otherTab.opened.source])
         let clean = directory.file("clean-marked.pdf")
-        try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, clean: true, to: clean)
-        XCTAssertTrue(tab.hasReviewDraft)
-        XCTAssertEqual(tab.marks.count, 1)
-        let cleanCopy = try OpenedPDF(url: clean)
-        XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanCopy.document))
-        XCTAssertEqual(cleanCopy.document.page(at: 1)?.annotations.map(\.type), ["Stamp"])
-        workspace.select(tab)
-
         let output = directory.file("reviewed.pdf")
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: other))
         XCTAssertTrue(tab.hasReviewDraft)
         XCTAssertEqual(tab.marks.count, 1)
+        if tool == nil {
+            try otherBytes.write(to: clean)
+            for (destination, removeReview) in [(output, false), (clean, true)] {
+                XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review,
+                                                           state: review.state, clean: removeReview, to: destination)) {
+                    guard case ReviewError.streamPreservationUnavailable = $0 else {
+                        return XCTFail("Expected stream-preserving export to require qpdf, got \($0)")
+                    }
+                }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+            XCTAssertEqual(try Data(contentsOf: clean), otherBytes)
+            XCTAssertTrue(tab.hasReviewDraft)
+            XCTAssertEqual(tab.marks.count, 1)
+            tab.clearMarks()
+        } else {
+            try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, clean: true, to: clean)
+            XCTAssertTrue(tab.hasReviewDraft)
+            XCTAssertEqual(tab.marks.count, 1)
+            let cleanCopy = try OpenedPDF(url: clean)
+            XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanCopy.document))
+            XCTAssertEqual(cleanCopy.document.page(at: 1)?.annotations.map(\.type), ["Stamp"])
+            workspace.select(tab)
+        }
         try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
         XCTAssertFalse(tab.hasReviewDraft)
         XCTAssertTrue(tab.marks.isEmpty)
@@ -4415,12 +4497,12 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(loaded.visibleRemarks.map(\.pageNumber), [2, 2, 2])
         let savedPage = try XCTUnwrap(saved.document.page(at: 1))
         let marks = savedPage.annotations
-        XCTAssertEqual(marks.map(\.type), ["Text", "Highlight", "Underline", "Stamp"])
+        XCTAssertEqual(marks.map(\.type), ["Text", "Highlight", "Underline"] + (tool == nil ? [] : ["Stamp"]))
         XCTAssertTrue(marks.allSatisfy(\.shouldPrint))
-        XCTAssertTrue(marks[3].hasAppearanceStream)
         XCTAssertEqual(marks[1].quadrilateralPoints?.count, 4)
         XCTAssertEqual(marks[2].quadrilateralPoints?.count, 4)
         if tool != nil {
+            XCTAssertTrue(marks[3].hasAppearanceStream)
             XCTAssertTrue(marks[1].hasAppearanceStream)
             XCTAssertTrue(marks[2].hasAppearanceStream)
         }
@@ -4435,15 +4517,14 @@ final class ReaderTests: XCTestCase {
         let area = try XCTUnwrap(entries[1]["bounds"] as? [String: Double])
         XCTAssertEqual(try XCTUnwrap(area["x"]), (400 - 22) / 748, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(area["y"]), (200 - 18) / 576, accuracy: 0.001)
-        let markedAgain = directory.file("reviewed-with-stamp.pdf")
-        let reviewedTab = try tool.map { try workspace.addTab(OpenedPDF(url: output, protectedPDFTool: $0)) }
-            ?? XCTUnwrap(workspace.active)
-        try waitForMarkedCopy(in: workspace, of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
-                                      to: markedAgain)
-        let secondCopy = try OpenedPDF(url: markedAgain)
-        XCTAssertEqual(try ReviewRevisions(document: secondCopy.document).visibleRemarks.count, 3)
-        XCTAssertEqual(secondCopy.document.page(at: 1)?.annotations.filter { $0.type == "Stamp" }.count, 2)
         if let tool {
+            let markedAgain = directory.file("reviewed-with-stamp.pdf")
+            let reviewedTab = try workspace.addTab(OpenedPDF(url: output, protectedPDFTool: tool))
+            try waitForMarkedCopy(in: workspace, of: reviewedTab, appending: PlacedPDFMark(mark: signature, pageIndex: 1),
+                                  to: markedAgain)
+            let secondCopy = try OpenedPDF(url: markedAgain)
+            XCTAssertEqual(try ReviewRevisions(document: secondCopy.document).visibleRemarks.count, 3)
+            XCTAssertEqual(secondCopy.document.page(at: 1)?.annotations.filter { $0.type == "Stamp" }.count, 2)
             let originalStreams = try rawStreams(at: input, in: directory, tool: tool)
             for copy in [clean, output, markedAgain] {
                 XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), originalStreams)

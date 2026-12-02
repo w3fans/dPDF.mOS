@@ -556,30 +556,32 @@ final class ReviewRevisions {
                           marks: [PlacedPDFMark] = [], allowUnencryptedOutput: Bool = false) throws {
         try stageCopy(of: source, with: state, to: destination, protecting: additional,
                       workspace: authoring?.workspaceID, draft: authoring?.draft ?? Draft(),
-                      marks: marks, allowUnencryptedOutput: allowUnencryptedOutput).publish(protecting: [])
+                      marks: marks, tool: exportTool(for: source, marks: marks),
+                      allowUnencryptedOutput: allowUnencryptedOutput).publish(protecting: [])
     }
 
     func prepareExport(of source: OpenedPDF, with state: ReviewState, clean: Bool, to destination: URL,
                        protecting additional: [PDFSource], marks: [PlacedPDFMark],
-                       allowUnencryptedOutput: Bool) -> () throws -> PDFStagedWrite {
+                       allowUnencryptedOutput: Bool) throws -> () throws -> PDFStagedWrite {
+        let tool = try Self.exportTool(for: source, marks: marks)
         let workspace = workspaceID
         let draft = self.draft
         let hasSourceReview = Self.hasMetadata(in: source.document)
         return {
             if clean {
                 return try Self.stageCleanCopy(of: source, to: destination, protecting: additional,
-                                               hasSourceReview: hasSourceReview, marks: marks,
+                                               hasSourceReview: hasSourceReview, marks: marks, tool: tool,
                                                allowUnencryptedOutput: allowUnencryptedOutput)
             }
             return try Self.stageCopy(of: source, with: state, to: destination, protecting: additional,
                                       workspace: workspace, draft: draft,
-                                      marks: marks, allowUnencryptedOutput: allowUnencryptedOutput)
+                                      marks: marks, tool: tool, allowUnencryptedOutput: allowUnencryptedOutput)
         }
     }
 
     private static func stageCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
                                   protecting additional: [PDFSource], workspace: UUID?, draft: Draft,
-                                  marks: [PlacedPDFMark], allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
+                                  marks: [PlacedPDFMark], tool: URL?, allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
@@ -596,7 +598,7 @@ final class ReviewRevisions {
         let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount, reconcile: true)
         let output: Data
         let identifiers: [Int: Set<String>]
-        if let tool = source.assemblyTool {
+        if let tool {
             var changes: [Int: ReviewAssembly.PageChanges] = [:]
             for item in review.annotations {
                 guard let index = item.sourceIndex else { throw ReviewError.outputUnavailable }
@@ -628,7 +630,7 @@ final class ReviewRevisions {
                 if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
             }
             for item in generated { item.page.addAnnotation(item.annotation) }
-            identifiers = try PDFMark.add(marks, to: document)
+            identifiers = [:]
             try setPrintVisibility(of: retained + generated, state: state)
             guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
             output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting)
@@ -665,18 +667,19 @@ final class ReviewRevisions {
                                allowUnencryptedOutput: Bool = false) throws {
         try stageCleanCopy(of: source, to: destination, protecting: additional,
                            hasSourceReview: hasMetadata(in: source.document), marks: marks,
+                           tool: exportTool(for: source, marks: marks),
                            allowUnencryptedOutput: allowUnencryptedOutput).publish(protecting: [])
     }
 
     private static func stageCleanCopy(of source: OpenedPDF, to destination: URL,
                                       protecting additional: [PDFSource], hasSourceReview: Bool, marks: [PlacedPDFMark],
-                                      allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
+                                      tool: URL?, allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
         guard hasSourceReview else {
             if marks.isEmpty {
                 return try source.stageCopy(to: destination, protecting: additional)
             }
             return try PDFMark.stage(marks, from: source, to: destination, protecting: additional,
-                                     allowUnencryptedOutput: allowUnencryptedOutput)
+                                     allowUnencryptedOutput: allowUnencryptedOutput, preservingStreamsWith: tool)
         }
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
@@ -693,7 +696,7 @@ final class ReviewRevisions {
         }
         let output: Data
         let identifiers: [Int: Set<String>]
-        if let tool = source.assemblyTool {
+        if let tool {
             var changes: [Int: ReviewAssembly.PageChanges] = [:]
             for item in owned {
                 changes[document.index(for: item.page), default: .init()].existing[item.index] = .remove
@@ -702,7 +705,7 @@ final class ReviewRevisions {
                                                        metadata: nil, marks: marks, tool: tool)
         } else {
             remove(owned.map { ($0.page, $0.annotation) })
-            identifiers = try PDFMark.add(marks, to: document)
+            identifiers = [:]
             guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
             output = try ReviewCatalog.removingMetadata(in: serialized)
         }
@@ -717,6 +720,13 @@ final class ReviewRevisions {
         }
         try PDFMark.verify(identifiers, in: reopened)
         return try PDFSource.stage(output, to: destination, protecting: protected)
+    }
+
+    private static func exportTool(for source: OpenedPDF, marks: [PlacedPDFMark]) throws -> URL? {
+        if let tool = source.assemblyTool, FileManager.default.isExecutableFile(atPath: tool.path) { return tool }
+        // PDFKit serialization can rewrite the original page streams.
+        guard marks.isEmpty else { throw ReviewError.streamPreservationUnavailable }
+        return nil
     }
 
     private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
@@ -831,6 +841,7 @@ final class ReviewRevisions {
 enum ReviewError: LocalizedError {
     case invalid
     case outputUnavailable
+    case streamPreservationUnavailable
     case invalidRevision
     case invalidRemark
 
@@ -838,6 +849,8 @@ enum ReviewError: LocalizedError {
         switch self {
         case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
         case .outputUnavailable: return "dPDF could not verify the review copy."
+        case .streamPreservationUnavailable:
+            return "Install qpdf to export a review copy with signatures or stamps while preserving the original page content."
         case .invalidRevision: return "Choose a unique revision label up to 128 bytes. A review can contain 64 revisions."
         case .invalidRemark: return "Place the remark inside the page. Notes require text, and remarks are limited to 4,096 bytes."
         }
