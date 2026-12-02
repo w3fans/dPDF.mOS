@@ -221,11 +221,10 @@ final class ReaderTab {
     }
 
     func move(_ direction: Int) {
-        let count = opened.document.pageCount
-        let isFacing = view.displayMode == .twoUp
-        let first = isFacing ? (pageNumber - 1) / 2 * 2 + 1 : pageNumber
-        let target = first + direction * (isFacing ? 2 : 1)
-        guard (1...count).contains(target) else { return }
+        let current = pageNumber
+        let step = view.displayMode == .twoUp ? 2 : 1
+        let target = min(opened.document.pageCount, max(1, current + direction * step))
+        guard target != current else { return }
         go(to: target)
     }
 

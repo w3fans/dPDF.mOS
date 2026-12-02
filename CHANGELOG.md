@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m5 - 2026-12-02
+
+- Jump to the last page when the entered page number exceeds the document length. Show feedback for invalid page and zoom entries and keep the same side when stepping between two-page spreads.
+
 ## 0.1.61-m4 - 2026-12-02
 
 - Preserve original PDF page streams when qpdf applies a review filter for Quick Print. Keep the saved source bytes unchanged and honor the selected remark visibility.

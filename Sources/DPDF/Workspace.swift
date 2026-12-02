@@ -81,7 +81,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let searchStatus = NSTextField(labelWithString: "")
     private let readerStatus = NSTextField(labelWithString: "")
     private let reviewStatus = NSTextField(labelWithString: "")
-    private let activityStatus = NSTextField(labelWithString: "Working…")
+    private let messageStatus = NSTextField(labelWithString: "")
+    private var navigationFeedback: String?
     private let statusBar = NSStackView()
     let pageField = NSTextField()
     private let pageTotal = NSTextField(labelWithString: "")
@@ -254,12 +255,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         reviewStatus.setAccessibilityLabel("Review status")
         readerStatus.setContentCompressionResistancePriority(.required, for: .horizontal)
         reviewStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for label in [readerStatus, reviewStatus, activityStatus] {
+        messageStatus.setAccessibilityLabel("Reader message")
+        messageStatus.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        for label in [readerStatus, reviewStatus, messageStatus] {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
         }
-        configureRow(statusBar, items: [activityStatus, spacer(), readerStatus, reviewStatus])
+        configureRow(statusBar, items: [messageStatus, spacer(), readerStatus, reviewStatus])
         statusBar.edgeInsets = NSEdgeInsets(top: 3, left: 12, bottom: 3, right: 12)
         separator(in: root)
         root.addArrangedSubview(statusBar)
@@ -447,6 +450,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func select(_ tab: ReaderTab) {
         if active !== tab {
+            navigationFeedback = nil
             let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
             if let active {
                 cancelPageGesture()
@@ -1164,13 +1168,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if deselectedMark { tab.view.selectDraft(nil) }
         let cancelledPage = pageField.abortEditing()
         let cancelledZoom = zoomField.abortEditing()
+        let hadFeedback = navigationFeedback != nil
+        navigationFeedback = nil
         if searchVisible {
             searchField.abortEditing()
             searchField.stringValue = tab.search.query
             hideFind()
             return true
         }
-        guard cancelledGesture || cancelledDrag || clearedSelection || deselectedMark || cancelledPage || cancelledZoom
+        guard cancelledGesture || cancelledDrag || clearedSelection || deselectedMark || cancelledPage || cancelledZoom || hadFeedback
         else { return false }
         window.makeFirstResponder(tab.view)
         refreshPageAndScale()
@@ -1664,10 +1670,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func jumpToPage() {
         guard let active else { return }
-        if let number = Int(pageField.stringValue.trimmingCharacters(in: .whitespaces)),
-           (1...active.opened.document.pageCount).contains(number) {
-            active.go(to: number)
+        if let number = UInt(pageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), number > 0 {
+            navigationFeedback = nil
+            active.go(to: Int(min(number, UInt(active.opened.document.pageCount))))
         } else {
+            navigationFeedback = "Enter a page number starting at 1."
             NSSound.beep()
         }
         window.makeFirstResponder(active.view)
@@ -1676,10 +1683,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func enterZoom() {
         guard let active else { return }
-        let value = zoomField.stringValue.trimmingCharacters(in: CharacterSet(charactersIn: " %"))
+        var value = zoomField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.last == "%" {
+            value = value.dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if let percent = Int(value), (10...600).contains(percent) {
+            navigationFeedback = nil
             active.setZoom(CGFloat(percent) / 100)
         } else {
+            navigationFeedback = "Enter a whole zoom percentage from 10% to 600%."
             NSSound.beep()
         }
         window.makeFirstResponder(active.view)
@@ -1769,6 +1781,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc private func viewDidChange(_ notification: Notification) {
         guard let active, notification.object as? PDFView === active.view else { return }
+        navigationFeedback = nil
         if notification.name == .PDFViewPageChanged { active.updateFixedZoom() }
         refreshPageAndScale()
     }
@@ -1819,7 +1832,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshReaderStatus() {
         statusBar.isHidden = active == nil
-        activityStatus.isHidden = activeSaves == 0
+        let message = activeSaves > 0 ? "Working…" : navigationFeedback
+        messageStatus.stringValue = message ?? ""
+        messageStatus.isHidden = message == nil
+        messageStatus.toolTip = message
         guard let tab = active else { return }
         let layout = Self.layoutModes.firstIndex(of: tab.view.displayMode) ?? 1
         let layoutName = layoutMenu.item(at: layout)?.title ?? "Continuous"

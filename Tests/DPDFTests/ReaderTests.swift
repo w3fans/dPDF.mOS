@@ -542,6 +542,7 @@ final class ReaderTests: XCTestCase {
         }
         let reader = try status("Reader status")
         let review = try status("Review status")
+        let message = try status("Reader message")
         XCTAssertFalse(tab.reviewWasOpened)
         XCTAssertEqual(review.stringValue, "Remarks off · \(label)")
         XCTAssertEqual(review.toolTip, review.stringValue)
@@ -553,6 +554,30 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(root.bounds.contains(root.convert(reader.bounds, from: reader)))
         XCTAssertTrue(root.bounds.contains(root.convert(review.bounds, from: review)))
         XCTAssertLessThanOrEqual(review.frame.width, root.bounds.width * 0.45)
+
+        for value in ["0", "page", "-3", ""] {
+            workspace.pageField.stringValue = value
+            workspace.jumpToPage()
+            XCTAssertEqual(tab.pageNumber, 2)
+            XCTAssertEqual(workspace.pageField.stringValue, "2")
+            XCTAssertEqual(message.stringValue, "Enter a page number starting at 1.")
+            XCTAssertFalse(message.isHidden)
+        }
+        workspace.zoomField.stringValue = "125%%"
+        workspace.enterZoom()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(tab.zoomFactor, 1.25, accuracy: 0.001)
+        XCTAssertEqual(message.stringValue, "Enter a whole zoom percentage from 10% to 600%.")
+        XCTAssertTrue(root.bounds.contains(root.convert(message.bounds, from: message)))
+        XCTAssertGreaterThanOrEqual(message.frame.width, message.intrinsicContentSize.width - 1)
+        XCTAssertEqual(review.toolTip, "Remarks off · \(label)")
+        workspace.pageField.stringValue = " 999999 "
+        workspace.jumpToPage()
+        XCTAssertEqual(tab.pageNumber, 3)
+        XCTAssertTrue(message.isHidden)
+        workspace.pageField.stringValue = "2"
+        workspace.jumpToPage()
+        XCTAssertEqual(tab.pageNumber, 2)
 
         let model = try tab.review.get()
         try model.addRevision(label: "Second revision", to: tab.view)
@@ -1952,6 +1977,13 @@ final class ReaderTests: XCTestCase {
             XCTAssertGreaterThan(try visibleWidth(of: target), view.bounds.width * 0.8, "Page \(target)")
             XCTAssertEqual(tab.zoomFactor, 2.5, accuracy: 0.01)
         }
+        tab.go(to: 2)
+        workspace.nextPage()
+        XCTAssertGreaterThan(try visibleWidth(of: 4), view.bounds.width * 0.8)
+        workspace.previousPage()
+        XCTAssertGreaterThan(try visibleWidth(of: 2), view.bounds.width * 0.8)
+        workspace.previousPage()
+        XCTAssertGreaterThan(try visibleWidth(of: 1), view.bounds.width * 0.8)
         XCTAssertEqual(try Data(contentsOf: input), original)
     }
 
