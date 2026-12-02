@@ -13,6 +13,7 @@ enum PageEditError: LocalizedError {
     case invalidTarget
     case tooManyPages
     case invalidImage
+    case invalidImagePageSize
     case outputUnavailable
     case assemblyFailed
 
@@ -27,6 +28,7 @@ enum PageEditError: LocalizedError {
         case .invalidTarget: return "Enter a valid target page number."
         case .tooManyPages: return "Select at most 100,000 output pages."
         case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
+        case .invalidImagePageSize: return "Image pages must be at most 200 inches wide and high at actual size."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         }
@@ -285,8 +287,9 @@ struct ImagePageSource {
     }
 
     func editingSnapshot(size: CGSize) throws -> (document: PDFDocument, bytes: Data) {
-        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else {
-            throw PageEditError.invalidImage
+        let maximumPoints: CGFloat = 14_400
+        guard size.width > 0, size.height > 0, size.width <= maximumPoints, size.height <= maximumPoints else {
+            throw PageEditError.invalidImagePageSize
         }
         let info = try Self.inspect(bytes, types: [.png, .jpeg])
         let sideways = (5...8).contains(info.orientation)
@@ -297,12 +300,12 @@ struct ImagePageSource {
         let pixelLimit = max(1, Int(min(4096, ceil(longestSide * fit * 300 / 72))))
         let image: CGImage
         if info.type == UTType.jpeg.identifier, info.orientation == 1, longestSide <= CGFloat(pixelLimit),
-           let provider = CGDataProvider(data: bytes as CFData),
-           let original = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true,
-                                  intent: .defaultIntent) {
+           let original = Self.jpegImage(bytes as CFData) {
             image = original
         } else {
-            image = try Self.thumbnail(of: info.source, maxPixels: pixelLimit)
+            let prepared = try Self.thumbnail(of: info.source, maxPixels: pixelLimit)
+            // Quartz can embed a JPEG provider's DCT bytes directly in the PDF.
+            image = info.type == UTType.jpeg.identifier ? try Self.encodeJPEG(prepared) : prepared
         }
         var media = CGRect(origin: .zero, size: size)
         let data = NSMutableData()
@@ -324,6 +327,23 @@ struct ImagePageSource {
             throw PageEditError.outputUnavailable
         }
         return (result, data as Data)
+    }
+
+    private static func jpegImage(_ bytes: CFData) -> CGImage? {
+        guard let provider = CGDataProvider(data: bytes) else { return nil }
+        return CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    private static func encodeJPEG(_ image: CGImage) throws -> CGImage {
+        let bytes = NSMutableData()
+        guard let encoder = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw PageEditError.outputUnavailable
+        }
+        CGImageDestinationAddImage(encoder, image, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        guard CGImageDestinationFinalize(encoder), let encoded = jpegImage(bytes as CFData) else {
+            throw PageEditError.outputUnavailable
+        }
+        return encoded
     }
 
     func decodedImage(maxPixels: Int = 4096) throws -> CGImage {

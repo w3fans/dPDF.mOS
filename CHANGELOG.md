@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.61-m1 - 2026-12-02
+
+- Bring the requested page into view when jumping in a zoomed two-page spread.
+- Keep resized and EXIF-rotated JPEG scans compressed as JPEG in edited PDFs. Match Fedora’s 200-inch physical size limit for imported image pages.
+
 ## 0.1.60-m4 - 2026-12-02
 
 - Extract pages in the entered order, including repeated pages. Accept ranges in the reorder preview and use a blank range to select all pages.

@@ -1,7 +1,7 @@
 # dPDF for macOS engineering contract
 
 **Contract revision 3.** The upstream product reference for this Mac build is
-**0.1.60**, pinned in [contract.json](contract.json). The common rules and
+**0.1.61**, pinned in [contract.json](contract.json). The common rules and
 fixture below were synchronized from
 [primary dPDF commit `b9afaad0f084be9985cf21c4541498585b183518`](https://github.com/w3fans/dPDF/tree/b9afaad0f084be9985cf21c4541498585b183518),
 which is also the commit tagged `v0.1.59`. The Mac code, history and release

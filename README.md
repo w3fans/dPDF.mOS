@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.60.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.61.
 
-The current Mac preview is `v0.1.60-m4`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.61-m1`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -64,7 +64,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   insertion, replacement, and append use qpdf to keep the original page
   streams. Bookmarks and internal links to a replaced page follow the replacement.
   JPEG scans carry their original image bytes when they need no rotation or
-  resampling. Large scans are resized for the fitted print area.
+  resampling. Resized and EXIF-rotated scans stay JPEG-compressed. Image pages
+  support physical widths and heights up to 200 inches.
   dPDF asks before exporting changes to a PDF containing existing digital signatures.
   **Reorder Pages** previews the output order. Drag thumbnails between rows,
   use the move buttons, or type an order such as `3–5,1–2` and press Return. Reset restores

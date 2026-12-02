@@ -217,6 +217,7 @@ final class ReaderTab {
         view.go(to: page)
         updateFixedZoom()
         refit()
+        if view.displayMode == .twoUp { view.revealFacingPage(page) }
     }
 
     func move(_ direction: Int) {
@@ -696,6 +697,14 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         bounds.origin.y += newPoint.y - target.y
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
+    }
+
+    func revealFacingPage(_ page: PDFPage) {
+        let frame = convert(page.bounds(for: displayBox), from: page).standardized
+        guard !frame.isEmpty, frame.minX < bounds.minX || frame.maxX > bounds.maxX else { return }
+        let pageEdge = CGPoint(x: frame.minX, y: bounds.midY)
+        let viewportEdge = CGPoint(x: bounds.minX + 8, y: bounds.midY)
+        placeViewport(on: page, anchor: convert(pageEdge, to: page), at: viewportEdge)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

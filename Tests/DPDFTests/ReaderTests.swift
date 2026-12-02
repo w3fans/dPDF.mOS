@@ -1878,6 +1878,39 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), original)
     }
 
+    func testFacingPageJumpRevealsTheRequestedSideWhenZoomed() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("facing.pdf")
+        let original = fixture(pages: 4, rotations: true)
+        try original.write(to: input)
+        let workspace = Workspace()
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        workspace.openFiles([input])
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.twoUp)
+        tab.fit(.page)
+        workspace.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let view = tab.view
+        func visibleWidth(of number: Int) throws -> CGFloat {
+            let page = try XCTUnwrap(tab.opened.document.page(at: number - 1))
+            let frame = view.convert(page.bounds(for: view.displayBox), from: page).standardized
+            return frame.intersection(view.bounds).width
+        }
+        tab.go(to: 2)
+        XCTAssertGreaterThan(try visibleWidth(of: 1), view.bounds.width / 4)
+        XCTAssertGreaterThan(try visibleWidth(of: 2), view.bounds.width / 4)
+        tab.setZoom(2.5)
+        for target in [1, 2, 1, 4, 3] {
+            tab.go(to: target)
+            XCTAssertGreaterThan(try visibleWidth(of: target), view.bounds.width * 0.8, "Page \(target)")
+            XCTAssertEqual(tab.zoomFactor, 2.5, accuracy: 0.01)
+        }
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
     func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -2462,20 +2495,48 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 3).write(to: original)
         let opened = try OpenedPDF(url: original, protectedPDFTool: tool)
 
-        func jpeg(width: Int, height: Int, name: String) throws -> (URL, Data) {
+        func jpeg(width: Int, height: Int, name: String, orientation: Int = 1) throws -> (URL, Data) {
             let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             context.setFillColor(red: 0.8, green: 0.2, blue: 0.15, alpha: 1)
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(red: 0.12, green: 0.2, blue: 0.85, alpha: 1)
+            context.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height))
             let encoded = NSMutableData()
             let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, "public.jpeg" as CFString, 1, nil))
             CGImageDestinationAddImage(encoder, try XCTUnwrap(context.makeImage()),
-                                       [kCGImageDestinationLossyCompressionQuality: 0.31] as CFDictionary)
+                                       [kCGImageDestinationLossyCompressionQuality: 0.31,
+                                        kCGImagePropertyOrientation: orientation] as CFDictionary)
             XCTAssertTrue(CGImageDestinationFinalize(encoder))
             let path = directory.file(name + ".jpg")
             try (encoded as Data).write(to: path)
             return (path, encoded as Data)
+        }
+
+        func imageOnPage(_ page: PDFPage) throws -> (data: Data, image: CGImage) {
+            let dictionary = try XCTUnwrap(page.pageRef?.dictionary)
+            var resources: CGPDFDictionaryRef?
+            var images: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources))
+            XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &images))
+            var jpeg: Data?
+            CGPDFDictionaryApplyBlock(try XCTUnwrap(images), { _, value, _ in
+                var stream: CGPDFStreamRef?
+                guard CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                      let dictionary = CGPDFStreamGetDictionary(stream) else { return true }
+                var filter: UnsafePointer<CChar>?
+                guard CGPDFDictionaryGetName(dictionary, "Filter", &filter), let filter,
+                      String(cString: filter) == "DCTDecode" else { return true }
+                var format = CGPDFDataFormat.raw
+                if let bytes = CGPDFStreamCopyData(stream, &format) { jpeg = bytes as Data }
+                return true
+            }, nil)
+            let data = try XCTUnwrap(jpeg, "Expected a DCT-compressed PDF image")
+            let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
+            let image = try XCTUnwrap(CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true,
+                                              intent: .defaultIntent))
+            return (data, image)
         }
 
         let (small, smallBytes) = try jpeg(width: 80, height: 50, name: "eligible")
@@ -2494,22 +2555,38 @@ final class ReaderTests: XCTestCase {
             .write(opened, to: appended, protecting: [])
         XCTAssertNil(try Data(contentsOf: appended).range(of: largeBytes))
         let result = try XCTUnwrap(PDFDocument(url: appended))
-        let page = try XCTUnwrap(result.page(at: 3)?.pageRef?.dictionary)
-        var resources: CGPDFDictionaryRef?
-        var images: CGPDFDictionaryRef?
-        XCTAssertTrue(CGPDFDictionaryGetDictionary(page, "Resources", &resources))
-        XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(resources), "XObject", &images))
-        var width = 0
-        CGPDFDictionaryApplyBlock(try XCTUnwrap(images), { _, value, _ in
-            var stream: CGPDFStreamRef?
-            if CGPDFObjectGetValue(value, .stream, &stream), let stream, let dictionary = CGPDFStreamGetDictionary(stream) {
-                var pixels: CGPDFInteger = 0
-                if CGPDFDictionaryGetInteger(dictionary, "Width", &pixels) { width = pixels }
-            }
-            return true
-        }, nil)
-        XCTAssertEqual(Double(width), ceil(595.28 * 300 / 72), accuracy: 1)
+        let downsized = try imageOnPage(try XCTUnwrap(result.page(at: 3)))
+        XCTAssertEqual(Double(downsized.image.width), ceil(595.28 * 300 / 72), accuracy: 1)
+        XCTAssertLessThan(downsized.data.count, downsized.image.width * downsized.image.height)
         XCTAssertEqual(try Data(contentsOf: large), largeBytes)
+
+        let (phone, phoneBytes) = try jpeg(width: 80, height: 50, name: "phone", orientation: 6)
+        let phoneOutput = directory.file("phone.pdf")
+        try PageEdit(mode: .replace, pages: "3", sourcePages: "1", inputs: [try PageInput(url: phone)])
+            .write(opened, to: phoneOutput, protecting: [])
+        let phonePDF = try XCTUnwrap(PDFDocument(url: phoneOutput))
+        let upright = try imageOnPage(try XCTUnwrap(phonePDF.page(at: 2)))
+        XCTAssertEqual(upright.image.width, 50)
+        XCTAssertEqual(upright.image.height, 80)
+        XCTAssertNotEqual(upright.data, phoneBytes)
+        let pixels = NSBitmapImageRep(cgImage: upright.image)
+        let top = try XCTUnwrap(pixels.colorAt(x: 25, y: 16)?.usingColorSpace(.deviceRGB))
+        let bottom = try XCTUnwrap(pixels.colorAt(x: 25, y: 64)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(top.redComponent - top.blueComponent, 0.4)
+        XCTAssertGreaterThan(bottom.blueComponent - bottom.redComponent, 0.4)
+        XCTAssertEqual(try Data(contentsOf: phone), phoneBytes)
+
+        let giant = directory.file("oversized.pdf")
+        let giantBytes = fixture(pages: 1, userUnit: 100)
+        try giantBytes.write(to: giant)
+        let giantPDF = try OpenedPDF(url: giant, protectedPDFTool: tool)
+        let previousCopy = try Data(contentsOf: output)
+        XCTAssertThrowsError(try PageEdit(mode: .replace, pages: "1", sourcePages: "1", inputs: [try PageInput(url: phone)])
+            .write(giantPDF, to: output, protecting: [])) {
+            guard case PageEditError.invalidImagePageSize = $0 else { return XCTFail("Expected physical size limit") }
+        }
+        XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        XCTAssertEqual(try Data(contentsOf: giant), giantBytes)
     }
 
     func testNativeScanReplacementFitsCroppedPageAndProtectsImage() throws {
