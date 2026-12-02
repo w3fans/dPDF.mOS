@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.59-m35 - 2026-12-02
+
+- Keep the page editing button, draft mark controls, and review revision picker within their panels on macOS 15. Verify replacement page streams directly alongside extracted text.
+
 ## 0.1.59-m34 - 2026-12-02
 
 - Add Undo and Redo to the Review sidebar. Command-Z and Shift-Command-Z follow the active review or mark history, and text edits keep their own history.

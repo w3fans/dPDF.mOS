@@ -29,14 +29,21 @@ final class MarkEditBar: NSStackView, NSTextFieldDelegate {
         edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         setAccessibilityLabel("Draft mark controls")
         lock.controlSize = .small
-        let controls: [NSView] = [
+        let dimensions: [NSView] = [
             dimension("Width", label: "Draft mark width in millimetres", field: width, suffix: "mm"),
             dimension("Height", label: "Draft mark height in millimetres", field: height, suffix: "mm"),
             dimension("Opacity", label: "Draft mark opacity percentage", field: opacity, suffix: "%"),
-            lock, apply, reset, remove, undo, redo
+            lock
         ]
-        controls.forEach(fields.addArrangedSubview)
-        fields.spacing = 6
+        let commands = NSStackView(views: [apply, reset, remove, undo, redo])
+        commands.spacing = 6
+        let sizes = NSStackView(views: dimensions)
+        sizes.spacing = 6
+        fields.orientation = .vertical
+        fields.alignment = .leading
+        fields.spacing = 3
+        fields.addArrangedSubview(sizes)
+        fields.addArrangedSubview(commands)
         addArrangedSubview(fields)
         recovery.setAccessibilityLabel("Draft recovery status")
         for label in [recovery, feedback] {

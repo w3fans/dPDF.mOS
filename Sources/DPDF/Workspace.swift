@@ -46,7 +46,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let tabStrip = TabStrip()
     private let canvas = NSView()
     private let sidebar = NSStackView()
-    private let pageActions = NSStackView()
+    private let pageActions = NSView()
     private let thumbnails = PDFThumbnailView()
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
@@ -236,7 +236,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         selector.selectedSegment = 0
         addRow(row([selector]), to: sidebar)
         separator(in: sidebar)
-        configureRow(pageActions, items: [button("Edit Pages…", action: #selector(editPages), needsDocument: true)])
+        let editPages = button("Edit Pages…", action: #selector(editPages), needsDocument: true)
+        editPages.translatesAutoresizingMaskIntoConstraints = false
+        pageActions.addSubview(editPages)
+        NSLayoutConstraint.activate([
+            editPages.leadingAnchor.constraint(equalTo: pageActions.leadingAnchor, constant: 12),
+            editPages.trailingAnchor.constraint(lessThanOrEqualTo: pageActions.trailingAnchor, constant: -12),
+            editPages.topAnchor.constraint(equalTo: pageActions.topAnchor, constant: 6),
+            editPages.bottomAnchor.constraint(equalTo: pageActions.bottomAnchor, constant: -6),
+        ])
         addRow(pageActions, to: sidebar)
 
         thumbnails.thumbnailSize = NSSize(width: 114, height: 140)

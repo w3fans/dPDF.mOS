@@ -1765,7 +1765,7 @@ final class ReaderTests: XCTestCase {
             .first { $0.label(forSegment: 0) == "Pages" })
         let actions = try XCTUnwrap(button.superview)
         XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
-        XCTAssertTrue(actions.bounds.contains(button.frame))
+        XCTAssertTrue(actions.bounds.contains(button.frame), "Page actions \(actions.bounds), button \(button.frame)")
         XCTAssertTrue(button.isEnabled)
 
         let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
@@ -3246,7 +3246,8 @@ final class ReaderTests: XCTestCase {
         let undo = try button("Undo")
         let redo = try button("Redo")
         XCTAssertFalse(bar.isHidden)
-        XCTAssertTrue(bar.bounds.contains(bar.convert(redo.bounds, from: redo)))
+        let redoFrame = bar.convert(redo.bounds, from: redo)
+        XCTAssertTrue(bar.bounds.contains(redoFrame), "Mark controls \(bar.bounds), Redo \(redoFrame)")
 
         width.stringValue = "48"
         height.stringValue = "12"
@@ -4456,7 +4457,11 @@ final class ReaderTests: XCTestCase {
         _ = try storedRemarks(edit(.append, "", incoming), [1: 0, 2: 2])
         let replaced = try edit(.replace, "3", incoming)
         _ = try storedRemarks(replaced, [1: 0])
-        XCTAssertEqual(replaced.page(at: 2)?.string, PDFDocument(url: donor)?.page(at: 0)?.string)
+        let donorDocument = try XCTUnwrap(PDFDocument(url: donor))
+        try withExtendedLifetime(donorDocument) {
+            XCTAssertEqual(replaced.page(at: 2)?.string, donorDocument.page(at: 0)?.string)
+            XCTAssertEqual(try contents(replaced.page(at: 2)), try contents(donorDocument.page(at: 0)))
+        }
         let extracted = try edit(.extract, "1,3")
         XCTAssertFalse(ReviewRevisions.hasMetadata(in: extracted))
         let extractedThread = try ReviewAnnotationGraph.owned(in: extracted) { $0 == prefix + "1" }

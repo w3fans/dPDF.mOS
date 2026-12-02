@@ -147,7 +147,7 @@ enum ReviewPanel {
         scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, list.frame.height - scroll.contentSize.height)))
         scroll.setAccessibilityLabel("Revisions for the selected filter")
         for control in [active, scope] {
-            control.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
+            control.widthAnchor.constraint(equalToConstant: 340).isActive = true
         }
         active.cell?.lineBreakMode = .byTruncatingTail
         for check in checks {
