@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.61-m6 - 2026-12-02
+
+- Send Quick Print jobs to the chosen printer’s CUPS queue ID. Share the most recently successful printer between the Mac print dialog and Quick Print, even when its display name changes.
+
 ## 0.1.61-m5 - 2026-12-02
 
 - Jump to the last page when the entered page number exceeds the document length. Show feedback for invalid page and zoom entries and keep the same side when stepping between two-page spreads.

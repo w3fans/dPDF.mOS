@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import PDFKit
 
 enum PrintError: LocalizedError {
@@ -58,18 +59,58 @@ enum PDFPageSelection {
     }
 }
 
+struct PrintQueue: Equatable {
+    let id: String
+    let displayName: String
+
+    static func installed() -> [PrintQueue] {
+        var printers: Unmanaged<CFArray>?
+        guard PMServerCreatePrinterList(nil, &printers) == noErr, let list = printers?.takeRetainedValue()
+        else { return [] }
+        return (0..<CFArrayGetCount(list)).compactMap { index in
+            CFArrayGetValueAtIndex(list, index).flatMap { queue(for: OpaquePointer($0)) }
+        }.sorted { first, second in
+            let order = first.displayName.localizedStandardCompare(second.displayName)
+            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+        }
+    }
+
+    static func selected(in info: NSPrintInfo) -> PrintQueue? {
+        var printer: PMPrinter?
+        guard PMSessionGetCurrentPrinter(OpaquePointer(info.pmPrintSession()), &printer) == noErr,
+              let printer else { return nil }
+        return queue(for: printer)
+    }
+
+    private static func queue(for printer: PMPrinter) -> PrintQueue? {
+        guard let id = PMPrinterGetID(printer) as String?, !id.isEmpty else { return nil }
+        return PrintQueue(id: id, displayName: (PMPrinterGetName(printer) as String?) ?? id)
+    }
+
+    func select(in info: NSPrintInfo) {
+        guard let printer = PMPrinterCreateFromPrinterID(id as CFString) else { return }
+        defer { PMRelease(UnsafeRawPointer(printer)) }
+        if PMSessionSetCurrentPMPrinter(OpaquePointer(info.pmPrintSession()), printer) == noErr {
+            info.updateFromPMPrintSettings()
+        }
+    }
+}
+
 struct RecentPrinter {
     private static let key = "LastSuccessfulPrinter"
     var defaults = UserDefaults.standard
 
-    func name(among queues: [String]) -> String? {
-        guard let saved = defaults.string(forKey: Self.key), queues.contains(saved) else { return nil }
-        return saved
+    func queue(among queues: [PrintQueue]) -> PrintQueue? {
+        guard let saved = defaults.string(forKey: Self.key) else { return nil }
+        if let match = queues.first(where: { $0.id == saved }) { return match }
+        // Earlier builds saved the display name. Only restore an unambiguous match.
+        let legacy = queues.filter { $0.displayName == saved }
+        return legacy.count == 1 ? legacy.first : nil
     }
 
-    func submit(to queue: String, among queues: [String], deliver: () throws -> Void) throws {
+    func submit(to queueID: String, among queues: [PrintQueue], deliver: () throws -> Void) throws {
         try deliver()
-        if queues.contains(queue) { defaults.set(queue, forKey: Self.key) }
+        if queues.contains(where: { $0.id == queueID }) { defaults.set(queueID, forKey: Self.key) }
     }
 }
 
@@ -145,9 +186,7 @@ final class NativePrint {
     init(prepared: Prepared, info: NSPrintInfo = .shared, recentPrinter: RecentPrinter? = nil) throws {
         let document = prepared.document
         let settings = info.copy() as! NSPrintInfo
-        if let name = recentPrinter?.name(among: NSPrinter.printerNames), let printer = NSPrinter(name: name) {
-            settings.printer = printer
-        }
+        recentPrinter?.queue(among: PrintQueue.installed())?.select(in: settings)
         settings.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
         settings.scalingFactor = 1
         guard let operation = document.printOperation(
@@ -237,8 +276,8 @@ final class NativePrint {
         let info = operation.printInfo
         switch info.jobDisposition {
         case .spool:
-            if let recentPrinter {
-                try recentPrinter.submit(to: info.printer.name, among: NSPrinter.printerNames, deliver: deliver)
+            if let recentPrinter, let selected = PrintQueue.selected(in: info) {
+                try recentPrinter.submit(to: selected.id, among: PrintQueue.installed(), deliver: deliver)
             } else {
                 try deliver()
             }

@@ -4,7 +4,7 @@ dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
 See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.61.
 
-The current Mac preview is `v0.1.61-m5`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.61-m6`. About dPDF shows the full Mac
 version. The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.
 
@@ -45,7 +45,8 @@ receipt. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
   writes a separate file. Actual Size supports standard PDF page units.
   dPDF preselects the printer from the last successful submission when that queue is available.
 - **File → Quick Print** submits PDF pages directly to an installed
-  print queue. Choose a printer, pages, and scaling. The confirmation shows
+  print queue. Choose a printer by its display name, pages, and scaling. dPDF
+  submits to that printer’s CUPS queue ID. The confirmation shows
   the CUPS job ID. Password-protected PDFs must be unlocked and allow
   printing. Quick Print preserves the encrypted source.
   With qpdf available, filtering review remarks for Quick Print keeps the

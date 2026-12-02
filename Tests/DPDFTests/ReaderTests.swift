@@ -860,13 +860,18 @@ final class ReaderTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let recent = RecentPrinter(defaults: defaults)
-        let queues = ["Xerox test queue", "Second test queue"]
-        XCTAssertNil(recent.name(among: queues))
-        try recent.submit(to: queues[0], among: queues) {}
-        XCTAssertEqual(recent.name(among: queues), queues[0])
-        XCTAssertNil(recent.name(among: [queues[1]]))
-        XCTAssertThrowsError(try recent.submit(to: queues[1], among: queues) { throw PrintError.failed })
-        XCTAssertEqual(recent.name(among: queues), queues[0])
+        let queues = [PrintQueue(id: "xerox_test", displayName: "Xerox test queue"),
+                      PrintQueue(id: "second_test", displayName: "Second test queue")]
+        XCTAssertNil(recent.queue(among: queues))
+        defaults.set(queues[0].displayName, forKey: "LastSuccessfulPrinter")
+        XCTAssertEqual(recent.queue(among: queues), queues[0])
+        XCTAssertNil(recent.queue(among: queues + [PrintQueue(id: "duplicate", displayName: queues[0].displayName)]))
+        try recent.submit(to: queues[0].id, among: queues) {}
+        XCTAssertEqual(defaults.string(forKey: "LastSuccessfulPrinter"), queues[0].id)
+        XCTAssertEqual(recent.queue(among: queues), queues[0])
+        XCTAssertNil(recent.queue(among: [queues[1]]))
+        XCTAssertThrowsError(try recent.submit(to: queues[1].id, among: queues) { throw PrintError.failed })
+        XCTAssertEqual(recent.queue(among: queues), queues[0])
 
         let job = try NativePrint(opened: opened, pages: .ranges("4,1"), fit: true, info: info, recentPrinter: recent)
         let output = directory.file("printed.pdf")
@@ -878,9 +883,10 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: alias), bytes)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(opened.document.page(at: 0)?.rotation, 90)
-        XCTAssertEqual(recent.name(among: queues), queues[0])
-        try recent.submit(to: queues[1], among: queues) {}
-        XCTAssertEqual(RecentPrinter(defaults: defaults).name(among: queues), queues[1])
+        XCTAssertEqual(recent.queue(among: queues), queues[0])
+        try recent.submit(to: queues[1].id, among: queues) {}
+        let renamed = PrintQueue(id: queues[1].id, displayName: "Renamed printer")
+        XCTAssertEqual(RecentPrinter(defaults: defaults).queue(among: [renamed]), renamed)
     }
 
     func testNativePrintUsesRasterOutputWhenProtectedPDFLimitsQualityOrCopying() throws {
@@ -1517,20 +1523,24 @@ final class ReaderTests: XCTestCase {
     }
 
     func testPhysicalQuickPrintOnePage() throws {
-        guard let queue = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queue.isEmpty else {
+        guard let queueID = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queueID.isEmpty else {
             throw XCTSkip("Quick Print hardware verification requires an explicitly selected queue")
         }
+        let queue = try XCTUnwrap(PrintQueue.installed().first { $0.id == queueID })
+        let nativeSelection = NSPrintInfo(dictionary: [:])
+        queue.select(in: nativeSelection)
+        XCTAssertEqual(PrintQueue.selected(in: nativeSelection), queue)
         let directory = try TestDirectory()
         let fixture = try makeSharedPDF(in: directory, pages: 3)
         let input = directory.file("dPDF Quick Print test page two.pdf")
         try FileManager.default.moveItem(at: fixture, to: input)
         let bytes = try Data(contentsOf: input)
         let opened = try OpenedPDF(url: input)
-        let job = try QuickPrint(opened: opened, pages: .current(2), fit: true, queue: queue)
+        let job = try QuickPrint(opened: opened, pages: .current(2), fit: true, queue: queue.id)
         let started = Date()
         let id = try job.submit()
         print("DPDF_QUICK_PRINT_JOB=\(id) DPDF_QUICK_PRINT_SUBMISSION_SECONDS=\(Date().timeIntervalSince(started))")
-        XCTAssertTrue(id.hasPrefix(queue + "-"))
+        XCTAssertTrue(id.hasPrefix(queue.id + "-"))
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 

@@ -603,7 +603,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let scaling = NSPopUpButton()
         scaling.addItems(withTitles: ["Fit to Paper", "Actual Size"])
         scaling.selectItem(at: preferredPrintFit ? 0 : 1)
-        let queues = quick ? NSPrinter.printerNames.sorted() : []
+        let queues = quick ? PrintQueue.installed() : []
         let queue = NSPopUpButton()
         if quick {
             guard !queues.isEmpty else {
@@ -611,10 +611,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 return
             }
             queue.setAccessibilityLabel("Printer")
-            queue.addItems(withTitles: queues)
-            let preferred = RecentPrinter().name(among: queues) ?? NSPrintInfo.shared.printer.name
-            if queues.contains(preferred) {
-                queue.selectItem(withTitle: preferred)
+            let names = Dictionary(grouping: queues, by: \.displayName)
+            queue.addItems(withTitles: queues.map { item in
+                names[item.displayName]?.count == 1 ? item.displayName : "\(item.displayName) (\(item.id))"
+            })
+            let preferred = RecentPrinter().queue(among: queues) ?? PrintQueue.selected(in: .shared)
+            if let index = queues.firstIndex(where: { $0.id == preferred?.id }) {
+                queue.selectItem(at: index)
             }
         }
         let settings = NSAlert()
@@ -642,11 +645,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 let hasReview = active.hasReview
                 let reviewState = hasReview && active.reviewWasOpened ? try? active.review.get().state : nil
                 let useSavedReviewState = hasReview && !active.reviewWasOpened
-                if quick, let name = queue.titleOfSelectedItem {
-                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: name,
+                if quick {
+                    guard queues.indices.contains(queue.indexOfSelectedItem) else { throw PrintError.unsupportedDestination }
+                    let destination = queues[queue.indexOfSelectedItem]
+                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: destination.id,
                                              reviewState: reviewState, useSavedReviewState: useSavedReviewState)
                     rememberPrintScaling(fit: fit)
-                    submitQuickPrint(job, to: name, among: queues)
+                    submitQuickPrint(job, to: destination.id, among: queues)
                     return
                 }
                 let job = try NativePrint.Preparation(opened: active.opened, pages: pages, fit: fit,
@@ -668,7 +673,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [String],
+    func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [PrintQueue],
                           spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) {
         performPrintWork({ try job.submit(execution: $0, spooler: spooler) }) { workspace, result, quitting in
             workspace.finishQuickPrint(result, to: queue, among: queues, quitting: quitting)
@@ -729,14 +734,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [String], quitting: Bool) {
+    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [PrintQueue], quitting: Bool) {
         do {
             let id = try result.get()
             try RecentPrinter().submit(to: queue, among: queues) {}
             if !quitting {
                 let alert = NSAlert()
                 alert.messageText = "Print job submitted"
-                alert.informativeText = "\(queue) accepted job \(id)."
+                let name = queues.first(where: { $0.id == queue })?.displayName ?? queue
+                alert.informativeText = "\(name) accepted job \(id)."
                 alert.beginSheetModal(for: window)
             }
         } catch PrintError.cancelled {
