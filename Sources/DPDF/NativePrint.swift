@@ -124,6 +124,11 @@ struct RecentPrinter {
 }
 
 final class NativePrint {
+    enum Outcome {
+        case completed(printer: String?)
+        case cancelled
+    }
+
     struct Preparation: Sendable {
         let source: PDFSource
         let title: String
@@ -211,7 +216,8 @@ final class NativePrint {
         try self.init(prepared: preparation.prepare(), info: info, recentPrinter: recentPrinter)
     }
 
-    init(prepared: Prepared, info: NSPrintInfo = .shared, recentPrinter: RecentPrinter? = nil) throws {
+    init(prepared: Prepared, info: NSPrintInfo = .shared, recentPrinter: RecentPrinter? = nil,
+         showsProgress: Bool = true) throws {
         let document = prepared.document
         let settings = info.copy() as! NSPrintInfo
         recentPrinter?.queue(among: PrintQueue.installed())?.select(in: settings)
@@ -222,6 +228,7 @@ final class NativePrint {
         ) else { throw PrintError.unavailable }
         operation.jobTitle = prepared.title
         operation.showsPrintPanel = false
+        if !showsProgress { operation.showsProgressPanel = false }
         self.document = document
         self.operation = operation
         self.recentPrinter = recentPrinter
@@ -299,22 +306,29 @@ final class NativePrint {
         return panel.runModal(with: operation.printInfo) == NSApplication.ModalResponse.OK.rawValue
     }
 
-    func run(protecting sources: [PDFSource], checkingNewSources: () -> [PDFSource] = { [] },
-             pdfDestination: () -> URL?) throws {
+    @discardableResult
+    func run(protecting sources: [PDFSource], checkingNewSources: () throws -> [PDFSource] = { [] },
+             expectedOutputPages: Int? = nil, pdfDestination: () -> URL?) throws -> Outcome {
         let info = operation.printInfo
+        if expectedOutputPages != nil, info.jobDisposition != .save {
+            throw PrintError.unsupportedDestination
+        }
         switch info.jobDisposition {
         case .spool:
-            if let recentPrinter, let selected = PrintQueue.selected(in: info) {
+            let selected = PrintQueue.selected(in: info)
+            if let recentPrinter, let selected {
                 try recentPrinter.submit(to: selected.id, among: PrintQueue.installed(), deliver: deliver)
             } else {
                 try deliver()
             }
+            return .completed(printer: selected?.id)
         case .preview:
             try deliver()
+            return .completed(printer: nil)
         case .save:
             let key = NSPrintInfo.AttributeKey.jobSavingURL
-            guard let output = info.dictionary()[key] as? URL ?? pdfDestination() else { return }
-            let protected = sources + checkingNewSources()
+            guard let output = info.dictionary()[key] as? URL ?? pdfDestination() else { return .cancelled }
+            let protected = try sources + checkingNewSources()
             try PDFSource.check(output, against: protected)
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-print-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -324,9 +338,13 @@ final class NativePrint {
             info.dictionary()[key] = temporary
             try deliver()
             let staged = try PDFSource.stage(Data(contentsOf: temporary), to: output, protecting: protected)
+            if let expectedOutputPages, try staged.pageCount() != expectedOutputPages {
+                throw PrintError.failed
+            }
             try staged.publish(protecting: checkingNewSources())
+            return .completed(printer: nil)
         case .cancel:
-            return
+            return .cancelled
         default:
             throw PrintError.unsupportedDestination
         }

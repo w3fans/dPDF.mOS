@@ -14,6 +14,8 @@ enum ReaderCommand {
         case overlay = "--overlay"
         case review = "--review"
         case marks = "--marks"
+        case nativePrint = "--native-print"
+        case testNativePrint = "--test-native-print"
 
         var usage: String {
             switch self {
@@ -27,6 +29,8 @@ enum ReaderCommand {
             case .overlay: return rawValue + " INPUT PDF_OUTPUT PLACEMENTS.json"
             case .review: return rawValue + " inspect INPUT | export INPUT OUTPUT MODEL visible|current|clean"
             case .marks: return MarkCommand.usage
+            case .nativePrint: return rawValue + " SOURCE CURRENT RANGE fit|actual [PRINTER] [OPEN_PATHS.json] < SNAPSHOT.pdf"
+            case .testNativePrint: return rawValue + " SOURCE OUTPUT.pdf CURRENT RANGE fit|actual"
             }
         }
 
@@ -41,6 +45,8 @@ enum ReaderCommand {
             case .overlay: return 3...3
             case .review: return 2...5
             case .marks: return 1...6
+            case .nativePrint: return 4...6
+            case .testNativePrint: return 5...5
             }
         }
     }
@@ -90,6 +96,9 @@ enum ReaderCommand {
             return
         case .marks:
             try MarkCommand.run(arguments)
+            return
+        case .nativePrint, .testNativePrint:
+            try PrintCommand.run(arguments, diagnostic: command == .testNativePrint)
             return
         default:
             break

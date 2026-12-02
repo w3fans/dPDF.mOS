@@ -60,6 +60,7 @@ def main():
         assert alias.read_bytes() == source.read_bytes() == original
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
     check_marks(binary)
+    check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
@@ -68,6 +69,69 @@ def main():
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
+
+
+def check_native_print(binary, make_pdf, make_physical_unit_pdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-print-") as directory:
+        root = Path(directory)
+        source = root / "Native print Žig.pdf"
+        original = make_pdf(3, rotation=90, cropped=True, print_marker=True)
+        source.write_bytes(original)
+
+        def call(*args, check=True, data=None):
+            return subprocess.run([binary, *args], input=data, capture_output=True, check=check, timeout=45)
+
+        def print_file(input_pdf, output, selection, scale="fit", check=True):
+            return call("--test-native-print", input_pdf, output, "1" if input_pdf == source else "0",
+                        selection, scale, check=check)
+
+        def marker(pdf, page, channel):
+            frame = root / "frame.ppm"
+            call("--render-page", pdf, str(page), frame, "500")
+            _, size, _, pixels = frame.read_bytes().split(b"\n", 3)
+            width, height = map(int, size.split())
+            positions = []
+            for index in range(width * height):
+                rgb = pixels[index * 3:index * 3 + 3]
+                if rgb[channel] > 120 and all(rgb[other] < 105 for other in range(3) if other != channel):
+                    positions.append((index % width, index // width))
+            assert positions, (pdf, page, channel)
+            xs, ys = zip(*positions)
+            return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+        for case, selection, indices in [("all", "", [0, 1, 2]), ("current", "current", [1]), ("range", "3,1", [0, 2])]:
+            output = root / (case + ".pdf")
+            receipt = json.loads(print_file(source, output, selection).stdout)
+            assert receipt["status"] == "submitted" and receipt["pages_drawn"] == indices
+            assert call("--probe", output).stdout.startswith(f"pages={len(indices)} ".encode())
+            for page, channel in enumerate(indices, start=1):
+                marker(output, page, channel)
+        output = root / "current.pdf"
+        expected = output.read_bytes()
+        assert print_file(source, output, "1,4", check=False).returncode
+        assert print_file(source, output, "1", "unknown", check=False).returncode
+        assert output.read_bytes() == expected
+
+        alias = root / "same source.pdf"
+        os.link(source, alias)
+        assert print_file(source, alias, "1", check=False).returncode
+        assert source.read_bytes() == alias.read_bytes() == original
+        bad_snapshot = call("--native-print", source, "0", "", "fit", data=b"not a PDF", check=False)
+        assert bad_snapshot.returncode
+
+        for scale in ["fit", "actual"]:
+            dimensions = []
+            for unit in [1, 2, 0.5]:
+                document = root / f"source-{unit}.pdf"
+                fixture = make_physical_unit_pdf(unit, count=1)
+                document.write_bytes(fixture)
+                output = root / f"physical-{scale}-{unit}.pdf"
+                print_file(document, output, "1", scale)
+                dimensions.append(marker(output, 1, 0))
+                assert document.read_bytes() == fixture
+            assert all(max(abs(a - b) for a, b in zip(sample, dimensions[0])) <= 2
+                       for sample in dimensions[1:]), (scale, dimensions)
+    print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
 def check_marks(binary):

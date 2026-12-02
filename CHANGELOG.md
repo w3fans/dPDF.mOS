@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m2 - 2026-12-03
+
+- Add native print command-line entry points for an interactive print job and a file-only diagnostic. The diagnostic checks page selection and physical size through the AppKit print engine.
+
 ## 0.1.64-m1 - 2026-12-03
 
 - Show a direct Place button with the saved mark’s name and size when the library holds one asset. Find commands keep the search panel closed when no PDF is open.

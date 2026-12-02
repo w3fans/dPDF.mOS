@@ -76,6 +76,12 @@ keep the original image, cleaned PNG, thumbnail, and portable JSON metadata.
 The Mac reader opens both portable assets and existing Mac entries. Packaged
 checks cover crop and deskew, locked and free sizing, protected inputs, and
 unsupported metadata.
+The `--native-print` helper reads the PDF snapshot from standard input and
+opens the AppKit print dialog. Its `--test-native-print` counterpart writes an
+AppKit print-to-PDF file with a fixed A4 setup. Packaged checks cover all or
+current pages, disjoint ranges, source aliases, and physical units in both
+scaling modes. The receipt reports the selected pages and AppKit engine; GTK
+raster metrics are specific to Fedora.
 
 ## Validation
 
