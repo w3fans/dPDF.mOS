@@ -106,6 +106,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var draftExports = 0
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
+    private var recoveryExecution: PrintExecution?
     private weak var printOwner: ReaderTab?
     private var discoveringPrinters = false
     private var recentPrinter: RecentPrinter { RecentPrinter(defaults: preferences ?? .standard) }
@@ -1530,19 +1531,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
-        guard printExecution != nil || !copyExports.isEmpty else {
+        guard printExecution != nil || recoveryExecution != nil || !copyExports.isEmpty else {
             return confirmQuit() ? .terminateNow : .terminateCancel
         }
         if helperQuitReply == nil {
             helperQuitReply = reply
             printExecution?.cancelPreparation()
+            recoveryExecution?.cancelPreparation()
             for job in copyExports.values { job.execution.cancelPreparation() }
         }
         return .terminateLater
     }
 
     private func finishHelperQuit() {
-        guard printExecution == nil, copyExports.isEmpty, let reply = helperQuitReply else { return }
+        guard printExecution == nil, recoveryExecution == nil, copyExports.isEmpty, let reply = helperQuitReply else { return }
         helperQuitReply = nil
         reply(confirmQuit())
     }
@@ -1590,7 +1592,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func toggleDraftRecovery() {
-        guard !modalInProgress else { return }
+        guard !modalInProgress, recoveryExecution == nil else { return }
         recoveryEnabled.toggle()
         preferences?.set(recoveryEnabled, forKey: recoveryPreferenceKey)
         if recoveryEnabled {
@@ -1606,7 +1608,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func recoverDraft() {
-        guard !modalInProgress, recoveryEnabled else { return }
+        guard !modalInProgress, recoveryEnabled, recoveryExecution == nil else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         do {
@@ -1635,7 +1637,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard entries.indices.contains(picker.indexOfSelectedItem) else { return }
             let selected = entries[picker.indexOfSelectedItem]
             if result == .alertFirstButtonReturn {
-                _ = try restoreDraft(selected.id, from: draftRecovery)
+                try reopenSavedDraft(selected.id, from: draftRecovery)
             } else if result == .alertThirdButtonReturn,
                       confirmDiscardDrafts("Discard the saved draft for \(selected.name)?") {
                 draftRecovery.discard(selected.id)
@@ -1647,8 +1649,46 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
+    @objc func cancelDraftRecovery() {
+        recoveryExecution?.cancelPreparation()
+    }
+
+    private typealias RecoveredDraft = (OpenedPDF, [(PlacedPDFMark, [PDFSource])], Data?)
+
+    private func reopenSavedDraft(_ id: UUID, from recovery: DraftRecovery) throws {
+        let draft = try loadDraft(id, from: recovery)
+        let execution = PrintExecution()
+        guard let work = draft.0.readerPresentationWork(execution: execution) else {
+            _ = try attachDraft(draft, id: id)
+            return
+        }
+        let originatingTab = active?.recoveryID
+        recoveryExecution = execution
+        refreshReaderStatus()
+        Self.presentationQueue.addOperation { [weak self] in
+            let presentation = work()
+            let runLoop = CFRunLoopGetMain()
+            let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+            CFRunLoopPerformBlock(runLoop, modes) { [weak self] in
+                guard let self, self.recoveryExecution === execution else { return }
+                self.recoveryExecution = nil
+                self.refreshReaderStatus()
+                defer { self.finishHelperQuit() }
+                guard !execution.wasCancelled else { return }
+                if let presentation { draft.0.installReaderPresentation(presentation) }
+                do {
+                    let select = self.active == nil || (!self.modalInProgress && self.active?.recoveryID == originatingTab)
+                    try self.attachDraft(draft, id: id, selectOnOpen: select)
+                } catch {
+                    self.presentError("Could not recover draft", error: error)
+                }
+            }
+            CFRunLoopWakeUp(runLoop)
+        }
+    }
+
     @objc func deleteRecoveryDrafts() {
-        guard !modalInProgress else { return }
+        guard !modalInProgress, recoveryExecution == nil else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         let alert = NSAlert()
@@ -1673,11 +1713,23 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @discardableResult
     func restoreDraft(_ id: UUID, from recovery: DraftRecovery, unlockWith: ((OpenedPDF) -> Bool)? = nil) throws -> ReaderTab {
-        let (opened, marks, review) = try recovery.load(id)
+        try attachDraft(loadDraft(id, from: recovery, unlockWith: unlockWith), id: id)
+    }
+
+    private func loadDraft(_ id: UUID, from recovery: DraftRecovery,
+                           unlockWith: ((OpenedPDF) -> Bool)? = nil) throws -> RecoveredDraft {
+        let draft = try recovery.load(id)
+        let opened = draft.0
         if opened.document.isLocked {
             guard unlockWith?(opened) ?? unlock(opened) else { throw DraftRecoveryError.cancelled }
         }
-        let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks, recoveredReview: review)
+        return draft
+    }
+
+    @discardableResult
+    private func attachDraft(_ draft: RecoveredDraft, id: UUID, selectOnOpen: Bool = true) throws -> ReaderTab {
+        let (opened, marks, review) = draft
+        let tab = try addTab(opened, recoveryID: id, recoveredMarks: marks, recoveredReview: review, selectOnOpen: selectOnOpen)
         tab.checkpointState = .saved
         refreshMarkEditBar()
         if let page = marks.last?.0.pageIndex { tab.go(to: page + 1) }
@@ -2068,7 +2120,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func refreshReaderStatus() {
         statusBar.isHidden = active == nil
         let message = activeSaves > 0 ? (discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…") :
-            (active?.presentationExecution != nil ? "Preparing page sizes…" : navigationFeedback)
+            (recoveryExecution != nil ? "Recovering PDF draft…" :
+                (active?.presentationExecution != nil ? "Preparing page sizes…" : navigationFeedback))
         messageStatus.stringValue = message ?? ""
         messageStatus.isHidden = message == nil
         messageStatus.toolTip = message
@@ -2113,9 +2166,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             return menuItem.action == #selector(undoReviewEdit) ? review.canUndo : review.canRedo
         case #selector(toggleDraftRecovery):
             menuItem.state = recoveryEnabled ? .on : .off
-            return !modalInProgress
-        case #selector(recoverDraft): return !modalInProgress && recoveryEnabled
-        case #selector(deleteRecoveryDrafts): return !modalInProgress
+            return !modalInProgress && recoveryExecution == nil
+        case #selector(recoverDraft): return !modalInProgress && recoveryEnabled && recoveryExecution == nil
+        case #selector(cancelDraftRecovery): return recoveryExecution.map { !$0.wasCancelled } == true
+        case #selector(deleteRecoveryDrafts): return !modalInProgress && recoveryExecution == nil
         case #selector(openPanel): return true
         case #selector(marksStudio): return !modalInProgress && activeSaves == 0
         case #selector(closeDocument): return !modalInProgress

@@ -74,7 +74,7 @@ def main():
         check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_recovery_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_review_smoke(binary, make_pdf, Path(qpdf).resolve())
-        check_physical_reader(binary, sample["write_pdf"], Path(qpdf).resolve())
+        check_physical_reader(binary, sample["write_pdf"], Path(qpdf).resolve(), make_pdf)
         check_export_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_reviewed_print_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
@@ -383,7 +383,7 @@ def check_review_smoke(binary, make_pdf, qpdf):
     print("PASS: native review thumbnail visibility and mixed-export retry after qpdf returns")
 
 
-def check_physical_reader(binary, write_pdf, qpdf):
+def check_physical_reader(binary, write_pdf, qpdf, make_pdf):
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-physical-reader-") as directory:
         root = Path(directory)
         mark = root / "mark.png"
@@ -394,8 +394,9 @@ def check_physical_reader(binary, write_pdf, qpdf):
         def qcheck(*args):
             return subprocess.check_output([qpdf, *args], timeout=20)
 
+        checkpoint = None
         for mode in ("normal", "rotated-crop", "bad-review", "missing-helper", "invalid-unit",
-                     "recovery-write", "recovery-read", "background"):
+                     "recovery-write", "recovery-cancel", "recovery-read", "background"):
             case = root / ("recovery" if mode.startswith("recovery-") else mode)
             case.mkdir(exist_ok=True)
             source = case / "mixed.pdf"
@@ -422,18 +423,17 @@ def check_physical_reader(binary, write_pdf, qpdf):
                            DPDF_SMOKE_PHYSICAL_EXPORT=str(output), DPDF_SMOKE_PLACEMENT_IMAGE=str(mark))
             if mode.startswith("recovery-"):
                 options["DPDF_SMOKE_RECOVERY"] = mode.removeprefix("recovery-")
-            if mode == "background":
+            if mode in ("background", "recovery-cancel"):
                 gate, ready, helper, other = (case / name for name in ("gate", "ready", "qpdf", "ordinary.pdf"))
-                gate.touch()
-                other.write_bytes(write_pdf([objects[0], objects[1], *[
-                    item.replace(b"/UserUnit 2 ", b"/UserUnit 1 ").replace(b"/UserUnit 0.5 ", b"/UserUnit 1 ")
-                    for item in objects[2:]
-                ]]))
+                if mode == "background":
+                    gate.touch()
+                other.write_bytes(make_pdf(50))
                 quote = lambda path: shlex.quote(str(path))
                 helper.write_text("\n".join((
                     "#!/bin/sh",
                     f"if [ -e {quote(gate)} ]; then",
-                    f"    echo \"$$\" > {quote(ready)}",
+                    f"    echo \"$$\" > {quote(ready.with_suffix('.tmp'))}",
+                    f"    /bin/mv {quote(ready.with_suffix('.tmp'))} {quote(ready)}",
                     f"    while [ -e {quote(gate)} ]; do /bin/sleep .05; done",
                     "fi",
                     f"exec {quote(qpdf)} \"$@\"",
@@ -447,12 +447,21 @@ def check_physical_reader(binary, write_pdf, qpdf):
             assert result.returncode == 0, (mode, result.stdout, result.stderr)
             expected = {"invalid-unit": "invalid dimensions retain reader frames",
                         "recovery-write": "custom-unit mark checkpoint committed",
+                        "recovery-cancel": "cancelled recovery reaps its helper and keeps the original checkpoint",
                         "recovery-read": "custom-unit recovery retains a mark beyond raw coordinate bounds"}
             assert expected.get(mode, "page units, Fit Page, Fit Width and 100% passed") in result.stdout
             if mode == "background":
                 assert "provisional reading, anchored reflow, restored search and closed-tab cancellation passed" in result.stdout
             assert source.read_bytes() == original
+            archives = list((case / "data" / "recovery").glob("*.draft"))
+            if mode == "recovery-write":
+                saved, = archives
+                checkpoint = (saved.name, saved.read_bytes())
+            if mode == "recovery-cancel":
+                saved, = archives
+                assert (saved.name, saved.read_bytes()) == checkpoint
             if mode == "recovery-read":
+                assert not archives
                 qcheck("--check", output)
                 previous = json.loads(qcheck("--json", "--json-stream-data=none", source))
                 saved = json.loads(qcheck("--json", "--json-stream-data=none", output))

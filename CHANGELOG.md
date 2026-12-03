@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m30 - 2026-12-03
+
+- Prepare mixed-unit draft geometry in the background. Cancel recovery from the File menu or wait for its helper to exit on Quit. A cancelled recovery leaves the checkpoint available for retry.
+
 ## 0.1.64-m29 - 2026-12-03
 
 - Cancel pending reviewed print preparation when its source tab closes. Keep an in-flight CUPS submission running and wait for its result on Quit.

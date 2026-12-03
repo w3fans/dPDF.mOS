@@ -15,6 +15,7 @@ enum ReaderPhysicalSmoke {
         case invalidUnit = "invalid-unit"
         case write = "recovery-write"
         case read = "recovery-read"
+        case cancelRecovery = "recovery-cancel"
         case background
     }
 
@@ -22,9 +23,13 @@ enum ReaderPhysicalSmoke {
 
     static func run(_ input: URL, mode rawMode: String, environment: [String: String]) throws {
         guard let mode = Mode(rawValue: rawMode) else {
-            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write, recovery-read or background.")
+            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write, recovery-read, recovery-cancel or background.")
         }
         let bytes = try Data(contentsOf: input)
+        if mode == .cancelRecovery {
+            try verifyRecoveryCancellation(input, bytes: bytes, environment: environment)
+            return
+        }
         let workspace = Workspace()
         NSApplication.shared.setActivationPolicy(.accessory)
         defer { workspace.window.orderOut(nil) }
@@ -45,6 +50,9 @@ enum ReaderPhysicalSmoke {
                 try ReaderUISmoke.require(retained.snapshot == bytes && marks.count == 1,
                                           "The checkpoint did not retain the physical fixture and mark.")
                 try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) { workspace.recoverDraft() }
+                try ReaderUISmoke.wait("the recovered physical draft") {
+                    workspace.active?.recoveryID == entry.id
+                }
             } else {
                 try ReaderUISmoke.require(try recovery.entries().isEmpty, "Physical recovery requires an empty draft store.")
                 workspace.openFiles([input])
@@ -97,6 +105,71 @@ enum ReaderPhysicalSmoke {
             print("physical: page units, Fit Page, Fit Width and 100% passed")
         }
         try ReaderUISmoke.require(try Data(contentsOf: input) == bytes, "The physical diagnostic changed the source PDF.")
+    }
+
+    private static func verifyRecoveryCancellation(_ input: URL, bytes: Data, environment: [String: String]) throws {
+        guard let dataPath = environment["DPDF_DATA_DIR"],
+              let gatePath = environment["DPDF_SMOKE_PHYSICAL_GATE"],
+              let readyPath = environment["DPDF_SMOKE_PHYSICAL_READY"],
+              let otherPath = environment["DPDF_SMOKE_PHYSICAL_OTHER"] else {
+            throw Failure(message: "Physical recovery cancellation needs checkpoint and helper fixtures.")
+        }
+        let files = FileManager.default
+        let gate = URL(fileURLWithPath: gatePath)
+        let ready = URL(fileURLWithPath: readyPath)
+        let recovery = try DraftRecovery(root: URL(fileURLWithPath: dataPath, isDirectory: true)
+            .appendingPathComponent("recovery", isDirectory: true))
+        let entries = try recovery.entries()
+        guard entries.count == 1, let entry = entries.first else { throw Failure(message: "The fixture checkpoint is missing.") }
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        NSApplication.shared.setActivationPolicy(.accessory)
+        workspace.openFiles([URL(fileURLWithPath: otherPath)])
+        defer {
+            workspace.window.orderOut(nil)
+            try? files.removeItem(at: gate)
+        }
+        guard let reader = workspace.active else { throw Failure(message: "The independent reader did not open.") }
+        let recover = NSMenuItem(title: "Recover PDF Draft", action: #selector(Workspace.recoverDraft), keyEquivalent: "")
+        for quitting in [false, true] {
+            try? files.removeItem(at: ready)
+            try Data().write(to: gate)
+            try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) { workspace.recoverDraft() }
+            var readyPID: Int32?
+            try ReaderUISmoke.wait("the gated recovery helper") {
+                readyPID = (try? String(contentsOf: ready, encoding: .utf8))
+                    .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                return readyPID != nil
+            }
+            guard let pid = readyPID, pid > 1, kill(pid, 0) == 0 else {
+                throw Failure(message: "The recovery helper did not start.")
+            }
+            let target = quitting ? 25 : 24
+            reader.go(to: target)
+            try ReaderUISmoke.wait("independent reading while draft recovery is pending") {
+                reader.pageNumber == target && workspace.active === reader &&
+                    reader.view.visiblePages.contains { reader.opened.document.index(for: $0) == target - 1 }
+            }
+            var reply: Bool?
+            if quitting {
+                try ReaderUISmoke.require(workspace.requestQuit { reply = $0 } == .terminateLater,
+                                          "Quit did not wait for recovery preparation.")
+            } else {
+                let cancel = NSMenuItem(title: "Cancel Draft Recovery", action: #selector(Workspace.cancelDraftRecovery), keyEquivalent: "")
+                try ReaderUISmoke.require(workspace.validateMenuItem(cancel), "The pending recovery could not be cancelled.")
+                workspace.cancelDraftRecovery()
+            }
+            try ReaderUISmoke.wait("recovery cancellation and helper exit") {
+                kill(pid, 0) != 0 && workspace.validateMenuItem(recover) && (!quitting || reply != nil)
+            }
+            try ReaderUISmoke.require(workspace.tabs.count == 1 && workspace.active === reader && (!quitting || reply == true),
+                                      "Cancelled recovery opened a tab or blocked Quit.")
+            let (retained, marks, _) = try recovery.load(entry.id)
+            try ReaderUISmoke.require(retained.snapshot == bytes && marks.count == 1,
+                                      "Cancelled recovery lost the captured PDF or stamp.")
+        }
+        try ReaderUISmoke.require(try Data(contentsOf: input) == bytes, "Cancelled recovery changed the source file.")
+        print("physical: cancelled recovery reaps its helper and keeps the original checkpoint")
     }
 
     private static func verifyBackgroundPreparation(_ tab: ReaderTab, input: URL, in workspace: Workspace,

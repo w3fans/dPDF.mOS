@@ -72,6 +72,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let file = submenu("File", in: menu)
         add("Open…", to: file, action: #selector(Workspace.openPanel), key: "o", target: workspace)
         add("Recover Draft…", to: file, action: #selector(Workspace.recoverDraft), target: workspace)
+        add("Cancel Draft Recovery", to: file, action: #selector(Workspace.cancelDraftRecovery), target: workspace)
         add("Export Review Copy…", to: file, action: #selector(Workspace.exportReviewCopy), target: workspace)
         add("Cancel Review or Mark Export", to: file, action: #selector(Workspace.cancelDraftExports), target: workspace)
         add("Share PDF…", to: file, action: #selector(Workspace.sharePDF), target: workspace)
