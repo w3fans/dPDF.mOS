@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m32 - 2026-12-03
+
+- Verify that review exports with signatures or stamps preserve the original image mask streams, including masks on scanned images inside nested PDF forms.
+
 ## 0.1.64-m31 - 2026-12-03
 
 - Retry stalled or failed mixed-unit page preparation from the View menu. Cancel older work and wait for pending page-size helpers to exit on Quit.

@@ -201,6 +201,12 @@ enum ReviewAssembly {
             }
             return dictionary
         }
+
+        func imageMask(_ value: Any?) -> Any? {
+            guard let reference = value as? String,
+                  let record = objects["obj:" + reference] as? [String: Any] else { return value }
+            return record["value"] ?? value
+        }
     }
 
     private struct StreamPair: Hashable {
@@ -245,7 +251,25 @@ enum ReviewAssembly {
             try execution?.checkPreparation()
             let before = try sourceResources.stream(pair.source)
             let after = try outputResources.stream(pair.output)
-            guard before["/Subtype"] as? String == after["/Subtype"] as? String else { throw failure }
+            let subtype = before["/Subtype"] as? String
+            guard subtype == after["/Subtype"] as? String else { throw failure }
+            if subtype == "/Image" {
+                for key in ["/SMask", "/Mask"] {
+                    switch (sourceResources.imageMask(before[key]), outputResources.imageMask(after[key])) {
+                    case (nil, nil), (is NSNull, is NSNull):
+                        break
+                    case (let original as String, let rewritten as String) where original == "/None" && rewritten == original:
+                        break
+                    case (let original as [Int], let rewritten as [Int]) where key == "/Mask" && original == rewritten:
+                        break
+                    case (let original as String, let rewritten as String)
+                        where original.hasSuffix(" R") && rewritten.hasSuffix(" R"):
+                        pending.append(StreamPair(source: original, output: rewritten))
+                    default:
+                        throw failure
+                    }
+                }
+            }
             try appendXObjects(sourceResources.xObjects(in: before["/Resources"]),
                                outputResources.xObjects(in: after["/Resources"]))
             pairs.insert(pair)

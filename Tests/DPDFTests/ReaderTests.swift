@@ -5203,6 +5203,19 @@ final class ReaderTests: XCTestCase {
         let innerReference = "\(highest + 1) 0 R"
         let outerReference = "\(highest + 2) 0 R"
         let contentReference = "\(highest + 3) 0 R"
+        let maskReference = "\(highest + 4) 0 R"
+        let scanReference = try XCTUnwrap((pageInfo["images"] as? [[String: Any]])?.first?["object"] as? String)
+        let scanKey = "obj:" + scanReference
+        var scanRecord = try XCTUnwrap(structure.objects[scanKey] as? [String: Any])
+        var scanStream = try XCTUnwrap(scanRecord["stream"] as? [String: Any])
+        var scanDictionary = try XCTUnwrap(scanStream["dict"] as? [String: Any])
+        XCTAssertEqual(scanDictionary["/Width"] as? Int, 120)
+        XCTAssertEqual(scanDictionary["/Height"] as? Int, 80)
+        scanDictionary["/SMask"] = maskReference
+        scanStream["dict"] = scanDictionary
+        scanRecord["stream"] = scanStream
+        var mask = Data("OriginalScanMask".utf8)
+        mask.append(Data(repeating: 255, count: 120 * 80 - mask.count))
         func stream(_ data: Data, dictionary: [String: Any]) -> [String: Any] {
             ["stream": ["dict": dictionary, "data": data.base64EncodedString()]]
         }
@@ -5219,9 +5232,15 @@ final class ReaderTests: XCTestCase {
             "obj:" + innerReference: form(inner, resources: originalResources),
             "obj:" + outerReference: form(Data("/Inner Do\n".utf8), resources: ["/XObject": ["/Inner": innerReference]]),
             "obj:" + contentReference: stream(Data("/Outer Do\n".utf8), dictionary: [:]),
+            scanKey: scanRecord,
+            "obj:" + maskReference: stream(mask, dictionary: [
+                "/Type": "/XObject", "/Subtype": "/Image", "/Width": 120, "/Height": 80,
+                "/ColorSpace": "/DeviceGray", "/BitsPerComponent": 8,
+            ]),
         ]
         let patch = directory.file("nested-scan.json")
-        try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]]).write(to: patch)
+        try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]],
+                                   options: .withoutEscapingSlashes).write(to: patch)
         try PageAssembly.run(tool, arguments: [flat.path, "--update-from-json=" + patch.path,
                                                "--stream-data=preserve", input.path])
         let sourceBytes = try Data(contentsOf: input)
@@ -5232,6 +5251,7 @@ final class ReaderTests: XCTestCase {
         let rewriteLog = directory.file("rewrites.log")
         let recompress = directory.file("recompress")
         let changeForm = directory.file("change-form")
+        let changeMask = directory.file("change-mask")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -5248,6 +5268,10 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changeForm.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/OriginalScanForm/ModifiedScanForm/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeMask.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/OriginalScanMask/ModifiedScanMask/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -5279,6 +5303,17 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: output), previousCopy)
         try FileManager.default.removeItem(at: changeForm)
+        try Data().write(to: changeMask)
+        do {
+            try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
+            XCTFail("Published a copy with a changed scan mask")
+            return
+        } catch ReviewError.verificationFailed(.pageStreams) {
+            XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        }
+        XCTAssertEqual(tab.marks.count, 2)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
+        try FileManager.default.removeItem(at: changeMask)
         try Data().write(to: recompress)
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
             guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -5338,6 +5373,7 @@ final class ReaderTests: XCTestCase {
             let bytes = try Data(contentsOf: copy)
             XCTAssertNotNil(bytes.range(of: jpeg))
             XCTAssertNotNil(bytes.range(of: inner))
+            XCTAssertNotNil(bytes.range(of: mask))
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)
