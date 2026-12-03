@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m48 - 2026-12-03
+
+- Switch to the existing tab when opening a PDF again through the picker, Finder, command line, or drop. File → Open PDF in New Tab opens a separate view.
+
 ## 0.1.64-m47 - 2026-12-03
 
 - Retarget inline and indirect internal links when replacing a page. Refuse invalid Boolean bookmark coordinates before touching the destination.

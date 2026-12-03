@@ -70,7 +70,7 @@ enum ReaderPhysicalSmoke {
         }
         workspace.show()
         if mode == .background || mode == .retry {
-            try verifyBackgroundPreparation(tab, input: input, in: workspace, environment: environment, retry: mode == .retry)
+            try verifyBackgroundPreparation(tab, in: workspace, environment: environment, retry: mode == .retry)
         } else {
             try ReaderUISmoke.wait("mixed page preparation") { tab.presentationExecution == nil }
         }
@@ -173,7 +173,7 @@ enum ReaderPhysicalSmoke {
         print("physical: cancelled recovery reaps its helper and keeps the original checkpoint")
     }
 
-    private static func verifyBackgroundPreparation(_ tab: ReaderTab, input: URL, in workspace: Workspace,
+    private static func verifyBackgroundPreparation(_ tab: ReaderTab, in workspace: Workspace,
                                                     environment: [String: String], retry: Bool) throws {
         guard let gatePath = environment["DPDF_SMOKE_PHYSICAL_GATE"],
               let readyPath = environment["DPDF_SMOKE_PHYSICAL_READY"],
@@ -234,7 +234,7 @@ enum ReaderPhysicalSmoke {
 
         try files.removeItem(at: ready)
         try Data().write(to: gate)
-        workspace.openFiles([input])
+        workspace.openInNewTab()
         guard let background = workspace.active, background !== tab else {
             throw Failure(message: "The second mixed-unit tab did not open.")
         }

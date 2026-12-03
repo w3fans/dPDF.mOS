@@ -89,14 +89,14 @@ enum ReaderReviewedPrintSmoke {
             print(submitted ? "helper: tab close and Quit preserved an in-flight CUPS submission"
                             : "helper: owned reviewed print preparation stayed pending until normal shutdown")
         } else {
-            workspace.openFiles([input])
+            workspace.openInNewTab()
             guard let unrelated = workspace.active, unrelated !== tab else {
                 throw Failure(message: "The second tab did not open while preparing a review print.")
             }
             workspace.close(unrelated)
             try ReaderUISmoke.require(workspace.active === tab && kill(pid, 0) == 0,
                                       "Closing another tab cancelled the print.")
-            workspace.openFiles([input])
+            workspace.openInNewTab()
             guard let surviving = workspace.active, surviving !== tab else {
                 throw Failure(message: "The surviving reader tab did not open.")
             }

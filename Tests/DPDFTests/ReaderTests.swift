@@ -610,6 +610,14 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(workspace.active === originalTab)
         XCTAssertEqual(originalTab.pageNumber, 2)
         XCTAssertEqual(workspace.tabs.count, 2)
+
+        // The picker and system opens share the workspace queue with drag and drop.
+        originalTab.setZoom(1.37)
+        workspace.openFiles([second, alias, first])
+        XCTAssertTrue(workspace.active === originalTab)
+        XCTAssertEqual(originalTab.pageNumber, 2)
+        XCTAssertEqual(originalTab.zoomFactor, 1.37, accuracy: 0.001)
+        XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertEqual(try Data(contentsOf: first), firstBytes)
         XCTAssertEqual(try Data(contentsOf: second), secondBytes)
     }
@@ -1907,10 +1915,16 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("source.pdf")
         try fixture(pages: 2).write(to: input)
         let workspace = Workspace(preferences: defaults)
-        workspace.openFiles([input, input])
+        workspace.openFiles([input])
         defer { workspace.window.orderOut(nil) }
         let first = try XCTUnwrap(workspace.tabs.first)
+        let newTab = NSMenuItem(title: "Open PDF in New Tab", action: #selector(Workspace.openInNewTab), keyEquivalent: "")
+        XCTAssertTrue(workspace.validateMenuItem(newTab))
+        workspace.openInNewTab()
         let current = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(workspace.tabs.count, 2)
+        XCTAssertFalse(current === first)
+        XCTAssertEqual(current.opened.url, first.opened.url)
         workspace.setReadingLayout(.twoUp)
         XCTAssertEqual(first.view.displayMode, .singlePageContinuous)
         XCTAssertEqual(current.view.displayMode, .twoUp)

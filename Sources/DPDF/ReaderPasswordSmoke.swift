@@ -57,7 +57,7 @@ enum ReaderPasswordSmoke {
                     guard let field = dialog.password else { return false }
                     dialog.enter(wrong, into: field)
                     if let second {
-                        workspace.openFiles([second.url])
+                        workspace.openFiles([source.url, second.url, second.url])
                         try ReaderUISmoke.require(dialog.entered(in: field) == wrong && workspace.tabs.isEmpty
                                                   && NSApp.modalWindow === dialog.window,
                                                   "A queued document interrupted the active password entry.")

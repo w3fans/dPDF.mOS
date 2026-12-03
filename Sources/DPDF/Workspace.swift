@@ -121,6 +121,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var copyExports: [ObjectIdentifier: CopyExport] = [:]
     private var helperQuitReply: ((Bool) -> Void)?
     private var pendingFiles: [(url: URL, reuseTabPath: String?)] = []
+    private var openingFilePath: String?
     private var openingFiles = false
 
     override convenience init() { self.init(preferences: nil) }
@@ -252,7 +253,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         configureStatusBar()
 
         empty.registerForDraggedTypes([.fileURL])
-        empty.didDropFiles = { [weak self] in self?.openDroppedFiles($0) }
+        empty.didDropFiles = { [weak self] in self?.openFiles($0) }
         let title = NSTextField(labelWithString: "Open a PDF")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
         let hint = NSTextField(labelWithString: "Drop a PDF here or choose a file.")
@@ -396,26 +397,30 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func openFiles(_ urls: [URL]) {
-        enqueueFiles(urls.map { ($0, nil) })
+        enqueueFiles(urls, reusingExistingTabs: true)
     }
 
-    private func openDroppedFiles(_ urls: [URL]) {
-        var seen: Set<String> = []
-        let files = urls.compactMap { url -> (URL, String?)? in
-            let path = (try? url.pdfCanonicalURL().path) ?? url.standardizedFileURL.path
-            return seen.insert(path).inserted ? (url, path) : nil
+    @objc func openInNewTab() {
+        guard !modalInProgress, !openingFiles, let url = active?.opened.url else { return }
+        enqueueFiles([url], reusingExistingTabs: false)
+    }
+
+    private func enqueueFiles(_ urls: [URL], reusingExistingTabs: Bool) {
+        var queued = Set(pendingFiles.compactMap(\.reuseTabPath))
+        if let openingFilePath { queued.insert(openingFilePath) }
+        for url in urls {
+            let path = reusingExistingTabs ? ((try? url.pdfCanonicalURL().path) ?? url.standardizedFileURL.path) : nil
+            if let path, !queued.insert(path).inserted { continue }
+            pendingFiles.append((url, path))
         }
-        enqueueFiles(files)
-    }
-
-    private func enqueueFiles(_ files: [(url: URL, reuseTabPath: String?)]) {
-        pendingFiles.append(contentsOf: files)
-        show()
         guard !openingFiles else { return }
         openingFiles = true
         defer { openingFiles = false }
+        show()
         while !pendingFiles.isEmpty {
             let (url, reuseTabPath) = pendingFiles.removeFirst()
+            openingFilePath = reuseTabPath
+            defer { openingFilePath = nil }
             if let reuseTabPath, let tab = tabs.first(where: { $0.opened.source.openedURL.path == reuseTabPath }) {
                 select(tab)
                 continue
@@ -462,7 +467,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             refreshFind()
         }
         tab.view.registerForDraggedTypes([.fileURL])
-        tab.view.didDropFiles = { [weak self] in self?.openDroppedFiles($0) }
+        tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
         tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
         tab.view.didScrollViewport = { [weak self] in self?.scheduleHighlightUpdate() }
         tab.view.didSelectDraft = { [weak self, weak tab] in
@@ -2296,6 +2301,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(cancelDraftRecovery): return recoveryExecution.map { !$0.wasCancelled } == true
         case #selector(deleteRecoveryDrafts): return !modalInProgress && recoveryExecution == nil
         case #selector(openPanel): return true
+        case #selector(openInNewTab): return !modalInProgress && !openingFiles && active != nil
         case #selector(marksStudio): return !modalInProgress && activeSaves == 0
         case #selector(closeDocument): return !modalInProgress
         case #selector(cancelPageExport), #selector(cancelDraftExports):
