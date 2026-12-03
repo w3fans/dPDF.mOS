@@ -105,6 +105,9 @@ review updates and original-stream verification. File → Cancel Review or Mark
 Export keeps pending marks and remarks recoverable and lets the user retry.
 Closing a tab cancels its export after the existing draft discard confirmation.
 Quit waits for cancellation before presenting the draft discard confirmation.
+A stalled PrintCore discovery fixture checks that Quick Print preserves reader
+navigation and native printer IDs. Closing the source tab or quitting cancels
+its helper before the printer picker can appear.
 Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a

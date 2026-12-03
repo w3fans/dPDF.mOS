@@ -26,6 +26,7 @@ enum ReaderUISmoke {
             if ReaderDraftExportSmoke.modes.contains(helper) {
                 supported.formUnion(["DPDF_SMOKE_PLACEMENT_IMAGE", "DPDF_SMOKE_PASSWORD_VALUE"])
             }
+            if helper == "print-discovery" { supported.insert(ReaderPrinterDiscoverySmoke.executableOption) }
         }
         let unknown = modes.subtracting(supported)
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
@@ -35,7 +36,9 @@ enum ReaderUISmoke {
                      password != nil || physical == nil && recovery != nil || review != nil].filter { $0 }.count <= 1,
                     "Choose one macOS smoke mode at a time.")
         if let helper {
-            if ReaderDraftExportSmoke.modes.contains(helper) {
+            if helper == "print-discovery" {
+                try ReaderPrinterDiscoverySmoke.run(input, environment: environment)
+            } else if ReaderDraftExportSmoke.modes.contains(helper) {
                 try ReaderDraftExportSmoke.run(input, mode: helper, environment: environment)
             } else {
                 try ReaderPageExportSmoke.run(input, mode: helper, environment: environment)
@@ -348,7 +351,7 @@ enum ReaderUISmoke {
         var responses = 0
         var submitted = false
         var issue: String?
-        workspace.choosePrintSettings(quick: false, presentSettings: { settings in
+        workspace.choosePrintSettings(presentSettings: { settings in
             let step = responses
             responses += 1
             if step > 0, settings.informativeText != PrintError.invalidRange(count).localizedDescription {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m28 - 2026-12-03
+
+- Discover Quick Print queues without blocking the PDF reader. Keep the printer choice tied to its source tab and stop discovery when that tab closes or the app quits.
+
 ## 0.1.64-m27 - 2026-12-03
 
 - Recalculate page fit when legacy scrollbars change the clipped viewport. Check both scrollbar styles when opening and recovering mixed-unit PDFs.

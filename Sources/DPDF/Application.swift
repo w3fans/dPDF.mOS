@@ -3,6 +3,14 @@ import AppKit
 @main
 enum DPDFApplication {
     static func main() {
+        if Array(CommandLine.arguments.dropFirst()) == [PrintQueueDiscovery.command] {
+            do {
+                try PrintQueueDiscovery.report()
+                exit(0)
+            } catch {
+                exit(1)
+            }
+        }
         if let status = ReaderCommand.runIfRequested(Array(CommandLine.arguments.dropFirst())) { exit(status) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)

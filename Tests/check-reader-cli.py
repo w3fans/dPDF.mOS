@@ -68,6 +68,7 @@ def main():
     check_marks(binary)
     check_mark_studio(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
+    check_printer_discovery(binary, make_pdf)
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
         check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
@@ -513,7 +514,9 @@ def check_export_cancellation(binary, make_pdf, qpdf):
                 "           or stage == 'review' and any(a.startswith('--update-from-json=') for a in args)\n"
                 "           or stage == 'decrypt' and '--decrypt' in args)\n"
                 "if arm.is_file() and blocked:\n"
-                "    ready.write_text(str(os.getpid()))\n"
+                "    writing = ready.with_suffix('.tmp')\n"
+                "    writing.write_text(str(os.getpid()))\n"
+                "    writing.replace(ready)\n"
                 "    while arm.is_file(): time.sleep(.025)\n"
                 f"os.execv({str(qpdf)!r}, [{str(qpdf)!r}, *args])\n"
             )
@@ -555,6 +558,40 @@ def check_export_cancellation(binary, make_pdf, qpdf):
             assert not list(scratch.glob("dpdf-assembly-*")) and not list(scratch.glob("dpdf-review-*"))
     print("PASS: native page exports cancel during assembly, metadata and unit restoration, and retry cleanly")
     print("PASS: native signature and review exports cancel reliably and preserve draft checkpoints through retry")
+
+
+def check_printer_discovery(binary, make_pdf):
+    observed = json.loads(subprocess.check_output([binary, "--printer-discovery"], timeout=12))
+    assert all(queue["id"] and queue["displayName"] for queue in observed["queues"])
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-printer-discovery-") as directory:
+        root = Path(directory)
+        source, arm, ready, helper, driver = (root / name for name in ("source.pdf", "gate", "ready", "helper", "fixture.py"))
+        original = make_pdf(50, cropped=True)
+        source.write_bytes(original)
+        queues = [{"id": name, "displayName": "Fixture printer"} for name in ("dpdf-fixture-a", "dpdf-fixture-b")]
+        response = json.dumps({"queues": queues, "defaultID": "dpdf-fixture-b"})
+        driver.write_text(
+            "import os, sys, time\nfrom pathlib import Path\n"
+            "assert sys.argv[1:] == ['--printer-discovery']\n"
+            f"arm, ready = Path({str(arm)!r}), Path({str(ready)!r})\n"
+            "ready.write_text(str(os.getpid()))\n"
+            "while arm.is_file(): time.sleep(.025)\n"
+            f"print({response!r})\n"
+        )
+        helper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} \"$@\"\n")
+        helper.chmod(0o700)
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        env = dict(base, DPDF_SMOKE_HELPER="print-discovery", DPDF_SMOKE_HELPER_READY=str(ready),
+                   DPDF_SMOKE_HELPER_ARM=str(arm), DPDF_SMOKE_PRINTER_HELPER=str(helper))
+        try:
+            result = subprocess.run([binary, "--smoke-ui", source], env=env, text=True, capture_output=True, timeout=30)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+        finally:
+            arm.unlink(missing_ok=True)
+        assert result.stdout.count("rendered page 25 while printer discovery remained stalled") == 3
+        assert "owned printer discovery stayed pending until normal shutdown" in result.stdout
+        assert source.read_bytes() == original
+    print("PASS: native Quick Print discovery preserves navigation, selected queue IDs, tab close and Quit")
 
 
 def check_about(binary):

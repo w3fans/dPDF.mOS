@@ -477,7 +477,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertGreaterThan(tab.view.scaleFactor, fitted)
         let rotatedPage = try XCTUnwrap(tab.view.currentPage)
         let displayWidth = tab.view.convert(rotatedPage.bounds(for: .cropBox), from: rotatedPage).width
-        XCTAssertEqual(displayWidth, tab.view.bounds.width - 24, accuracy: 0.5)
+        XCTAssertEqual(displayWidth, tab.view.readingViewport.width - 24, accuracy: 0.5)
 
         workspace.close(workspace.tabs[1])
         XCTAssertTrue(workspace.active === tab)

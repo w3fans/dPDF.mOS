@@ -59,7 +59,7 @@ enum PDFPageSelection {
     }
 }
 
-struct PrintQueue: Equatable {
+struct PrintQueue: Codable, Equatable, Sendable {
     let id: String
     let displayName: String
 
