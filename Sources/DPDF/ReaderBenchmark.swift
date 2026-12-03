@@ -62,9 +62,8 @@ enum ReaderBenchmark {
     static func measure(_ file: URL, compareEager: Bool,
                         render: (PDFPage, Int) throws -> CGContext) throws -> [String: Any] {
         let start = DispatchTime.now()
-        let handle = try FileHandle(forReadingFrom: file)
+        let (handle, source) = try PDFSource.openRegularInput(file)
         defer { try? handle.close() }
-        let source = try PDFSource(url: file, descriptor: handle.fileDescriptor)
         let bytes = try handle.readToEnd() ?? Data()
         let read = DispatchTime.now()
         let opened = try OpenedPDF(url: file, snapshot: bytes, source: source)
@@ -75,7 +74,7 @@ enum ReaderBenchmark {
         let loaded = DispatchTime.now()
         let geometry = try quartzGeometry(quartz)
         guard geometry.count == document.pageCount else { throw PDFError.invalidDocument }
-        let bookmarks = bookmarkCount(document.outlineRoot)
+        let bookmarks = ReaderBookmark.roots(in: document).reduce(0) { $0 + $1.destinationCount }
         let described = DispatchTime.now()
         var cache = FrameCache()
         let first = FrameKey(page: 0, width: 1000)
@@ -144,15 +143,4 @@ enum ReaderBenchmark {
                 "mismatches": mismatches]
     }
 
-    private static func bookmarkCount(_ root: PDFOutline?) -> Int {
-        guard let root else { return 0 }
-        var pending = [root]
-        var visited: [ObjectIdentifier: PDFOutline] = [:]
-        while let outline = pending.popLast() {
-            if visited.updateValue(outline, forKey: ObjectIdentifier(outline)) == nil {
-                pending.append(contentsOf: (0..<outline.numberOfChildren).compactMap(outline.child(at:)))
-            }
-        }
-        return max(0, visited.count - 1)
-    }
 }

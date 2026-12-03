@@ -25,6 +25,20 @@ def rotate(rect, degrees):
     return rect
 
 
+def bookmark_fixture():
+    return sample.write_pdf([
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>",
+        b"<< /Type /Pages /Count 2 /Kids [4 0 R 5 0 R] >>",
+        b"<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+        b"<< /Title (First page) /Parent 3 0 R /Next 7 0 R /Dest [4 0 R /Fit] >>",
+        b"<< /Title (Before document) /Parent 3 0 R /Prev 6 0 R /Next 8 0 R /Dest [-2 /Fit] >>",
+        b"<< /Title (Past document) /Parent 3 0 R /Prev 7 0 R /Next 9 0 R /Dest [99 /Fit] >>",
+        b"<< /Title (Second page) /Parent 3 0 R /Prev 8 0 R /Dest [5 0 R /Fit] >>",
+    ])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/dpdf"))
@@ -86,6 +100,14 @@ def main():
             assert result.returncode != 0, rect
         print('PASS: malformed, empty and out-of-page selection rectangles rejected')
 
+        outline = folder / "broken-bookmarks.pdf"
+        outline.write_bytes(bookmark_fixture())
+        result = subprocess.run([binary, "--benchmark-reader", str(outline)], env=env,
+                                capture_output=True, check=True, timeout=30)
+        metadata = json.loads(result.stdout)
+        assert metadata["pages"] == metadata["bookmarks"] == 2, metadata
+        print("PASS: reader keeps valid bookmarks and skips destinations outside the document")
+
         many = folder / "many-matches.pdf"
         # Ten visible markers per page put the final occurrence exactly at the cap.
         many.write_bytes(sample.make_pdf(1000, title=" ".join(["Q"] * 10)))
@@ -102,6 +124,22 @@ def main():
                                     text=True, capture_output=True, timeout=30)
             assert result.returncode != 0, path
         print("PASS: malformed and missing PDFs fail without a successful result")
+
+        nonregular = [folder / "directory.pdf"]
+        nonregular[0].mkdir()
+        if hasattr(os, "mkfifo"):
+            pipe = folder / "pipe.pdf"
+            os.mkfifo(pipe)
+            nonregular.append(pipe)
+            alias = folder / "linked.pdf"
+            alias.symlink_to(plain)
+            subprocess.run([binary, "--benchmark-reader", str(alias)], env=env,
+                           capture_output=True, check=True, timeout=30)
+        for path in nonregular:
+            result = subprocess.run([binary, "--benchmark-reader", str(path)], env=env,
+                                    capture_output=True, timeout=5)
+            assert result.returncode != 0 and b"PDF input must be a regular file" in result.stderr, result
+        print("PASS: reader snapshots reject non-regular inputs without waiting for a pipe writer")
 
 
 if __name__ == "__main__":

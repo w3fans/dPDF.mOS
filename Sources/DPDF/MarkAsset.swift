@@ -99,8 +99,16 @@ struct MarkAsset: Codable {
             && (0.1...300).contains(preferredWidthMM) && (0.1...300).contains(preferredHeightMM)
     }
 
+    static func defaultWidthMM(heightPerWidth: Double) -> Double {
+        min(45, 100 / heightPerWidth)
+    }
+
+    static func supportsSize(width: Double, height: Double) -> Bool {
+        (0.1...300).contains(width) && (0.1...300).contains(height)
+    }
+
     mutating func setSize(width: Double, height: Double, locked: Bool) throws {
-        guard (0.1...300).contains(width), (0.1...300).contains(height) else { throw MarkLibraryError.invalidSize }
+        guard Self.supportsSize(width: width, height: height) else { throw MarkLibraryError.invalidSize }
         let ratio = Double(pixels[0]) / Double(pixels[1])
         guard !locked || abs(width / height / ratio - 1) <= 0.01 else { throw MarkLibraryError.invalidAspect }
         preferredWidthMM = width

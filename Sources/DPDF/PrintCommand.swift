@@ -17,9 +17,8 @@ enum PrintCommand {
             throw Failure(message: "Print scaling must be fit or actual.")
         }
 
-        let sourceHandle = try FileHandle(forReadingFrom: file)
+        let (sourceHandle, source) = try PDFSource.openRegularInput(file)
         defer { try? sourceHandle.close() }
-        let source = try PDFSource(url: file, descriptor: sourceHandle.fileDescriptor)
         let bytes = try readPDF(from: diagnostic ? sourceHandle : .standardInput)
         let opened = try OpenedPDF(url: file, snapshot: bytes, source: source)
         guard !opened.document.isLocked else { throw PrintError.restricted }
@@ -33,6 +32,7 @@ enum PrintCommand {
         default: selection = .ranges(range)
         }
         let pages = try selection.indices(count: count)
+        let detailedReceipt = diagnostic || ProcessInfo.processInfo.environment["DPDF_NATIVE_PRINT_RECEIPT"] != "summary"
         let info = NSPrintInfo(dictionary: [:])
         let destination = diagnostic ? URL(fileURLWithPath: arguments[1]) : nil
         let paths = !diagnostic && arguments.count == 6 ? URL(fileURLWithPath: arguments[5]) : nil
@@ -66,14 +66,14 @@ enum PrintCommand {
         }
         let printJob = try NativePrint(prepared: prepared, info: info, showsProgress: !diagnostic)
         guard diagnostic || printJob.chooseDestination() else {
-            try report(.cancelled, pages: pages)
+            try writeReceipt(receipt(for: .cancelled, pages: pages, detailed: detailedReceipt))
             return
         }
         do {
             let outcome = try printJob.run(protecting: [source] + (manifestSource.map { [$0] } ?? []),
                                            checkingNewSources: { try protectedSources(paths) },
                                            expectedOutputPages: diagnostic ? pages.count : nil) { destination }
-            try report(outcome, pages: pages)
+            try writeReceipt(receipt(for: outcome, pages: pages, detailed: detailedReceipt))
         } catch PDFError.protectedSource where !diagnostic {
             try writeReceipt(["status": "rejected", "message": PDFError.protectedSource.localizedDescription])
         }
@@ -90,16 +90,15 @@ enum PrintCommand {
     }
 
     private static func fileSource(_ url: URL) throws -> PDFSource {
-        let handle = try FileHandle(forReadingFrom: url)
+        let (handle, source) = try PDFSource.openRegularInput(url)
         defer { try? handle.close() }
-        return try PDFSource(url: url, descriptor: handle.fileDescriptor)
+        return source
     }
 
     private static func protectedSources(_ manifest: URL?) throws -> [PDFSource] {
         guard let manifest else { return [] }
-        let handle = try FileHandle(forReadingFrom: manifest)
+        let (handle, source) = try PDFSource.openRegularInput(manifest)
         defer { try? handle.close() }
-        let source = try PDFSource(url: manifest, descriptor: handle.fileDescriptor)
         let limit = 1024 * 1024
         guard let data = try handle.read(upToCount: limit + 1), data.count <= limit else {
             throw Failure(message: "Could not read the protected print paths.")
@@ -108,14 +107,22 @@ enum PrintCommand {
         return try [source] + paths.map { try fileSource(URL(fileURLWithPath: $0)) }
     }
 
-    private static func report(_ outcome: NativePrint.Outcome, pages: IndexSet) throws {
+    static func receipt(for outcome: NativePrint.Outcome, pages: IndexSet, detailed: Bool) -> [String: Any] {
         switch outcome {
         case .completed(let printer):
-            try writeReceipt(["status": "submitted", "pages_drawn": Array(pages),
-                              "remember_printer": printer as Any? ?? NSNull(), "engine": "appkit"])
+            var receipt: [String: Any] = ["status": "submitted", "remember_printer": printer as Any? ?? NSNull()]
+            if detailed {
+                receipt["pages_drawn"] = Array(pages)
+                receipt["engine"] = "appkit"
+            }
+            return receipt
         case .cancelled:
-            try writeReceipt(["status": "cancelled", "pages_drawn": [],
-                              "remember_printer": NSNull(), "engine": "appkit"])
+            var receipt: [String: Any] = ["status": "cancelled", "remember_printer": NSNull()]
+            if detailed {
+                receipt["pages_drawn"] = [Int]()
+                receipt["engine"] = "appkit"
+            }
+            return receipt
         }
     }
 

@@ -38,6 +38,35 @@ def verify_form_reference(path):
     assert sum(max(pixel) < 80 for pixel in pixels) > 500, "Form value absent"
 
 
+def verify_device_rotation(binary, fixture, root):
+    width, height = 144, 96
+
+    def frame(w, h, turn):
+        output = root / f"rotation-{turn}.ppm"
+        subprocess.run([binary, "--check-render-tiles", fixture, "1", str(w), str(h), str(turn), output],
+                       capture_output=True, check=True, timeout=30)
+        magic, size, maximum, rgb = output.read_bytes().split(b"\n", 3)
+        assert (magic, size, maximum) == (b"P6", f"{w} {h}".encode(), b"255")
+        return rgb
+
+    original = frame(width, height, 0)
+    assert len(set(original)) > 1, "Rotation fixture must paint visible marks"
+    for turn in (1, 2, 3):
+        w, h = (height, width) if turn % 2 else (width, height)
+        source_coordinates = (
+            lambda x, y: (y, height - 1 - x),
+            lambda x, y: (width - 1 - x, height - 1 - y),
+            lambda x, y: (width - 1 - y, x),
+        )[turn - 1]
+        expected = bytearray()
+        for y in range(h):
+            for x in range(w):
+                sx, sy = source_coordinates(x, y)
+                offset = 3 * (sy * width + sx)
+                expected.extend(original[offset:offset + 3])
+        assert frame(w, h, turn) == expected, f"Incorrect device rotation {turn}"
+
+
 def verify_comparison(name, turn, result, comparison):
     changed = comparison["changed_pixels"]
     controls = comparison["native_origin_controls"]
@@ -99,6 +128,7 @@ def main():
                     verify_comparison(name, turn, result, comparison)
                     if reference is not None:
                         verify_form_reference(reference)
+                        verify_device_rotation(binary, path, root)
                     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, "Raster check changed its input"
                     case["status"] = "passed"
 

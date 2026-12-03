@@ -2,9 +2,8 @@ import Darwin
 import PDFKit
 
 enum ReaderTileCheck {
-    // Keep a sampling margin for Quartz's JPEG interpolation at enlarged scales.
-    private static let overlap = 16
-    private static let edge = 512 - 2 * overlap
+    // Keep a sampling margin for Quartz's image interpolation.
+    private static let overlap = 64
 
     enum Failure: LocalizedError {
         case budget, mismatch
@@ -89,6 +88,11 @@ enum ReaderTileCheck {
         if let output { try PDFSource.check(output, against: sources) }
         let canvas = ReaderRaster.Region(x: 0, y: 0, width: width, height: height)
         let full = try ReaderRaster.render(page, width: width, height: height, turn: turn, region: canvas)
+        // A turned tile briefly holds the sampled raster and its rotated copy.
+        // Both must fit within the existing 512 × 512 RGBA tile budget.
+        let buffers = turn == 0 ? 1 : 2
+        let tileSide = turn == 0 ? 512 : 360
+        let edge = tileSide - 2 * overlap
         var tiles = 0
         var peakBytes = 0
         var comparison = Comparison()
@@ -102,7 +106,7 @@ enum ReaderTileCheck {
                 let raster = try ReaderRaster.render(page, width: width, height: height, turn: turn, region: tile)
                 try comparison.record(full: full, raster: raster, region: tile, core: core)
                 tiles += 1
-                peakBytes = max(peakBytes, raster.bytesPerRow * raster.height)
+                peakBytes = max(peakBytes, raster.bytesPerRow * raster.height * buffers)
             }
         }
         var controls: [[String: Any]] = []

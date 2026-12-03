@@ -248,6 +248,7 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
     private let opacity = NSTextField()
     private lazy var lock = NSButton(checkboxWithTitle: "Lock Aspect Ratio", target: self, action: #selector(syncHeight))
     private var ratio: Double
+    private var defaultWidthText: String?
 
     init(saved: SavedMark?, image: CGImage) {
         ratio = Double(image.height) / Double(image.width)
@@ -272,17 +273,26 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
         name.stringValue = saved?.name ?? ""
         notes.stringValue = saved?.notes ?? ""
         kind.selectItem(withTitle: saved?.kind ?? "Signature")
-        width.stringValue = String(saved?.widthMM ?? 40)
+        defaultWidthText = saved == nil ? String(MarkAsset.defaultWidthMM(heightPerWidth: ratio)) : nil
+        width.stringValue = saved.map { String($0.widthMM) } ?? defaultWidthText ?? ""
         height.stringValue = saved?.heightMM.map { String($0) } ?? ""
         opacity.stringValue = String((saved?.opacity ?? 1) * 100)
         lock.state = saved?.heightMM == nil ? .on : .off
         syncHeight()
     }
 
-    func controlTextDidChange(_ notification: Notification) { syncHeight() }
+    func controlTextDidChange(_ notification: Notification) {
+        defaultWidthText = nil
+        syncHeight()
+    }
 
     func setPreview(_ image: CGImage) {
         ratio = Double(image.height) / Double(image.width)
+        if width.stringValue == defaultWidthText {
+            let value = String(MarkAsset.defaultWidthMM(heightPerWidth: ratio))
+            defaultWidthText = value
+            width.stringValue = value
+        }
         syncHeight()
     }
 
@@ -298,6 +308,7 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
               (0...100).contains(opacity), let label = kind.titleOfSelectedItem else { return nil }
         let independentHeight = lock.state == .off ? number(height) : nil
         if lock.state == .off, !(independentHeight.map { $0 > 0 } ?? false) { return nil }
+        guard (independentHeight ?? width * ratio).isFinite else { return nil }
         return PDFMark(image: image, label: label, widthMM: width, heightMM: independentHeight,
                        opacity: opacity / 100, center: CGPoint(x: 0.5, y: 0.5))
     }

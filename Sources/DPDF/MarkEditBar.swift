@@ -170,8 +170,18 @@ final class MarkEditBar: NSStackView, NSTextFieldDelegate {
                 return
             }
             if locked {
+                let usesSharedLimits = MarkAsset.supportsSize(width: mark.sizeMM.width, height: mark.sizeMM.height)
+                guard !usesSharedLimits || MarkAsset.supportsSize(width: w, height: h) else {
+                    showError(MarkLibraryError.invalidSize.localizedDescription)
+                    return
+                }
                 let ratio = mark.sizeMM.height / mark.sizeMM.width
                 if lastDimension === height { w = h / ratio } else { h = w * ratio }
+                guard w.isFinite, h.isFinite, w > 0, h > 0,
+                      !usesSharedLimits || MarkAsset.supportsSize(width: w, height: h) else {
+                    showError(MarkLibraryError.invalidSize.localizedDescription)
+                    return
+                }
             }
             size = CGSize(width: w, height: h)
         }

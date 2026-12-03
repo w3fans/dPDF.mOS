@@ -132,6 +132,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var helperQuitReply: ((Bool) -> Void)?
     private struct OpenRequest {
         let id = UUID()
+        let execution = PrintExecution()
         let url: URL
         let reuseTabPath: String?
         let reservation: PDFSource?
@@ -140,6 +141,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var openingFile: OpenRequest?
     private var deferredOpenResult: Result<OpenedPDF, Error>?
     private let readPDF: (URL) throws -> OpenedPDF
+    private let prepareSavedReview: (PDFDocument, PrintExecution) -> Result<ReviewRevisions, Error>?
     var openingFiles: Bool { openingFile != nil || !pendingFiles.isEmpty }
     var protectedReaderSources: [PDFSource] {
         tabs.map { $0.opened.source } + pendingFiles.compactMap(\.reservation) + [openingFile?.reservation].compactMap { $0 }
@@ -147,9 +149,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     override convenience init() { self.init(preferences: nil) }
 
-    init(preferences: UserDefaults?, readPDF: @escaping (URL) throws -> OpenedPDF = { try OpenedPDF(url: $0) }) {
+    init(preferences: UserDefaults?, readPDF: @escaping (URL) throws -> OpenedPDF = { try OpenedPDF(url: $0) },
+         prepareSavedReview: @escaping (PDFDocument, PrintExecution) -> Result<ReviewRevisions, Error>? = {
+             ReviewRevisions.prepareSaved(in: $0, execution: $1)
+         }) {
         self.preferences = preferences
         self.readPDF = readPDF
+        self.prepareSavedReview = prepareSavedReview
         super.init()
         if let preferences {
             sidebarVisible = preferences.object(forKey: "ReaderSidebarVisible") as? Bool ?? true
@@ -452,8 +458,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             openingFile = request
             refreshReaderStatus()
-            DispatchQueue.global(qos: .userInitiated).async { [readPDF, weak self] in
-                let result = Result { try readPDF(request.url) }
+            DispatchQueue.global(qos: .userInitiated).async { [readPDF, prepareSavedReview, weak self] in
+                let result = Result {
+                    let opened = try readPDF(request.url)
+                    try request.execution.checkPreparation()
+                    opened.preparedSavedReview = prepareSavedReview(opened.document, request.execution)
+                    try request.execution.checkPreparation()
+                    return opened
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.openingFile?.id == request.id else { return }
                     if self.helperQuitReply != nil {
@@ -476,6 +488,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func discardReaderOpens() {
+        openingFile?.execution.cancelPreparation()
         pendingFiles.removeAll()
         openingFile = nil
         deferredOpenResult = nil
@@ -563,6 +576,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         presentationJobs[id] = execution
         Self.presentationQueue.addOperation { [weak self, weak tab] in
             let presentation = work()
+            let review = presentation.flatMap {
+                ReviewRevisions.prepareSaved(in: $0.document, units: $0.units, execution: execution)
+            }
             let runLoop = CFRunLoopGetMain()
             let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
             CFRunLoopPerformBlock(runLoop, modes) { [weak self, weak tab] in
@@ -574,7 +590,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 tab.presentationExecution = nil
                 if let presentation, !execution.wasCancelled, tab.marks.isEmpty, !tab.hasReviewDraft {
                     if active === tab { thumbnails.pdfView = nil }
-                    tab.installReaderPresentation(presentation)
+                    tab.installReaderPresentation(presentation, review: review)
                     if active === tab {
                         outline.reloadData()
                         updateThumbnails()
@@ -1110,6 +1126,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func choosePageEditDestination(of source: OpenedPDF) -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
+        panel.directoryURL = source.url.deletingLastPathComponent()
         panel.nameFieldStringValue = source.url.deletingPathExtension().lastPathComponent + " edited.pdf"
         return panel.runModal() == .OK ? panel.url : nil
     }
@@ -2448,34 +2465,35 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func outlineRoot(_ item: Any?) -> PDFOutline? {
-        (item as? PDFOutline) ?? active?.opened.document.outlineRoot
+    private func outlineChildren(_ item: Any?) -> [ReaderBookmark] {
+        (item as? ReaderBookmark)?.children ?? active?.bookmarks ?? []
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        outlineRoot(item)?.numberOfChildren ?? 0
+        outlineChildren(item).count
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        (item as? PDFOutline)?.numberOfChildren ?? 0 > 0
+        (item as? ReaderBookmark)?.children.isEmpty == false
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        guard let child = outlineRoot(item)?.child(at: index) else { return NSNull() }
-        return child
+        let children = outlineChildren(item)
+        guard children.indices.contains(index) else { return NSNull() }
+        return children[index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
-        return NSTextField(labelWithString: (item as? PDFOutline)?.label ?? "")
+        NSTextField(labelWithString: (item as? ReaderBookmark)?.label ?? "")
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard outline.selectedRow >= 0,
-              let item = outline.item(atRow: outline.selectedRow) as? PDFOutline,
+              let item = outline.item(atRow: outline.selectedRow) as? ReaderBookmark,
               let active,
-              let destination = item.destination ?? (item.action as? PDFActionGoTo)?.destination,
-              let page = destination.page, page.document === active.opened.document else { return }
-        active.go(to: active.opened.document.index(for: page) + 1)
+              let destination = item.destination, let number = item.pageNumber,
+              destination.page?.document === active.opened.document else { return }
+        active.go(to: number)
         active.view.go(to: destination)
     }
 

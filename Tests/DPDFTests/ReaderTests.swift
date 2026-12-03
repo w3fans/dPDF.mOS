@@ -1307,6 +1307,19 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 
+    func testNativePrintSummaryOmitsLongPageLists() throws {
+        let pages = IndexSet(integersIn: 0..<100_000)
+        let detailed = PrintCommand.receipt(for: .completed(printer: "Office"), pages: pages, detailed: true)
+        XCTAssertEqual(detailed["pages_drawn"] as? [Int], Array(pages))
+        XCTAssertGreaterThan(try JSONSerialization.data(withJSONObject: detailed).count, 64 * 1024)
+        let summary = PrintCommand.receipt(for: .completed(printer: "Office"), pages: pages, detailed: false)
+        XCTAssertEqual(summary as? [String: String], ["status": "submitted", "remember_printer": "Office"])
+        let cancellation = PrintCommand.receipt(for: .cancelled, pages: pages, detailed: false)
+        XCTAssertEqual(cancellation["status"] as? String, "cancelled")
+        XCTAssertTrue(cancellation["remember_printer"] is NSNull)
+        XCTAssertNil(cancellation["pages_drawn"])
+    }
+
     func testNativePrintEngineWritesSelectedPageToPDF() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -4148,6 +4161,33 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try library.asset(for: portableEntry).preferredWidthMM, 50)
     }
 
+    func testMarkPlacementRetainsPhysicalSizeAtRotatedPageCorners() throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1, userUnit: 2)))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let crop = page.bounds(for: .cropBox)
+        let millimetres = 25.4 * 2 / 72
+        let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        for width in [0.1, 300.0] {
+            for rotation in [0, 90, 180, 270] {
+                for corner in [CGPoint.zero, CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1)] {
+                    let mark = PDFMark(image: image, label: "Stamp", widthMM: width, heightMM: 20,
+                                       opacity: 1, center: corner)
+                    let bounds = try mark.pageGeometry(on: page, rotation: rotation).bounds
+                    let sideways = rotation % 180 != 0
+                    XCTAssertEqual((sideways ? bounds.height : bounds.width) * millimetres, width, accuracy: 1e-8)
+                    XCTAssertEqual((sideways ? bounds.width : bounds.height) * millimetres, 20, accuracy: 1e-8)
+                    XCTAssertTrue(crop.insetBy(dx: -1e-8, dy: -1e-8).contains(bounds))
+                    let normalized = try mark.placement(on: page, rotation: rotation)
+                    XCTAssertEqual(corner.x == 0 ? normalized.minX : normalized.maxX, corner.x, accuracy: 1e-8)
+                    XCTAssertEqual(corner.y == 0 ? normalized.minY : normalized.maxY, corner.y, accuracy: 1e-8)
+                }
+            }
+        }
+    }
+
     func testPlacementDragsAndResizesAnUnlockedMarkOnARotatedCustomUnitPage() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -4672,6 +4712,10 @@ final class ReaderTests: XCTestCase {
         width.stringValue = "9999"
         apply.performClick(nil)
         XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
+        width.stringValue = "48"
+        height.stringValue = "301"
+        apply.performClick(nil)
+        XCTAssertEqual(tab.marks.first?.placement.mark.sizeMM, CGSize(width: 64, height: 16))
         workspace.select(otherTab)
         XCTAssertTrue(bar.isHidden)
         workspace.select(tab)
@@ -5163,6 +5207,7 @@ final class ReaderTests: XCTestCase {
     func testOpeningReviewedPDFRestoresCatalogVisibilityBeforeAttachingThumbnails() throws {
         let directory = try TestDirectory()
         let input = directory.file("edited-elsewhere.pdf")
+        let other = directory.file("already-open.pdf")
         let workspaceID = "d790ba9d-5414-4a2e-a004-55c338baabf1"
         let metadata = """
             {"schema_version":2,"workspace":"\(workspaceID)","current":2,"visible":true,"filter":"current",
@@ -5180,9 +5225,29 @@ final class ReaderTests: XCTestCase {
             "<< /Type /Annot /Subtype /Text /Rect [70 500 95 525] /F 4 /IRT 10 0 R /RT /R /Contents (Reply to Old) >>",
         ]])
         try bytes.write(to: input)
-        let workspace = Workspace()
-        openAndWait([input], in: workspace)
+        try fixture(pages: 4).write(to: other)
+        let inspecting = DispatchSemaphore(value: 0)
+        let releaseReview = DispatchSemaphore(value: 0)
+        let preparedLock = NSLock()
+        var preparedReview: ReviewRevisions?
+        let workspace = Workspace(preferences: nil, prepareSavedReview: { document, execution in
+            XCTAssertFalse(Thread.isMainThread)
+            inspecting.signal()
+            guard releaseReview.wait(timeout: .now() + 10) == .success else { return .failure(ReviewError.invalid) }
+            let result = ReviewRevisions.prepareSaved(in: document, execution: execution)
+            preparedLock.withLock { preparedReview = try? result?.get() }
+            return result
+        })
         defer { workspace.window.orderOut(nil) }
+        defer { releaseReview.signal() }
+        let previous = try workspace.addTab(OpenedPDF(url: other))
+        workspace.openFiles([input])
+        XCTAssertEqual(inspecting.wait(timeout: .now() + 2), .success)
+        XCTAssertTrue(workspace.active === previous)
+        workspace.nextPage()
+        XCTAssertEqual(previous.pageNumber, 2)
+        releaseReview.signal()
+        waitForReaderOpens(in: workspace)
         let tab = try XCTUnwrap(workspace.active)
         let document = tab.opened.document
         let first = try XCTUnwrap(document.page(at: 0))
@@ -5207,13 +5272,56 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(tab.reviewWasOpened)
         XCTAssertEqual(annotationFlags(first), [38, 4, 4])
         XCTAssertEqual(annotationFlags(second), [38])
-        XCTAssertEqual(try tab.review.get().visibleRemarks.map(\.text), ["Current"])
+        let review = try tab.review.get()
+        XCTAssertTrue(review === preparedLock.withLock { preparedReview })
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Current"])
         XCTAssertFalse(tab.hasReviewDraft)
 
         let pristine = directory.file("byte-copy.pdf")
         try tab.opened.saveAs(pristine)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: pristine), bytes)
+    }
+
+    func testOpeningEncryptedReviewKeepsSavedRemarksAfterMixedPagePreparation() throws {
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let raw = directory.file("review-mixed.pdf")
+        let input = directory.file("protected-review.pdf")
+        let password = "fixture reader"
+        let workspaceID = "58a7f023-3805-486d-bdb3-fcfd80e9c2ca"
+        let metadata = """
+            {"schema_version":2,"workspace":"\(workspaceID)","current":1,"visible":true,"filter":"current",
+             "revisions":[{"id":1,"label":"Current"}],
+             "remarks":[{"id":1,"page":1,"revision":1,"kind":"note",
+                         "bounds":{"x":0.1,"y":0.2,"width":0.1,"height":0.1},"text":"Saved review"}]}
+            """
+        let note = "<< /Type /Annot /Subtype /Text /Rect [70 500 95 525] /F 38 " +
+            "/NM (dpdf-review:\(workspaceID):1) /Contents (Saved review) >>"
+        try fixture(pages: 2, reviewMetadata: metadata, pageAnnotations: [[], [note]], physicalUnits: [1, 2]).write(to: raw)
+        try PageAssembly.run(tool, arguments: ["--encrypt", password, "fixture-owner", "256", "--", raw.path, input.path])
+        let ciphertext = try Data(contentsOf: input)
+        let workspace = Workspace(preferences: nil, readPDF: { try OpenedPDF(url: $0, protectedPDFTool: tool) })
+        defer { workspace.window.orderOut(nil) }
+        try ReaderPasswordSmoke.drive([("Unlock " + input.lastPathComponent, { dialog in
+            guard let field = dialog.password else { return false }
+            dialog.enter(password, into: field)
+            return dialog.click("Unlock")
+        })]) {
+            workspace.openFiles([input])
+            waitForReaderOpens(in: workspace)
+        }
+        let tab = try XCTUnwrap(workspace.active)
+        try ReaderUISmoke.wait("protected review page-size preparation") { tab.presentationExecution == nil }
+        XCTAssertEqual(tab.opened.presentationUnits, [1, 2])
+        XCTAssertTrue(tab.opened.document.isEncrypted)
+        XCTAssertFalse(tab.opened.document.isLocked)
+        let location = try XCTUnwrap(tab.review.get().visibleRemarks.first)
+        XCTAssertTrue(location.page === tab.opened.document.page(at: 1))
+        XCTAssertEqual(location.text, "Saved review")
+        XCTAssertEqual(location.page.annotations.first?.shouldPrint, true)
+        XCTAssertFalse(tab.hasReviewDraft)
+        XCTAssertEqual(try Data(contentsOf: input), ciphertext)
     }
 
     func testFedoraReviewRevisionsFilterOnlyOwnedRemarksAndPreserveSourceBytes() throws {

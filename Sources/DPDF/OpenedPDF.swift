@@ -7,7 +7,7 @@ final class OpenedPDF {
     typealias PasswordCheck = (String, PrintExecution) -> PasswordResult
 
     enum PasswordResult {
-        case unlocked(PDFDocument, ProtectedPDF.ReaderCopy?)
+        case unlocked(PDFDocument, ProtectedPDF.ReaderCopy?, Result<ReviewRevisions, Error>?)
         case incorrect
         case unsupported
     }
@@ -40,6 +40,7 @@ final class OpenedPDF {
 
     let url: URL
     private(set) var document: PDFDocument
+    var preparedSavedReview: Result<ReviewRevisions, Error>?
     private(set) var presentationUnits: [CGFloat] = []
     private var attemptedPresentation = false
     private lazy var mixedPageUnits = PhysicalPDF.hasMixedUnits(document)
@@ -51,11 +52,8 @@ final class OpenedPDF {
     private let protectedPDFTool: URL?
 
     convenience init(url: URL, protectedPDFTool: URL? = nil) throws {
-        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK)
-        guard descriptor >= 0 else { throw PDFError.systemError() }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        let (file, source) = try PDFSource.openRegularInput(url)
         defer { try? file.close() }
-        let source = try PDFSource(url: url, descriptor: file.fileDescriptor)
         try self.init(url: url, snapshot: file.readToEnd() ?? Data(), source: source,
                       protectedPDFTool: protectedPDFTool)
     }
@@ -89,8 +87,9 @@ final class OpenedPDF {
 
     @discardableResult
     func acceptPassword(_ result: PasswordResult, value: String) -> Bool {
-        guard case .unlocked(let unlocked, let reader) = result else { return false }
+        guard case .unlocked(let unlocked, let reader, let review) = result else { return false }
         document = unlocked
+        preparedSavedReview = review
         readerCopy = reader
         password = value
         return true
@@ -99,7 +98,10 @@ final class OpenedPDF {
     private static func checkPassword(_ value: String, in document: PDFDocument, snapshot: Data, tool: URL?,
                                       execution: PrintExecution?) -> PasswordResult {
         guard ProtectedPDF.canSendPassword(value) else { return .incorrect }
-        if document.unlock(withPassword: value) { return .unlocked(document, nil) }
+        if document.unlock(withPassword: value) {
+            let review = execution.flatMap { ReviewRevisions.prepareSaved(in: document, execution: $0) }
+            return .unlocked(document, nil, review)
+        }
         guard value.utf8.contains(where: { $0 >= 128 }),
               let provider = CGDataProvider(data: snapshot as CFData),
               let encrypted = CGPDFDocument(provider), encrypted.isEncrypted, !encrypted.isUnlocked,
@@ -109,7 +111,8 @@ final class OpenedPDF {
               let copy = try? unlockedDocument(from: reader.bytes, password: reader.password),
               copy.isEncrypted, !copy.isLocked, copy.pageCount == document.pageCount, copy.pageCount > 0,
               copy.permissionsStatus == (reader.owner ? .owner : .user) else { return .unsupported }
-        return .unlocked(copy, reader)
+        let review = execution.flatMap { ReviewRevisions.prepareSaved(in: copy, execution: $0) }
+        return .unlocked(copy, reader, review)
     }
 
     func prepareReaderPresentation() {
@@ -135,9 +138,10 @@ final class OpenedPDF {
         }
     }
 
-    func installReaderPresentation(_ presentation: ReaderPresentation) {
+    func installReaderPresentation(_ presentation: ReaderPresentation, review: Result<ReviewRevisions, Error>? = nil) {
         document = presentation.document
         presentationUnits = presentation.units
+        preparedSavedReview = review
     }
 
     private func unlockedSnapshot() throws -> PDFDocument {
@@ -209,6 +213,14 @@ struct PDFSource: Codable, Sendable {
     let openedURL: URL
     private let identity: FileIdentity
 
+    static func openRegularInput(_ url: URL, followSymlinks: Bool = true) throws -> (FileHandle, PDFSource) {
+        let flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followSymlinks ? 0 : O_NOFOLLOW)
+        let descriptor = open(url.path, flags)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        return (handle, try PDFSource(url: url, descriptor: descriptor))
+    }
+
     init(url: URL, descriptor: Int32) throws {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw PDFError.systemError() }
@@ -222,7 +234,7 @@ struct PDFSource: Codable, Sendable {
     }
 
     private init(url: URL, info: stat) throws {
-        guard info.st_mode & S_IFMT == S_IFREG else { throw PDFError.invalidDocument }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw PDFError.nonregularInput }
         self.url = url
         self.openedURL = try url.pdfCanonicalURL()
         self.identity = FileIdentity(info)
@@ -396,6 +408,7 @@ extension URL {
 
 enum PDFError: LocalizedError {
     case invalidDocument
+    case nonregularInput
     case invalidDestination
     case destinationDirectoryChanged
     case protectedSource
@@ -404,6 +417,8 @@ enum PDFError: LocalizedError {
         switch self {
         case .invalidDocument:
             return "The file could not be opened as a PDF with pages."
+        case .nonregularInput:
+            return "PDF input must be a regular file."
         case .invalidDestination:
             return "Choose a file destination."
         case .destinationDirectoryChanged:

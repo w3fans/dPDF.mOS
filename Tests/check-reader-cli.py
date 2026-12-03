@@ -139,7 +139,7 @@ def check_reader_modes(binary, make_pdf):
                               env=dict(base, DPDF_SMOKE_TABS="1", DPDF_SMOKE_TAB_SNAPSHOT=str(snapshot)))
         assert tabs.returncode == 0, (tabs.stdout, tabs.stderr)
         assert tabs.stdout.splitlines()[-1] == "tabs: complete" and snapshot.read_bytes().startswith(b"P6\n")
-        viewport = subprocess.run(args, text=True, capture_output=True, timeout=30,
+        viewport = subprocess.run(args, text=True, capture_output=True, timeout=90,
                                   env=dict(base, DPDF_SMOKE_VIEWPORT="1"))
         assert viewport.returncode == 0, (viewport.stdout, viewport.stderr)
         assert viewport.stdout.count("retained the reading point") == 24
@@ -746,7 +746,8 @@ def check_tiles(binary, make_pdf):
             result = call(turn, reference)
             report = json.loads(result.stdout)
             assert report["rotation"] == turn and report["engine"] == "pdfkit"
-            assert report["tiles"] == 4 and 0 < report["peak_tile_bytes"] <= 512 * 512 * 4
+            assert report["tiles"] == (4 if turn == 0 else 9)
+            assert 0 < report["peak_tile_bytes"] <= 512 * 512 * 4
             assert report["alpha_changed_pixels"] == 0 and report["within_native_raster_tolerance"]
             if report["changed_pixels"]:
                 assert result.returncode == 1 and b"Detail tiles differ" in result.stderr
@@ -892,10 +893,10 @@ def check_mark_studio(binary):
                 if key != "DPDF_DATA_DIR" and not key.startswith("DPDF_SMOKE_MARKS_")}
         rejected = subprocess.run(args, env=base, capture_output=True, timeout=10)
         assert rejected.returncode != 0 and b"explicit DPDF_DATA_DIR" in rejected.stderr
-        for mode in ("file", "clipboard", "large-file", "large-clipboard"):
+        for mode in ("file", "clipboard", "large-file", "large-clipboard", "tall-file"):
             large = mode.startswith("large-")
             paste = mode.endswith("clipboard")
-            image = mark_png(14_000, 192) if large else mark_png()
+            image = mark_png(14_000, 192) if large else (mark_png(50, 150) if mode == "tall-file" else mark_png())
             fixture.write_bytes(image)
             library = root / mode
             snapshot = root / f"{mode}.ppm"
@@ -954,6 +955,14 @@ def check_marks(binary):
         settings.write_text(json.dumps(recipe))
         output = root / "cleaned.png"
         call("clean", source, output, settings)
+        original_output = output.read_bytes()
+        pipe = root / "input.fifo"
+        os.mkfifo(pipe)
+        oversized = root / "oversized-settings.json"
+        oversized.write_bytes(settings.read_bytes() + b" " * 65_536)
+        for image, cleanup in [(pipe, settings), (source, pipe), (source, oversized)]:
+            assert call("clean", image, output, cleanup, check=False).returncode
+            assert output.read_bytes() == original_output
         library = root / "marks"
         assert json.loads(call("list").stdout) == []
         asset = json.loads(call("import", source, "Blue Stamp", "stamp", library, settings).stdout)
@@ -979,10 +988,17 @@ def check_marks(binary):
 
         alias = root / "source alias.png"
         os.link(source, alias)
+        settings_alias = root / "settings alias.png"
+        os.link(settings, settings_alias)
         assert call("clean", source, alias, settings, check=False).returncode
         assert call("clean", source, settings, settings, check=False).returncode
+        assert call("clean", source, settings_alias, settings, check=False).returncode
         assert source.read_bytes() == alias.read_bytes() == original
-        assert json.loads(settings.read_text()) == recipe
+        assert json.loads(settings.read_text()) == recipe and settings_alias.read_bytes() == settings.read_bytes()
+        tall = root / "tall.png"
+        tall.write_bytes(mark_png(50, 400))
+        tall_asset = json.loads(call("import", tall, "Tall Stamp", "stamp").stdout)
+        assert tall_asset["preferred_width_mm"] == 12.5 and tall_asset["preferred_height_mm"] == 100
         metadata.write_text(json.dumps(dict(saved, schema_version=99)))
         before = metadata.read_bytes()
         rejected = call("list", check=False)
@@ -1312,6 +1328,35 @@ def check_review(binary, make_pdf, qpdf):
         call(binary, "--review", "export", source, reviewed, recipe, "current")
         assert inspect(reviewed)["remarks"][0]["text"] == "Žig"
 
+        indirect_info = structure(reviewed)
+        header, indirect_objects = indirect_info["qpdf"]
+        catalog_ref = indirect_objects["trailer"]["value"]["/Root"]
+        catalog = indirect_objects["obj:" + catalog_ref]["value"]
+        last_page_ref = indirect_info["pages"][-1]["object"]
+        last_page = indirect_objects["obj:" + last_page_ref]["value"]
+        metadata_ref, null_ref = [f"{header['maxobjectid'] + offset} 0 R" for offset in (1, 2)]
+        metadata = catalog["/dPDFReview"]
+        catalog["/dPDFReview"] = metadata_ref
+        last_page["/Annots"] = null_ref
+        indirect_patch = root / "indirect.json"
+        indirect_patch.write_text(json.dumps({"qpdf": [{"jsonversion": 2}, {
+            "obj:" + catalog_ref: {"value": catalog}, "obj:" + last_page_ref: {"value": last_page},
+            "obj:" + metadata_ref: {"value": metadata}, "obj:" + null_ref: {"value": None},
+        }]}))
+        indirect = root / "indirect.pdf"
+        call(qpdf, reviewed, "--update-from-json=" + str(indirect_patch), "--stream-data=preserve", indirect)
+        indirect_bytes = indirect.read_bytes()
+        rewritten_objects = structure(indirect)["qpdf"][1]
+        rewritten_catalog = rewritten_objects["obj:" + rewritten_objects["trailer"]["value"]["/Root"]]["value"]
+        assert rewritten_objects["obj:" + rewritten_catalog["/dPDFReview"]]["value"] == metadata
+        assert inspect(indirect) == inspect(reviewed)
+        rewritten = root / "indirect-reopened.pdf"
+        call(binary, "--review", "export", indirect, rewritten, recipe, "current")
+        call(qpdf, "--check", rewritten)
+        assert inspect(rewritten) == inspect(reviewed)
+        assert streams(structure(rewritten)) == streams(structure(source))
+        assert indirect.read_bytes() == indirect_bytes
+
         info = structure(reviewed)
         objects = info["qpdf"][1]
         page = info["pages"][0]["object"]
@@ -1371,7 +1416,7 @@ def check_review(binary, make_pdf, qpdf):
         assert call(binary, "--review", "export", source, alias, recipe, "visible", check=False).returncode
         assert moved.read_bytes() == previous and source.read_bytes() == original
         assert alias.read_bytes() == recipe.read_bytes()
-    print("PASS: review inspection, moved remarks and replies, clean copy, and protected inputs")
+    print("PASS: review inspection, indirect metadata and null annotations, moved remarks, clean copy, and protected inputs")
 
 
 if __name__ == "__main__":

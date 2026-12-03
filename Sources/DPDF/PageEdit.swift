@@ -356,9 +356,15 @@ struct ImagePageSource {
     }
 
     init(url: URL) throws {
-        let handle = try FileHandle(forReadingFrom: url)
+        let input: (FileHandle, PDFSource)
+        do {
+            input = try PDFSource.openRegularInput(url)
+        } catch PDFError.nonregularInput {
+            throw PageEditError.invalidImage
+        }
+        let (handle, source) = input
         defer { try? handle.close() }
-        self.source = try PDFSource(url: url, descriptor: handle.fileDescriptor)
+        self.source = source
         guard let data = try handle.read(upToCount: Self.byteLimit + 1), data.count <= Self.byteLimit else {
             throw PageEditError.invalidImage
         }

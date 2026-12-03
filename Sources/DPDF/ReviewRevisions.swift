@@ -198,6 +198,18 @@ final class ReviewRevisions {
         return CGPDFDictionaryGetObject(catalog, key, &value)
     }
 
+    static func prepareSaved(in document: PDFDocument, units: [CGFloat] = [],
+                             execution: PrintExecution) -> Result<ReviewRevisions, Error>? {
+        guard !document.isLocked, hasMetadata(in: document) else { return nil }
+        return Result {
+            try execution.checkPreparation()
+            let review = try ReviewRevisions(document: document, presentationUnits: units,
+                                             checkCancellation: execution.checkPreparation)
+            try execution.checkPreparation()
+            return review
+        }
+    }
+
     var statusSummary: String {
         Self.statusSummary(visible: state.visible, label: revisions.first { $0.id == state.current }?.label)
     }

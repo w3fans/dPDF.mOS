@@ -30,29 +30,53 @@ enum ReaderRaster {
     }
 
     static func render(_ page: PDFPage, width: Int, height: Int, turn: Int, region: Region) throws -> CGContext {
-        let size = try displayedSize(page)
         let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let raster = CGContext(data: nil, width: region.width, height: region.height, bitsPerComponent: 8,
-                                     bytesPerRow: region.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: format) else { throw RasterError.allocation }
-        raster.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-        raster.fill(CGRect(x: 0, y: 0, width: region.width, height: region.height))
-        // Device regions start at the canvas's top left. Quartz draws from the bottom left.
-        raster.translateBy(x: CGFloat(-region.x), y: CGFloat(region.y + region.height - height))
-        switch turn {
-        case 1:
-            raster.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: CGFloat(height)))
-        case 2:
-            raster.concatenate(CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: CGFloat(width), ty: CGFloat(height)))
-        case 3:
-            raster.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(width), ty: 0))
-        default: break
+        func context(_ region: Region) throws -> CGContext {
+            guard let raster = CGContext(data: nil, width: region.width, height: region.height, bitsPerComponent: 8,
+                                         bytesPerRow: region.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: format) else { throw RasterError.allocation }
+            return raster
         }
         let sideways = turn % 2 != 0
-        raster.scaleBy(x: CGFloat(sideways ? height : width) / size.width,
-                       y: CGFloat(sideways ? width : height) / size.height)
+        let canvasWidth = sideways ? height : width
+        let canvasHeight = sideways ? width : height
+        // Map the tile into the unturned canvas so every draw samples PDFKit in
+        // the same orientation. Rotating the drawing context can change Quartz's
+        // interpolation at the same device coordinate between a tile and a page.
+        let input: Region
+        switch turn {
+        case 1: input = Region(x: region.y, y: width - region.x - region.width, width: region.height, height: region.width)
+        case 2: input = Region(x: width - region.x - region.width, y: height - region.y - region.height,
+                               width: region.width, height: region.height)
+        case 3: input = Region(x: height - region.y - region.height, y: region.x, width: region.height, height: region.width)
+        default: input = region
+        }
+        let size = try displayedSize(page)
+        let raster = try context(input)
+        raster.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        raster.fill(CGRect(x: 0, y: 0, width: input.width, height: input.height))
+        raster.translateBy(x: CGFloat(-input.x), y: CGFloat(input.y + input.height - canvasHeight))
+        raster.scaleBy(x: CGFloat(canvasWidth) / size.width, y: CGFloat(canvasHeight) / size.height)
         page.draw(with: .cropBox, to: raster)
-        return raster
+        guard turn != 0 else { return raster }
+
+        // A quarter turn is a pixel permutation once the page has been sampled.
+        let output = try context(region)
+        defer { withExtendedLifetime(raster) {} }
+        guard let source = raster.data?.assumingMemoryBound(to: UInt32.self),
+              let target = output.data?.assumingMemoryBound(to: UInt32.self) else { throw RasterError.pixels }
+        for y in 0..<region.height {
+            for x in 0..<region.width {
+                let position: Int
+                switch turn {
+                case 1: position = (region.width - 1 - x) * input.width + y
+                case 2: position = (region.height - 1 - y) * input.width + region.width - 1 - x
+                default: position = x * input.width + region.height - 1 - y
+                }
+                target[y * region.width + x] = source[position]
+            }
+        }
+        return output
     }
 
     private static func displayedSize(_ page: PDFPage) throws -> CGSize {

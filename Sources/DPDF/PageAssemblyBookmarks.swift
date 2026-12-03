@@ -82,7 +82,9 @@ extension PageAssembly {
             guard pages.indices.contains(page), let reference = pages[page]["object"] as? String,
                   let dictionary = try object(reference) as? [String: Any] else { throw PageEditError.assemblyFailed }
             guard let entries = dictionary["/Annots"] else { return [] }
-            guard let annotations = try resolveReferences(entries) as? [Any] else { throw PageEditError.assemblyFailed }
+            let resolved = try resolveReferences(entries)
+            if resolved is NSNull { return [] }
+            guard let annotations = resolved as? [Any] else { throw PageEditError.assemblyFailed }
             return annotations
         }
 

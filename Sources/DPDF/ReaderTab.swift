@@ -33,6 +33,13 @@ final class ReaderTab {
     let opened: OpenedPDF
     let view = ReaderPageView()
     let search: DocumentSearch
+    private var cachedBookmarks: [ReaderBookmark]?
+    var bookmarks: [ReaderBookmark] {
+        if let cachedBookmarks { return cachedBookmarks }
+        let bookmarks = ReaderBookmark.roots(in: opened.document)
+        cachedBookmarks = bookmarks
+        return bookmarks
+    }
     var savedCopy: URL?
     struct PageEditorSettings {
         let mode: PageEditMode
@@ -44,9 +51,12 @@ final class ReaderTab {
     private var cachedReview: Result<ReviewRevisions, Error>?
     var review: Result<ReviewRevisions, Error> {
         if let cachedReview { return cachedReview }
-        let result = Result {
-            let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
-                                             presentationUnits: opened.presentationUnits)
+        let prepared = opened.preparedSavedReview ?? Result {
+            try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
+                                presentationUnits: opened.presentationUnits)
+        }
+        opened.preparedSavedReview = nil
+        let result = prepared.map { review in
             observeReview(review)
             review.apply(review.state, to: view)
             return review
@@ -227,7 +237,8 @@ final class ReaderTab {
         }
     }
 
-    func installReaderPresentation(_ presentation: OpenedPDF.ReaderPresentation) {
+    func installReaderPresentation(_ presentation: OpenedPDF.ReaderPresentation,
+                                   review preparedReview: Result<ReviewRevisions, Error>?) {
         let position = pendingReadingPosition ?? readingPosition(on: pageNumber)
         let oldReview = reviewWasOpened ? try? review.get().state : nil
         let selectedRanges = view.currentSelection.map { selection in
@@ -238,10 +249,11 @@ final class ReaderTab {
             }
         } ?? []
         view.cancelViewportAnchors()
-        opened.installReaderPresentation(presentation)
+        opened.installReaderPresentation(presentation, review: preparedReview)
         uniformUnit = nil
         displayRotation = 0
         cachedReview = nil
+        cachedBookmarks = nil
         reviewWasOpened = false
         highlightedQueryFirst = nil
         highlightedIndex = nil
@@ -269,7 +281,9 @@ final class ReaderTab {
         view.go(to: page)
         updateFixedZoom()
         refit()
-        if view.displayMode == .twoUp { view.revealFacingPage(page) }
+        if view.displayMode == .twoUp || view.displayMode == .singlePageContinuous {
+            view.revealPageWidth(page, preservingPannedPosition: view.displayMode == .singlePageContinuous)
+        }
     }
 
     func move(_ direction: Int) {
@@ -888,10 +902,11 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         didScrollViewport?()
     }
 
-    func revealFacingPage(_ page: PDFPage) {
+    func revealPageWidth(_ page: PDFPage, preservingPannedPosition: Bool) {
         let frame = convert(page.bounds(for: displayBox), from: page).standardized
         let viewport = readingViewport
         guard !frame.isEmpty, frame.minX < viewport.minX || frame.maxX > viewport.maxX else { return }
+        if preservingPannedPosition, frame.minX <= viewport.minX, frame.maxX >= viewport.maxX { return }
         let pageEdge = CGPoint(x: frame.minX, y: viewport.midY)
         let viewportEdge = CGPoint(x: viewport.minX + 8, y: viewport.midY)
         placeViewport(on: page, anchor: convert(pageEdge, to: page), at: viewportEdge)

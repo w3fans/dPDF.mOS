@@ -4,6 +4,17 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m1 - 2026-12-11
+
+- Prepare saved PDF reviews in the background when opening a PDF, unlocking it or restoring mixed page sizes. The saved visibility filter still applies before the reader attaches thumbnails.
+- Skip broken bookmark destinations, reveal mixed-width pages at fixed zoom and start edited-page copy dialogs in the source folder.
+- Reject non-regular PDF and mark inputs without waiting for pipe writers. Bound mark metadata reads.
+- Preserve physical mark dimensions when clamping placement to a rotated page edge.
+- Reopen reviews with indirect metadata and cleared annotation arrays while retaining the original page streams.
+- Use proportional defaults for tall marks, validate sizes before applying an aspect lock, and cover cleanup settings aliases in the export tests.
+- Offer bounded print summaries for large jobs while retaining detailed diagnostic receipts.
+- Stabilize rotated scan and JPEG tile comparisons by turning sampled pixels within the existing tile memory budget.
+
 ## 0.1.64-m56 - 2026-12-03
 
 - Add the generated-only block probe for the Fedora fixtures. It uses Core Graphics at 400 dpi and verifies that the fixture’s live block objects are gone and that the second page is preserved.

@@ -153,9 +153,12 @@ struct PDFMark {
         default: origin = normalized.origin
         }
         let sideways = rotation % 180 != 0
-        let bounds = CGRect(x: crop.minX + origin.x * crop.width, y: crop.minY + origin.y * crop.height,
-                            width: (sideways ? normalized.height : normalized.width) * crop.width,
-                            height: (sideways ? normalized.width : normalized.height) * crop.height)
+        let width = sideways ? normalized.height : normalized.width
+        let height = sideways ? normalized.width : normalized.height
+        let x = min(max(0, origin.x), 1 - width)
+        let y = min(max(0, origin.y), 1 - height)
+        let bounds = CGRect(x: crop.minX + x * crop.width, y: crop.minY + y * crop.height,
+                            width: width * crop.width, height: height * crop.height)
         return (bounds, rotation)
     }
 

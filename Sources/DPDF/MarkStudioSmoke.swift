@@ -50,9 +50,15 @@ enum MarkStudioSmoke {
                 guard let preview = controls.view("Original image crop preview"),
                       let kind = controls.view("Mark type") as? NSPopUpButton,
                       let deskew = controls.field("Deskew (°)"), let name = controls.field("Mark name"),
-                      let cropWidth = controls.field("Crop Width"), let cropHeight = controls.field("Crop Height") else { return false }
+                      let cropWidth = controls.field("Crop Width"), let cropHeight = controls.field("Crop Height"),
+                      let defaultWidth = controls.field("Width (mm)"), let defaultHeight = controls.field("Height (mm)")
+                else { return false }
                 try require(cropWidth.integerValue == image.width && cropHeight.integerValue == image.height,
                             "Studio reduced the source pixels before the crop was set.")
+                let heightPerWidth = Double(image.height) / Double(image.width)
+                try require(abs(defaultWidth.doubleValue - min(45, 100 / heightPerWidth)) < 0.001
+                            && abs(defaultHeight.doubleValue - defaultWidth.doubleValue * heightPerWidth) < 0.001,
+                            "Studio did not display proportional default dimensions.")
                 try Data("changed after import".utf8).write(to: copy, options: .atomic)
                 if fromClipboard {
                     pasteboard.clearContents()

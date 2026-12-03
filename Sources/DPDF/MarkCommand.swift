@@ -46,12 +46,12 @@ enum MarkCommand {
             let source = try ImagePageSource(url: URL(fileURLWithPath: arguments[1]))
             let (settings, _) = try readSettings(arguments, index: 5)
             let cleaned = try prepare(source, settings: settings)
-            let ratio = Double(cleaned.width) / Double(cleaned.height)
-            let width = min(45, 100 * ratio)
+            let ratio = Double(cleaned.height) / Double(cleaned.width)
+            let width = MarkAsset.defaultWidthMM(heightPerWidth: ratio)
             let id = "asset-" + UUID().uuidString.lowercased()
             let asset = MarkAsset(id: id, name: name, kind: kind, notes: "", sourceFormat: MarkLibrary.imageFormat(source.bytes),
                                   pixels: [cleaned.width, cleaned.height], preferredWidthMM: width,
-                                  preferredHeightMM: width / ratio, aspectLocked: true, cleanup: settings,
+                                  preferredHeightMM: width * ratio, aspectLocked: true, cleanup: settings,
                                   importedAt: MarkAsset.timestamp(Date()))
             try library.publish(asset, original: source.bytes, prepared: cleaned)
             result = try asset.json()
@@ -73,9 +73,14 @@ enum MarkCommand {
     private static func readSettings(_ arguments: [String], index: Int) throws -> (MarkAssetSettings, [PDFSource]) {
         guard arguments.indices.contains(index) else { return (.standard, []) }
         let url = URL(fileURLWithPath: arguments[index])
-        let handle = try FileHandle(forReadingFrom: url)
+        let input: (FileHandle, PDFSource)
+        do {
+            input = try PDFSource.openRegularInput(url)
+        } catch PDFError.nonregularInput {
+            throw Failure(message: "Cleanup settings must be a regular file.")
+        }
+        let (handle, source) = input
         defer { try? handle.close() }
-        let source = try PDFSource(url: url, descriptor: handle.fileDescriptor)
         guard let data = try handle.read(upToCount: 65_537), data.count <= 65_536 else {
             throw Failure(message: "Cleanup settings are empty or too large.")
         }

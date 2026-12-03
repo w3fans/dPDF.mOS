@@ -387,12 +387,12 @@ struct MarkLibrary {
     private func readMetadata(_ name: String, at directory: URL) throws -> Data {
         try checkEntryDirectory(directory)
         let url = directory.appendingPathComponent(name)
-        let attributes = try files.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber, size.intValue <= Self.metadataLimit else {
+        let (handle, _) = try PDFSource.openRegularInput(url, followSymlinks: false)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: Self.metadataLimit + 1), data.count <= Self.metadataLimit else {
             throw MarkLibraryError.unavailable
         }
-        return try Data(contentsOf: url)
+        return data
     }
 
     private static let metadataLimit = 64 * 1024
