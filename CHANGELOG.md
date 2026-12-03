@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m11 - 2026-12-03
+
+- Add a native About window with project links, local license and notices, and a support QR code. Add the Fedora-compatible About rendering diagnostic.
+
 ## 0.1.64-m10 - 2026-12-03
 
 - Extend the native reader smoke test to verify safe Save As refusals, print range feedback and cancellation of the macOS print dialog.

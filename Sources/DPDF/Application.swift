@@ -15,6 +15,7 @@ enum DPDFApplication {
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspace: Workspace?
+    private lazy var aboutPanel = AboutPanel()
 
     private func prepareWorkspace() -> Workspace {
         if let workspace { return workspace }
@@ -49,11 +50,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAbout() {
-        guard let version = ReaderCommand.installedVersion else {
-            NSApp.orderFrontStandardAboutPanel(nil)
-            return
-        }
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: version, .version: ""])
+        aboutPanel.show(appearance: workspace?.window.appearance)
     }
 
     private func makeMenu(for workspace: Workspace) -> NSMenu {

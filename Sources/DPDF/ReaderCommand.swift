@@ -19,6 +19,7 @@ enum ReaderCommand {
         case benchmark = "--benchmark-reader"
         case renderTiles = "--check-render-tiles"
         case smokeUI = "--smoke-ui"
+        case smokeAbout = "--smoke-about"
 
         var usage: String {
             switch self {
@@ -37,6 +38,7 @@ enum ReaderCommand {
             case .benchmark: return rawValue + " PDF [--compare-eager]"
             case .renderTiles: return rawValue + " PDF PAGE WIDTH HEIGHT ROTATION [REFERENCE.ppm]"
             case .smokeUI: return rawValue + " SAMPLE.pdf"
+            case .smokeAbout: return rawValue + " OUTPUT.ppm [dark]"
             }
         }
 
@@ -53,7 +55,7 @@ enum ReaderCommand {
             case .marks: return 1...6
             case .nativePrint: return 4...6
             case .testNativePrint: return 5...5
-            case .benchmark: return 1...2
+            case .benchmark, .smokeAbout: return 1...2
             case .renderTiles: return 5...6
             }
         }
@@ -117,6 +119,12 @@ enum ReaderCommand {
             return
         case .smokeUI:
             try ReaderUISmoke.run(URL(fileURLWithPath: arguments[0]))
+            return
+        case .smokeAbout:
+            guard arguments.count == 1 || arguments[1] == "dark" else {
+                throw Failure(message: "Usage: dPDF " + command.usage)
+            }
+            try AboutPanel.smoke(output: URL(fileURLWithPath: arguments[0]), dark: arguments.count == 2)
             return
         case .renderTiles:
             guard let width = Int(arguments[2]), let height = Int(arguments[3]), let turn = Int(arguments[4]) else {

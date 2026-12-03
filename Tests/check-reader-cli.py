@@ -62,6 +62,7 @@ def main():
     check_benchmark(binary, make_pdf)
     check_tiles(binary, make_pdf)
     check_reader_ui(binary, make_pdf)
+    check_about(binary)
     check_marks(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
@@ -106,6 +107,37 @@ def check_reader_ui(binary, make_pdf):
         invalid = subprocess.run([binary, "--smoke-ui", bad_fixture], text=True, capture_output=True, timeout=10)
         assert invalid.returncode == 1 and "at least two pages" in invalid.stderr
     print("PASS: native reader UI selection, Find, tabs, view changes and byte-identical Save As")
+
+
+def check_about(binary):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-about-") as directory:
+        root = Path(directory)
+
+        def capture(basename, *options):
+            output = root / (basename + ".ppm")
+            run = subprocess.run([binary, "--smoke-about", output, *options],
+                                 text=True, capture_output=True, timeout=30)
+            assert run.returncode == 0, (run.stdout, run.stderr)
+            assert "no link opened" in run.stdout
+            captures = []
+            for path in (output, root / (basename + "-details.ppm")):
+                magic, dimensions, maximum, pixels = path.read_bytes().split(b"\n", 3)
+                width, height = map(int, dimensions.split())
+                assert magic == b"P6" and maximum == b"255"
+                assert width >= 510 and height >= 490 and len(pixels) == width * height * 3
+                assert min(pixels) < 70 and max(pixels) > 160, "About capture is blank"
+                captures.append(pixels)
+            assert captures[0] != captures[1], "About details never scrolled into view"
+            return captures[0]
+
+        light = capture("light")
+        dark = capture("dark", "dark")
+        assert len(light) == len(dark) and sum(light) > 2 * sum(dark), "About appearance did not switch"
+        invalid_path = root / "invalid.ppm"
+        invalid = subprocess.run([binary, "--smoke-about", invalid_path, "dim"],
+                                 capture_output=True, timeout=10)
+        assert invalid.returncode != 0 and not invalid_path.exists()
+    print("PASS: native About panel and scrolled details rendered in light and dark")
 
 
 def check_tiles(binary, make_pdf):

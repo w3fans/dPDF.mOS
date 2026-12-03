@@ -78,6 +78,11 @@ directory destination. It exercises invalid range feedback through the native
 print settings controls and opens and cancels the macOS print panel. Its
 scratch copies are local and the original stays untouched. The
 Fedora smoke options selected through `DPDF_SMOKE_*` remain unimplemented.
+The About menu opens an AppKit panel with the full Mac version, author, Mac
+project links, bundled license and notices, and the same support URL and QR
+destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel
+and scrolled details as local captures without visiting a link. The component
+notice identifies AppKit and PDFKit as the Mac frameworks.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement
