@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m49 - 2026-12-03
+
+- Read and parse PDFs in the background when opening files. Keep the current reader usable and protect files waiting to open from being overwritten by an export.
+
 ## 0.1.64-m48 - 2026-12-03
 
 - Switch to the existing tab when opening a PDF again through the picker, Finder, command line, or drop. File → Open PDF in New Tab opens a separate view.

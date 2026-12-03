@@ -57,6 +57,7 @@ enum ReaderPhysicalSmoke {
             } else {
                 try ReaderUISmoke.require(try recovery.entries().isEmpty, "Physical recovery requires an empty draft store.")
                 workspace.openFiles([input])
+                try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
             }
             guard let active = workspace.active else { throw Failure(message: "The physical recovery sample did not open.") }
             tab = active
@@ -65,6 +66,7 @@ enum ReaderPhysicalSmoke {
             tab = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: missing))
         } else {
             workspace.openFiles([input])
+            try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
             guard let active = workspace.active else { throw Failure(message: "The physical sample did not open.") }
             tab = active
         }
@@ -126,6 +128,7 @@ enum ReaderPhysicalSmoke {
         workspace.draftRecovery = recovery
         NSApplication.shared.setActivationPolicy(.accessory)
         workspace.openFiles([URL(fileURLWithPath: otherPath)])
+        try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
         defer {
             workspace.window.orderOut(nil)
             try? files.removeItem(at: gate)
@@ -235,10 +238,12 @@ enum ReaderPhysicalSmoke {
         try files.removeItem(at: ready)
         try Data().write(to: gate)
         workspace.openInNewTab()
+        try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
         guard let background = workspace.active, background !== tab else {
             throw Failure(message: "The second mixed-unit tab did not open.")
         }
         workspace.openFiles([URL(fileURLWithPath: otherPath)])
+        try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
         guard let other = workspace.active, other !== background else {
             throw Failure(message: "The ordinary PDF did not open while the helper was gated.")
         }

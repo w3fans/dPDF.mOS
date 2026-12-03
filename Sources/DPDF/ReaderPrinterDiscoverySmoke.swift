@@ -26,6 +26,7 @@ enum ReaderPrinterDiscoverySmoke {
             try? files.removeItem(at: ready)
             try Data().write(to: arm)
             workspace.openFiles([input])
+            try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
             guard let tab = workspace.active else { throw Failure(message: "The print fixture did not open.") }
             let quickPrint = NSMenuItem(title: "Quick Print…", action: #selector(Workspace.quickPrintDocument), keyEquivalent: "")
             try ReaderUISmoke.wait("the Quick Print command to become available") { workspace.validateMenuItem(quickPrint) }

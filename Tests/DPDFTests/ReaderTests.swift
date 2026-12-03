@@ -428,7 +428,7 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 5).write(to: first)
         try fixture(pages: 2).write(to: second)
         let workspace = Workspace()
-        workspace.openFiles([first, second])
+        openAndWait([first, second], in: workspace)
         defer { workspace.window.orderOut(nil) }
         XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertEqual(workspace.active?.opened.url, second)
@@ -534,7 +534,7 @@ final class ReaderTests: XCTestCase {
         let other = directory.file("other.pdf")
         try fixture().write(to: other)
         let workspace = Workspace()
-        workspace.openFiles([original, other])
+        openAndWait([original, other], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let key = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
@@ -590,6 +590,7 @@ final class ReaderTests: XCTestCase {
 
         putOnPasteboard([first, alias, first, second])
         XCTAssertTrue(empty.performDragOperation(drag))
+        waitForReaderOpens(in: workspace)
         XCTAssertEqual(workspace.tabs.map { $0.opened.url.path }, [first.path, second.path])
         XCTAssertEqual(workspace.active?.opened.url.path, second.path)
 
@@ -613,13 +614,64 @@ final class ReaderTests: XCTestCase {
 
         // The picker and system opens share the workspace queue with drag and drop.
         originalTab.setZoom(1.37)
-        workspace.openFiles([second, alias, first])
+        openAndWait([second, alias, first], in: workspace)
         XCTAssertTrue(workspace.active === originalTab)
         XCTAssertEqual(originalTab.pageNumber, 2)
         XCTAssertEqual(originalTab.zoomFactor, 1.37, accuracy: 0.001)
         XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertEqual(try Data(contentsOf: first), firstBytes)
         XCTAssertEqual(try Data(contentsOf: second), secondBytes)
+    }
+
+    func testBackgroundPDFOpenKeepsReaderResponsiveAndProtectsQueuedSources() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = directory.file("displayed.pdf")
+        let incoming = directory.file("large.pdf")
+        let sameFile = directory.file("hard-link.pdf")
+        let queued = directory.file("queued.pdf")
+        let original = fixture(pages: 320)
+        let next = fixture(pages: 4)
+        try fixture(pages: 8).write(to: first)
+        try original.write(to: incoming)
+        try next.write(to: queued)
+        try FileManager.default.linkItem(at: incoming, to: sameFile)
+
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let workspace = Workspace(preferences: nil, readPDF: { url in
+            XCTAssertFalse(Thread.isMainThread)
+            if url == incoming {
+                started.signal()
+                guard release.wait(timeout: .now() + 10) == .success else { throw PDFError.invalidDocument }
+            }
+            return try OpenedPDF(url: url)
+        })
+        defer { workspace.window.orderOut(nil) }
+        defer { release.signal() }
+        let displayed = try workspace.addTab(OpenedPDF(url: first))
+        workspace.openFiles([incoming, queued, incoming])
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        XCTAssertTrue(workspace.openingFiles)
+        XCTAssertTrue(workspace.active === displayed)
+        workspace.nextPage()
+        XCTAssertEqual(displayed.pageNumber, 2)
+
+        for destination in [sameFile, queued] {
+            XCTAssertThrowsError(try waitForExport { done in
+                workspace.writeCopy(of: displayed, to: destination, completion: done)
+            }) { error in
+                guard case PDFError.protectedSource = error else { return XCTFail("Unexpected export result: \(error)") }
+            }
+        }
+        release.signal()
+        waitForReaderOpens(in: workspace)
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, [first, incoming, queued])
+        XCTAssertEqual(workspace.tabs.map { $0.opened.document.pageCount }, [8, 320, 4])
+        XCTAssertEqual(displayed.pageNumber, 2)
+        XCTAssertEqual(try Data(contentsOf: incoming), original)
+        XCTAssertEqual(try Data(contentsOf: sameFile), original)
+        XCTAssertEqual(try Data(contentsOf: queued), next)
     }
 
     func testReaderStatusTracksPagesZoomLayoutAndSavedReview() throws {
@@ -635,7 +687,7 @@ final class ReaderTests: XCTestCase {
         try bytes.write(to: reviewed)
         try fixture(pages: 1).write(to: plain)
         let workspace = Workspace()
-        workspace.openFiles([plain, reviewed])
+        openAndWait([plain, reviewed], in: workspace)
         defer { workspace.window.orderOut(nil) }
         workspace.window.setContentSize(workspace.window.contentMinSize)
         let tab = try XCTUnwrap(workspace.active)
@@ -711,7 +763,7 @@ final class ReaderTests: XCTestCase {
         workspace.nextMatch()
         workspace.previousMatch()
         XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
-        workspace.openFiles([original])
+        openAndWait([original], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
@@ -762,7 +814,7 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("find.pdf")
         try fixture(pages: 30, repeats: 12).write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.setLayout(.singlePage)
@@ -802,7 +854,7 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 24, repeats: 8).write(to: first)
         try fixture(pages: 3).write(to: second)
         let workspace = Workspace()
-        workspace.openFiles([first, second])
+        openAndWait([first, second], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let firstTab = try XCTUnwrap(workspace.tabs.first)
         let secondTab = try XCTUnwrap(workspace.active)
@@ -855,7 +907,7 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("long-find.pdf")
         try fixture(pages: 240, repeats: 48).write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.setLayout(.singlePage)
@@ -922,7 +974,7 @@ final class ReaderTests: XCTestCase {
         let second = directory.file("other.pdf")
         try fixture(pages: 4).write(to: second)
         let workspace = Workspace()
-        workspace.openFiles([first, second])
+        openAndWait([first, second], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let firstTab = try XCTUnwrap(workspace.tabs.first)
         let secondTab = try XCTUnwrap(workspace.active)
@@ -970,7 +1022,7 @@ final class ReaderTests: XCTestCase {
         let neighborBytes = fixture(pages: 1)
         try neighborBytes.write(to: neighbor)
         let workspace = Workspace()
-        workspace.openFiles([original])
+        openAndWait([original], in: workspace)
         defer { workspace.window.orderOut(nil) }
         workspace.window.setContentSize(workspace.window.contentMinSize)
         workspace.window.contentView?.layoutSubtreeIfNeeded()
@@ -1006,20 +1058,13 @@ final class ReaderTests: XCTestCase {
         workspace.sharePDF()
         XCTAssertEqual(offered, try copy.pdfCanonicalURL())
 
-        // Publication returns to the main thread. This PDF opens before it can commit.
-        workspace.writeCopy(of: source, to: neighbor)
-        workspace.openFiles([neighbor])
-        let refusal = Timer(timeInterval: 0.3, repeats: false) { _ in
-            XCTAssertNotNil(NSApp.modalWindow)
-            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+        XCTAssertThrowsError(try waitForExport { done in
+            workspace.writeCopy(of: source, to: neighbor, completion: done)
+            workspace.openFiles([neighbor])
+        }) { error in
+            guard case PDFError.protectedSource = error else { return XCTFail("Unexpected export result: \(error)") }
         }
-        RunLoop.main.add(refusal, forMode: .modalPanel)
-        defer { refusal.invalidate() }
-        let end = Date().addingTimeInterval(8)
-        while refusal.isValid, Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        }
-        XCTAssertFalse(refusal.isValid)
+        waitForReaderOpens(in: workspace)
         XCTAssertEqual(try Data(contentsOf: neighbor), neighborBytes)
         XCTAssertEqual(source.savedCopy, copy)
         XCTAssertNil(workspace.active?.savedCopy)
@@ -1031,7 +1076,7 @@ final class ReaderTests: XCTestCase {
         let bytes = fixture(pages: 1)
         try bytes.write(to: path)
         let workspace = Workspace()
-        workspace.openFiles([path])
+        openAndWait([path], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         var offers: [URL] = []
@@ -1420,7 +1465,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertThrowsError(try choosing.run(protecting: [opened.source], checkingNewSources: {
             workspace.tabs.map { $0.opened.source }
         }) {
-            workspace.openFiles([neighbor])
+            openAndWait([neighbor], in: workspace)
             return alias
         })
         let render = try NativePrint(opened: opened, pages: .current(2), fit: true, info: info)
@@ -1915,12 +1960,13 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("source.pdf")
         try fixture(pages: 2).write(to: input)
         let workspace = Workspace(preferences: defaults)
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let first = try XCTUnwrap(workspace.tabs.first)
         let newTab = NSMenuItem(title: "Open PDF in New Tab", action: #selector(Workspace.openInNewTab), keyEquivalent: "")
         XCTAssertTrue(workspace.validateMenuItem(newTab))
         workspace.openInNewTab()
+        waitForReaderOpens(in: workspace)
         let current = try XCTUnwrap(workspace.active)
         XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertFalse(current === first)
@@ -1935,7 +1981,7 @@ final class ReaderTests: XCTestCase {
         workspace.changeAppearance(dark)
 
         let relaunched = Workspace(preferences: defaults)
-        relaunched.openFiles([input])
+        openAndWait([input], in: relaunched)
         defer { relaunched.window.orderOut(nil) }
         XCTAssertEqual(relaunched.active?.view.displayMode, .twoUp)
         XCTAssertFalse(relaunched.preferredPrintFit)
@@ -1950,7 +1996,7 @@ final class ReaderTests: XCTestCase {
         defaults.set(999, forKey: "ReaderLayout")
         defaults.set("Future setting", forKey: "ReaderAppearance")
         let future = Workspace(preferences: defaults)
-        future.openFiles([input])
+        openAndWait([input], in: future)
         defer { future.window.orderOut(nil) }
         XCTAssertEqual(future.active?.view.displayMode, .singlePageContinuous)
         XCTAssertNil(future.window.appearance)
@@ -1964,7 +2010,7 @@ final class ReaderTests: XCTestCase {
         let original = try makeSharedPDF(in: directory, pages: 2)
         let bytes = try Data(contentsOf: original)
         let workspace = Workspace()
-        workspace.openFiles([original])
+        openAndWait([original], in: workspace)
         defer {
             workspace.window.attachedSheet?.close()
             workspace.window.orderOut(nil)
@@ -2042,7 +2088,7 @@ final class ReaderTests: XCTestCase {
         let bytes = fixture(pages: 3, rotations: true, physicalUnits: [0.5, 1, 2])
         try bytes.write(to: path)
         let workspace = Workspace()
-        workspace.openFiles([path])
+        openAndWait([path], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.setLayout(.singlePage)
@@ -2065,7 +2111,7 @@ final class ReaderTests: XCTestCase {
 
         let uniform = directory.file("uniform-units.pdf")
         try fixture(pages: 2, physicalUnits: [2, 2]).write(to: uniform)
-        workspace.openFiles([uniform])
+        openAndWait([uniform], in: workspace)
         let spread = try XCTUnwrap(workspace.active)
         spread.setLayout(.twoUp)
         workspace.actualSize()
@@ -2202,7 +2248,7 @@ final class ReaderTests: XCTestCase {
         let bytes = fixture(pages: 3)
         try bytes.write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.setLayout(.singlePage)
@@ -2266,7 +2312,7 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("wheel.pdf")
         try fixture(pages: 12).write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         workspace.show()
         let tab = try XCTUnwrap(workspace.active)
@@ -2326,7 +2372,7 @@ final class ReaderTests: XCTestCase {
         let workspace = Workspace()
         workspace.show()
         defer { workspace.window.orderOut(nil) }
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         let tab = try XCTUnwrap(workspace.active)
         let view = tab.view
         tab.setLayout(.singlePageContinuous)
@@ -2399,7 +2445,7 @@ final class ReaderTests: XCTestCase {
         let workspace = Workspace()
         workspace.show()
         defer { workspace.window.orderOut(nil) }
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         let tab = try XCTUnwrap(workspace.active)
         tab.setLayout(.twoUp)
         tab.fit(.page)
@@ -2450,7 +2496,7 @@ final class ReaderTests: XCTestCase {
         context.closePDF()
         let original = try Data(contentsOf: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let page = try XCTUnwrap(tab.opened.document.page(at: 0))
@@ -2507,7 +2553,7 @@ final class ReaderTests: XCTestCase {
         let directory = try TestDirectory()
         let original = try makeSharedPDF(in: directory, pages: 3)
         let workspace = Workspace()
-        workspace.openFiles([original])
+        openAndWait([original], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.go(to: 2)
@@ -2538,7 +2584,7 @@ final class ReaderTests: XCTestCase {
         let bytes = try Data(contentsOf: source)
         let workspace = Workspace()
         defer { workspace.window.orderOut(nil) }
-        workspace.openFiles([source])
+        openAndWait([source], in: workspace)
         workspace.window.setContentSize(workspace.window.contentMinSize)
         workspace.active?.go(to: 2)
         let content = try XCTUnwrap(workspace.window.contentView)
@@ -2601,7 +2647,7 @@ final class ReaderTests: XCTestCase {
         defer { workspace.window.orderOut(nil) }
         let tab = try workspace.addTab(opened)
         let staged = try edit.stage(opened, to: neighbor, protecting: [])
-        workspace.openFiles([neighbor])
+        openAndWait([neighbor], in: workspace)
         XCTAssertThrowsError(try staged.publish(protecting: workspace.tabs.map { $0.opened.source }))
         XCTAssertEqual(try Data(contentsOf: neighbor), neighborBytes)
         XCTAssertNil(tab.savedCopy)
@@ -2822,7 +2868,7 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 2).write(to: second)
         let workspace = Workspace()
         defer { workspace.window.orderOut(nil) }
-        workspace.openFiles([first])
+        openAndWait([first], in: workspace)
         let long = try XCTUnwrap(workspace.active)
         let content = try XCTUnwrap(workspace.window.contentView)
         func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
@@ -2839,7 +2885,7 @@ final class ReaderTests: XCTestCase {
 
         XCTAssertNil(thumbnails.pdfView)
         long.go(to: 92)
-        workspace.openFiles([second])
+        openAndWait([second], in: workspace)
         let other = try XCTUnwrap(workspace.active)
         XCTAssertNil(thumbnails.pdfView)
         waitFor { thumbnails.pdfView === other.view }
@@ -3423,7 +3469,7 @@ final class ReaderTests: XCTestCase {
         }
         let workspace = Workspace()
         workspace.markLibrary = reopened
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let content = try XCTUnwrap(workspace.window.contentView)
         let toolbar = try XCTUnwrap(views(in: content).compactMap { $0 as? NSButton }
@@ -3605,7 +3651,7 @@ final class ReaderTests: XCTestCase {
         let path = directory.file("source.pdf")
         let source = fixture(pages: 2, rotations: true, userUnit: 2)
         try source.write(to: path)
-        workspace.openFiles([path])
+        openAndWait([path], in: workspace)
         let tab = try XCTUnwrap(workspace.active)
         let cancelled = PDFMark(image: image, label: "Stamp", widthMM: 32, opacity: 0.7,
                                 center: CGPoint(x: 0.5, y: 0.5))
@@ -3922,7 +3968,7 @@ final class ReaderTests: XCTestCase {
         try fixture(pages: 1).write(to: other)
         let workspace = Workspace()
         _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: try? qpdfTool()))
-        workspace.openFiles([other])
+        openAndWait([other], in: workspace)
         defer { workspace.window.orderOut(nil) }
         workspace.cycleTabs(-1)
         let tab = try XCTUnwrap(workspace.active)
@@ -4004,7 +4050,7 @@ final class ReaderTests: XCTestCase {
             try workspace.writeMarkedCopy(of: tab, to: marked, completion: done)
             XCTAssertFalse(FileManager.default.fileExists(atPath: marked.path))
             try tab.replaceMark(at: 0, with: mark.positioned(at: CGPoint(x: 0.5, y: 0.4), width: 44), sourcePage: page)
-            workspace.openFiles([other])
+            openAndWait([other], in: workspace)
         }
         XCTAssertEqual(workspace.active?.opened.url, other)
         XCTAssertEqual(tab.savedCopy, marked)
@@ -4020,7 +4066,7 @@ final class ReaderTests: XCTestCase {
                              on: page, to: tab.view)
         XCTAssertThrowsError(try waitForExport { done in
             try workspace.writeMarkedCopy(of: tab, to: protected, completion: done)
-            workspace.openFiles([protected])
+            openAndWait([protected], in: workspace)
         })
         XCTAssertEqual(try Data(contentsOf: protected), existing)
         XCTAssertEqual(tab.savedCopy, marked)
@@ -4052,7 +4098,7 @@ final class ReaderTests: XCTestCase {
         try bytes.write(to: input)
         try bytes.write(to: other)
         let workspace = Workspace()
-        workspace.openFiles([input, other])
+        openAndWait([input, other], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.tabs.first)
         let otherTab = try XCTUnwrap(workspace.active)
@@ -4184,7 +4230,7 @@ final class ReaderTests: XCTestCase {
         let input = directory.file("source.pdf")
         try fixture(pages: 2, rotations: true, userUnit: 2).write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         tab.fit(.page)
@@ -4282,7 +4328,7 @@ final class ReaderTests: XCTestCase {
         let recovery = try DraftRecovery(root: directory.file("recovery"))
         let workspace = Workspace()
         workspace.draftRecovery = recovery
-        workspace.openFiles([path, other])
+        openAndWait([path, other], in: workspace)
         defer { workspace.window.orderOut(nil) }
         workspace.window.setContentSize(workspace.window.contentMinSize)
         let tab = try XCTUnwrap(workspace.tabs.first)
@@ -4392,7 +4438,7 @@ final class ReaderTests: XCTestCase {
         try bytes.write(to: second)
         let workspace = Workspace()
         workspace.draftRecovery = recovery
-        workspace.openFiles([first, second])
+        openAndWait([first, second], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let markTab = try XCTUnwrap(workspace.tabs.first)
         let reviewTab = try XCTUnwrap(workspace.tabs.last)
@@ -4474,7 +4520,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertThrowsError(try DraftRecovery(root: storage))
             let workspace = Workspace()
             workspace.draftRecovery = recovery
-            workspace.openFiles([original])
+            openAndWait([original], in: workspace)
             defer { workspace.window.orderOut(nil) }
             let tab = try XCTUnwrap(workspace.active)
             id = tab.recoveryID
@@ -4557,7 +4603,7 @@ final class ReaderTests: XCTestCase {
         let bytes = try Data(contentsOf: input)
         let workspace = Workspace()
         workspace.draftRecovery = recovery
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let source = try tab.opened.documentForEditing()
@@ -4862,7 +4908,7 @@ final class ReaderTests: XCTestCase {
         ]])
         try bytes.write(to: input)
         let workspace = Workspace()
-        workspace.openFiles([input])
+        openAndWait([input], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let document = tab.opened.document
@@ -4921,7 +4967,7 @@ final class ReaderTests: XCTestCase {
         ])
         try bytes.write(to: path)
         let workspace = Workspace()
-        workspace.openFiles([path])
+        openAndWait([path], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let review = try tab.review.get()
@@ -5049,7 +5095,7 @@ final class ReaderTests: XCTestCase {
             let recovery = try DraftRecovery(root: storage)
             let workspace = Workspace()
             workspace.draftRecovery = recovery
-            workspace.openFiles([input])
+            openAndWait([input], in: workspace)
             defer { workspace.window.orderOut(nil) }
             let tab = try XCTUnwrap(workspace.active)
             id = tab.recoveryID
@@ -5115,7 +5161,7 @@ final class ReaderTests: XCTestCase {
         let path = directory.file("review.pdf")
         try fixture(pages: 1).write(to: path)
         let workspace = Workspace()
-        workspace.openFiles([path])
+        openAndWait([path], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.active)
         let page = try XCTUnwrap(tab.opened.document.page(at: 0))
@@ -5192,7 +5238,7 @@ final class ReaderTests: XCTestCase {
 
         let workspace = Workspace()
         defer { workspace.window.orderOut(nil) }
-        workspace.openFiles([source, other])
+        openAndWait([source, other], in: workspace)
         let tab = try XCTUnwrap(workspace.tabs.first)
         let otherTab = try XCTUnwrap(workspace.tabs.last)
         workspace.select(tab)
@@ -5599,7 +5645,7 @@ final class ReaderTests: XCTestCase {
         let workspace = Workspace()
         let exporter = tool ?? directory.file("missing-qpdf")
         _ = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: exporter))
-        workspace.openFiles([other])
+        openAndWait([other], in: workspace)
         defer { workspace.window.orderOut(nil) }
         let tab = try XCTUnwrap(workspace.tabs.first)
         let otherTab = try XCTUnwrap(workspace.tabs.last)
@@ -6160,6 +6206,15 @@ final class ReaderTests: XCTestCase {
                 return try XCTUnwrap(stream["data"] as? String)
             }
         }
+    }
+
+    private func openAndWait(_ urls: [URL], in workspace: Workspace, file: StaticString = #filePath, line: UInt = #line) {
+        workspace.openFiles(urls)
+        waitForReaderOpens(in: workspace, file: file, line: line)
+    }
+
+    private func waitForReaderOpens(in workspace: Workspace, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNoThrow(try ReaderUISmoke.wait("queued PDF opens") { !workspace.openingFiles }, file: file, line: line)
     }
 
     private func waitForExport(file: StaticString = #filePath, line: UInt = #line,

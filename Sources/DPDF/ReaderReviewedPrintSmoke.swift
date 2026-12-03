@@ -28,6 +28,7 @@ enum ReaderReviewedPrintSmoke {
         defer { preferences.removePersistentDomain(forName: suite) }
         let workspace = Workspace(preferences: preferences)
         workspace.openFiles([input])
+        try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
         defer { workspace.window.orderOut(nil) }
         guard let tab = workspace.active, tab.hasReview, tab.opened.document.pageCount == 50 else {
             throw Failure(message: "Use a reviewed 50-page contract fixture.")
@@ -90,6 +91,7 @@ enum ReaderReviewedPrintSmoke {
                             : "helper: owned reviewed print preparation stayed pending until normal shutdown")
         } else {
             workspace.openInNewTab()
+            try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
             guard let unrelated = workspace.active, unrelated !== tab else {
                 throw Failure(message: "The second tab did not open while preparing a review print.")
             }
@@ -97,6 +99,7 @@ enum ReaderReviewedPrintSmoke {
             try ReaderUISmoke.require(workspace.active === tab && kill(pid, 0) == 0,
                                       "Closing another tab cancelled the print.")
             workspace.openInNewTab()
+            try ReaderUISmoke.wait("the reader tab to open") { !workspace.openingFiles }
             guard let surviving = workspace.active, surviving !== tab else {
                 throw Failure(message: "The surviving reader tab did not open.")
             }

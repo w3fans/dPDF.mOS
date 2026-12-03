@@ -61,7 +61,10 @@ enum ReaderRecoverySmoke {
                               recovery: DraftRecovery) throws {
         let source = try OpenedPDF(url: input)
         let prompts = try unlockPrompts(for: source, password: password)
-        try ReaderPasswordSmoke.drive(prompts) { workspace.openFiles([input]) }
+        try ReaderPasswordSmoke.drive(prompts) {
+            workspace.openFiles([input])
+            try ReaderUISmoke.wait("the recovery sample to open") { !workspace.openingFiles }
+        }
         guard let tab = workspace.active, let page = tab.opened.document.page(at: 0) else {
             throw Failure(message: "The recovery sample did not open.")
         }

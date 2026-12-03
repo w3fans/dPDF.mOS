@@ -45,7 +45,10 @@ enum ReaderPasswordSmoke {
                 try capture(dialog)
                 try dialog.escape()
                 return true
-            })]) { workspace.openFiles([source.url]) }
+            })]) {
+                workspace.openFiles([source.url])
+                try ReaderUISmoke.wait("the cancelled PDF open") { !workspace.openingFiles }
+            }
             try ReaderUISmoke.require(workspace.tabs.isEmpty, "Cancelling the prompt opened a document tab.")
             print("password: Escape cancelled opening without creating a tab")
         } else if let password {
@@ -82,7 +85,10 @@ enum ReaderPasswordSmoke {
                     return dialog.click("Unlock")
                 }))
             }
-            try drive(prompts) { workspace.openFiles([source.url]) }
+            try drive(prompts) {
+                workspace.openFiles([source.url])
+                try ReaderUISmoke.wait("the queued protected PDF opens") { !workspace.openingFiles }
+            }
             let expected = [source.url] + (second.map { [$0.url] } ?? [])
             try ReaderUISmoke.require(workspace.tabs.map { $0.opened.url } == expected
                                       && workspace.tabs.allSatisfy { $0.opened.document.isEncrypted && !$0.opened.document.isLocked },
@@ -281,7 +287,7 @@ enum ReaderPasswordSmoke {
         }
     }
 
-    static func drive(_ prompts: [(String, (Dialog) throws -> Bool)], run: () -> Void) throws {
+    static func drive(_ prompts: [(String, (Dialog) throws -> Bool)], run: () throws -> Void) throws {
         var step = 0
         var error: Error?
         let deadline = ProcessInfo.processInfo.systemUptime + 7
@@ -312,7 +318,7 @@ enum ReaderPasswordSmoke {
         }
         RunLoop.main.add(timer, forMode: .modalPanel)
         defer { timer.invalidate() }
-        run()
+        try run()
         if let error { throw error }
         try ReaderUISmoke.require(step == prompts.count, "The password workflow ended before all expected dialogs.")
     }

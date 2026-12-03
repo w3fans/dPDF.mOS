@@ -120,14 +120,26 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
     private var copyExports: [ObjectIdentifier: CopyExport] = [:]
     private var helperQuitReply: ((Bool) -> Void)?
-    private var pendingFiles: [(url: URL, reuseTabPath: String?)] = []
-    private var openingFilePath: String?
-    private var openingFiles = false
+    private struct OpenRequest {
+        let id = UUID()
+        let url: URL
+        let reuseTabPath: String?
+        let reservation: PDFSource?
+    }
+    private var pendingFiles: [OpenRequest] = []
+    private var openingFile: OpenRequest?
+    private var deferredOpenResult: Result<OpenedPDF, Error>?
+    private let readPDF: (URL) throws -> OpenedPDF
+    var openingFiles: Bool { openingFile != nil || !pendingFiles.isEmpty }
+    var protectedReaderSources: [PDFSource] {
+        tabs.map { $0.opened.source } + pendingFiles.compactMap(\.reservation) + [openingFile?.reservation].compactMap { $0 }
+    }
 
     override convenience init() { self.init(preferences: nil) }
 
-    init(preferences: UserDefaults?) {
+    init(preferences: UserDefaults?, readPDF: @escaping (URL) throws -> OpenedPDF = { try OpenedPDF(url: $0) }) {
         self.preferences = preferences
+        self.readPDF = readPDF
         super.init()
         if let preferences {
             sidebarVisible = preferences.object(forKey: "ReaderSidebarVisible") as? Bool ?? true
@@ -407,31 +419,64 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func enqueueFiles(_ urls: [URL], reusingExistingTabs: Bool) {
         var queued = Set(pendingFiles.compactMap(\.reuseTabPath))
-        if let openingFilePath { queued.insert(openingFilePath) }
+        if let path = openingFile?.reuseTabPath { queued.insert(path) }
         for url in urls {
-            let path = reusingExistingTabs ? ((try? url.pdfCanonicalURL().path) ?? url.standardizedFileURL.path) : nil
+            let reservation = try? PDFSource(reserving: url)
+            let path = reusingExistingTabs
+                ? (reservation?.openedURL.path ?? (try? url.pdfCanonicalURL().path) ?? url.standardizedFileURL.path)
+                : nil
             if let path, !queued.insert(path).inserted { continue }
-            pendingFiles.append((url, path))
+            pendingFiles.append(OpenRequest(url: url, reuseTabPath: path, reservation: reservation))
         }
-        guard !openingFiles else { return }
-        openingFiles = true
-        defer { openingFiles = false }
+        guard openingFile == nil else { return }
         show()
-        while !pendingFiles.isEmpty {
-            let (url, reuseTabPath) = pendingFiles.removeFirst()
-            openingFilePath = reuseTabPath
-            defer { openingFilePath = nil }
-            if let reuseTabPath, let tab = tabs.first(where: { $0.opened.source.openedURL.path == reuseTabPath }) {
+        openNextFile()
+    }
+
+    private func openNextFile() {
+        while let request = pendingFiles.first {
+            pendingFiles.removeFirst()
+            if let path = request.reuseTabPath, let tab = tabs.first(where: { $0.opened.source.openedURL.path == path }) {
                 select(tab)
                 continue
             }
-            do {
-                let opened = try OpenedPDF(url: url)
-                guard unlock(opened) else { continue }
-                try addTab(opened, prepareInBackground: true)
-            } catch {
-                presentError("Could not open \(url.lastPathComponent)", error: error)
+            openingFile = request
+            refreshReaderStatus()
+            DispatchQueue.global(qos: .userInitiated).async { [readPDF, weak self] in
+                let result = Result { try readPDF(request.url) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.openingFile?.id == request.id else { return }
+                    if self.helperQuitReply != nil {
+                        self.deferredOpenResult = result
+                    } else {
+                        self.completeReaderOpen(result)
+                    }
+                }
             }
+            return
+        }
+        refreshReaderStatus()
+    }
+
+    private func completeReaderOpen(_ result: Result<OpenedPDF, Error>) {
+        guard let request = openingFile else { return }
+        finishOpening(result, from: request.url)
+        openingFile = nil
+        openNextFile()
+    }
+
+    private func discardReaderOpens() {
+        pendingFiles.removeAll()
+        openingFile = nil
+        deferredOpenResult = nil
+    }
+
+    private func finishOpening(_ result: Result<OpenedPDF, Error>, from url: URL) {
+        do {
+            let opened = try result.get()
+            if unlock(opened) { try addTab(opened, prepareInBackground: true) }
+        } catch {
+            presentError("Could not open \(url.lastPathComponent)", error: error)
         }
     }
 
@@ -847,14 +892,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             defer { workspace.modalInProgress = false }
             do {
                 let print = try NativePrint(prepared: result.get(), info: info, recentPrinter: workspace.recentPrinter)
-                let sourcesAtDialog = [job.source] + workspace.tabs.map { $0.opened.source }
+                let sourcesAtDialog = [job.source] + workspace.protectedReaderSources
                 if let present {
                     try present(print, sourcesAtDialog)
                 } else {
                     guard print.chooseDestination() else { return }
                     workspace.rememberPrintScaling(fit: job.fit)
                     try print.run(protecting: sourcesAtDialog,
-                                  checkingNewSources: { workspace.tabs.map { $0.opened.source } }) {
+                                  checkingNewSources: { workspace.protectedReaderSources }) {
                         let panel = NSSavePanel()
                         panel.allowedContentTypes = [.pdf]
                         panel.nameFieldStringValue = job.title + " print.pdf"
@@ -1646,7 +1691,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         guard printExecution != nil || recoveryExecution != nil || !copyExports.isEmpty || !presentationJobs.isEmpty else {
-            return confirmQuit() ? .terminateNow : .terminateCancel
+            guard confirmQuit() else { return .terminateCancel }
+            discardReaderOpens()
+            return .terminateNow
         }
         if helperQuitReply == nil {
             helperQuitReply = reply
@@ -1661,8 +1708,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func finishHelperQuit() {
         guard printExecution == nil, recoveryExecution == nil, copyExports.isEmpty, presentationJobs.isEmpty,
               let reply = helperQuitReply else { return }
+        let quit = confirmQuit()
         helperQuitReply = nil
-        reply(confirmQuit())
+        if quit {
+            discardReaderOpens()
+        } else if let deferredOpenResult {
+            self.deferredOpenResult = nil
+            completeReaderOpen(deferredOpenResult)
+        }
+        reply(quit)
     }
 
     private func confirmQuit() -> Bool {
@@ -1994,9 +2048,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                         (try? result.get())?.discard()
                         throw PDFExportError.cancelled
                     }
-                    try result.get().publish(protecting: self.tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources))
+                    try result.get().publish(protecting: self.protectedReaderSources + tab.marks.flatMap(\.sources))
                     tab.savedCopy = url
-                    if reopen { self.openFiles([url]) }
+                    if reopen {
+                        self.show()
+                        self.finishOpening(Result { try OpenedPDF(url: url) }, from: url)
+                    }
                     try didPublish?(self)
                     completion?(.success(()))
                 } catch PDFExportError.cancelled {
@@ -2247,6 +2304,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let message: String?
         if activeSaves > 0 { message = discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…" }
         else if recoveryExecution != nil { message = "Recovering PDF draft…" }
+        else if openingFiles { message = "Opening PDF…" }
         else if active?.presentationExecution != nil { message = "Preparing page sizes…" }
         else if let navigationFeedback { message = navigationFeedback }
         else { message = active?.opened.needsReaderPresentation == true ? "Page sizes unavailable" : nil }

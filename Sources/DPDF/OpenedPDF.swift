@@ -44,7 +44,9 @@ final class OpenedPDF {
     private let protectedPDFTool: URL?
 
     convenience init(url: URL, protectedPDFTool: URL? = nil) throws {
-        let file = try FileHandle(forReadingFrom: url)
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? file.close() }
         let source = try PDFSource(url: url, descriptor: file.fileDescriptor)
         try self.init(url: url, snapshot: file.readToEnd() ?? Data(), source: source,
@@ -185,6 +187,16 @@ struct PDFSource: Codable, Sendable {
     init(url: URL, descriptor: Int32) throws {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw PDFError.systemError() }
+        try self.init(url: url, info: info)
+    }
+
+    init(reserving url: URL) throws {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { throw PDFError.systemError() }
+        try self.init(url: url, info: info)
+    }
+
+    private init(url: URL, info: stat) throws {
         guard info.st_mode & S_IFMT == S_IFREG else { throw PDFError.invalidDocument }
         self.url = url
         self.openedURL = try url.pdfCanonicalURL()
