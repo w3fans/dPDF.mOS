@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m9 - 2026-12-03
+
+- Add a native reader smoke command that opens the shared sample contract and exercises text selection, Find, tabs, page entry, view rotation, fit and byte-identical Save As.
+
 ## 0.1.64-m8 - 2026-12-03
 
 - Verify original page streams when re-exporting review PDFs that already contain signatures or stamps. Apply the same check to filtered and clean copies. Require qpdf when a review rewrite would otherwise risk altering the streams of a stamped PDF.

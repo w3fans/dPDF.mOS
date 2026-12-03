@@ -18,6 +18,7 @@ enum ReaderCommand {
         case testNativePrint = "--test-native-print"
         case benchmark = "--benchmark-reader"
         case renderTiles = "--check-render-tiles"
+        case smokeUI = "--smoke-ui"
 
         var usage: String {
             switch self {
@@ -35,13 +36,14 @@ enum ReaderCommand {
             case .testNativePrint: return rawValue + " SOURCE OUTPUT.pdf CURRENT RANGE fit|actual"
             case .benchmark: return rawValue + " PDF [--compare-eager]"
             case .renderTiles: return rawValue + " PDF PAGE WIDTH HEIGHT ROTATION [REFERENCE.ppm]"
+            case .smokeUI: return rawValue + " SAMPLE.pdf"
             }
         }
 
         var argumentCount: ClosedRange<Int> {
             switch self {
             case .help, .version: return 0...0
-            case .probe: return 1...1
+            case .probe, .smokeUI: return 1...1
             case .page, .search: return 2...2
             case .select: return 6...6
             case .render: return 3...4
@@ -112,6 +114,9 @@ enum ReaderCommand {
             }
             let file = URL(fileURLWithPath: arguments[0])
             try printJSON(ReaderBenchmark.measure(file, compareEager: arguments.count == 2, render: ReaderRaster.render))
+            return
+        case .smokeUI:
+            try ReaderUISmoke.run(URL(fileURLWithPath: arguments[0]))
             return
         case .renderTiles:
             guard let width = Int(arguments[2]), let height = Int(arguments[3]), let turn = Int(arguments[4]) else {

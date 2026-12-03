@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the headless interface of the assembled local Mac app."""
+"""Check the command-line interface of the assembled local Mac app."""
 
 import json
 import os
@@ -61,6 +61,7 @@ def main():
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
     check_benchmark(binary, make_pdf)
     check_tiles(binary, make_pdf)
+    check_reader_ui(binary, make_pdf)
     check_marks(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
@@ -71,6 +72,37 @@ def main():
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
+
+
+def check_reader_ui(binary, make_pdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-ui-") as directory:
+        root = Path(directory)
+        input_pdf = root / "sample contract.pdf"
+        original = make_pdf(50, cropped=True)
+        input_pdf.write_bytes(original)
+        args = [binary, "--smoke-ui", input_pdf]
+        result = subprocess.run(args, text=True, capture_output=True, timeout=30)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        for marker in (
+            "first page and thumbnails ready; pages=50 bookmarks=50",
+            "native text-region drag and Select All extract expected text",
+            "search found 100 occurrences",
+            "native tab switching and continuous navigation ready",
+            "page entry reached the last page (clamped) and page 1",
+            "Save As after view changes wrote byte-identical PDF",
+        ):
+            assert marker in result.stdout, result.stdout
+        assert result.stdout.splitlines()[-1] == "smoke: complete", result.stdout
+        assert input_pdf.read_bytes() == original
+        result = subprocess.run(args, text=True, capture_output=True, timeout=10,
+                                env=dict(os.environ, DPDF_SMOKE_CLIPBOARD="1"))
+        assert result.returncode == 1 and "Unsupported macOS smoke options" in result.stderr
+        assert "smoke: complete" not in result.stdout
+        bad_fixture = root / "ordinary document.pdf"
+        bad_fixture.write_bytes(make_pdf(1))
+        invalid = subprocess.run([binary, "--smoke-ui", bad_fixture], text=True, capture_output=True, timeout=10)
+        assert invalid.returncode == 1 and "at least two pages" in invalid.stderr
+    print("PASS: native reader UI selection, Find, tabs, view changes and byte-identical Save As")
 
 
 def check_tiles(binary, make_pdf):

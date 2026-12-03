@@ -70,6 +70,11 @@ quarter turns using the same PDFKit drawing path as the page probe. Its
 the full-page reference and reports native edge differences. The command
 returns failure when any pixel differs and can save a PPM reference to a
 separate path.
+With a graphical login, `--smoke-ui SAMPLE.pdf` opens the shared contract sample
+in the AppKit reader and verifies the first page, thumbnails, text drag, Select
+All, Find, tab switching, page entry, facing view rotation, fit and byte-identical
+Save As. Its scratch copies are local and the original stays untouched. The
+Fedora smoke options selected through `DPDF_SMOKE_*` remain unimplemented.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement

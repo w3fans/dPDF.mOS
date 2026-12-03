@@ -69,7 +69,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let canvas = NSView()
     private let sidebar = NSStackView()
     private let pageActions = NSView()
-    private let thumbnails = PDFThumbnailView()
+    let thumbnails = PDFThumbnailView()
     private var thumbnailUpdatePending = false
     private let outline = NSOutlineView()
     private let outlineScroll = NSScrollView()
