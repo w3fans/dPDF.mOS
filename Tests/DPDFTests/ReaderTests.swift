@@ -5043,13 +5043,9 @@ final class ReaderTests: XCTestCase {
     }
 
     func testReviewCatalogUpdatesClassicTrailerWithInlineDictionary() throws {
-        let first = "dpdf-export:32e04799-cb09-42f3-a78a-63d79115fdf8:1"
-        let second = "dpdf-export:32e04799-cb09-42f3-a78a-63d79115fdf8:2"
-        let hex = try XCTUnwrap(second.data(using: .utf16BigEndian)).map { String(format: "%02X", $0) }.joined()
         let original = fixture(pages: 2, pageAnnotations: [
-            ["<< /Type /Annot /Subtype /Text /Rect [20 50 42 72] /T (\(first)) /Contents (First) >>"],
-            ["<< /Type /Annot /Subtype /Text /Rect [30 80 52 102] /T<FEFF\(hex)> /Contents (Second) >>",
-             "<< /Type /Annot /Subtype /Text /Rect [65 80 87 102] /T (External author) /Contents (Other note) >>"],
+            [],
+            ["<< /Type /Annot /Subtype /Text /Rect [65 80 87 102] /T (External author (/Annots [99 0 R])) /Contents (Other note) >>"],
         ])
         let raw = Data("trailer\n<<".utf8)
         let trailer = try XCTUnwrap(original.range(of: raw))
@@ -5060,18 +5056,30 @@ final class ReaderTests: XCTestCase {
              "visible":true,"filter":"current","revisions":[{"id":1,"label":"Contrôle"}],"remarks":[]}
             """.utf8)
         let namePrefix = "dpdf-review:d790ba9d-5414-4a2e-a004-55c338baabf1:"
+        let note = ReviewAssembly.Remark(kind: "Text", name: namePrefix + "1", text: "Contrôle §1", subject: "Review",
+                                         flags: 4, bounds: CGRect(x: 125, y: 430, width: 22, height: 22), quad: [])
+        let highlight = ReviewAssembly.Remark(kind: "Highlight", name: namePrefix + "2", text: "Inspect §2", subject: "Review",
+                                              flags: 4, bounds: CGRect(x: 200, y: 400, width: 65, height: 20), quad: [
+                                                CGPoint(x: 0, y: 20), CGPoint(x: 65, y: 20), .zero, CGPoint(x: 65, y: 0),
+                                              ])
+        let additions: [ReviewAssembly.ModelRemark] = [.init(page: 0, remark: note), .init(page: 1, remark: highlight)]
         let annotated = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
-                                                            annotationNames: [first: namePrefix + "1", second: namePrefix + "2"])
+                                                            adding: additions, pageCount: 2)
         XCTAssertThrowsError(try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
-                                                                  annotationNames: ["missing": namePrefix + "3"]))
+                                                                  adding: additions, pageCount: 1))
         let document = try XCTUnwrap(PDFDocument(data: annotated))
         let nameKey = PDFAnnotationKey(rawValue: "/NM")
-        for index in 0..<2 {
-            let note = try XCTUnwrap(document.page(at: index)?.annotations.first)
-            XCTAssertEqual(note.value(forAnnotationKey: nameKey) as? String, namePrefix + String(index + 1))
-            XCTAssertNil(note.userName)
+        for (index, expected) in [(0, note), (1, highlight)] {
+            let item = try XCTUnwrap(document.page(at: index)?.annotations.last)
+            XCTAssertEqual(item.value(forAnnotationKey: nameKey) as? String, expected.name)
+            XCTAssertEqual(item.type, expected.kind)
+            XCTAssertEqual(item.contents, expected.text)
+            XCTAssertTrue(item.shouldPrint)
         }
-        XCTAssertEqual(document.page(at: 1)?.annotations.last?.userName, "External author")
+        let markup = try XCTUnwrap(document.page(at: 1)?.annotations.last)
+        XCTAssertEqual(markup.quadrilateralPoints?.count, 4)
+        XCTAssertTrue(markup.hasAppearanceStream)
+        XCTAssertEqual(document.page(at: 1)?.annotations.first?.userName, "External author (/Annots [99 0 R])")
         let review = try ReviewRevisions(document: document)
         XCTAssertEqual(review.revisions.map(\.label), ["Contrôle"])
         XCTAssertEqual(review.state.filter, .current)
@@ -5311,9 +5319,9 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(marks[2].quadrilateralPoints?.count, 4)
         if tool != nil {
             XCTAssertTrue(marks[3].hasAppearanceStream)
-            XCTAssertTrue(marks[1].hasAppearanceStream)
-            XCTAssertTrue(marks[2].hasAppearanceStream)
         }
+        XCTAssertTrue(marks[1].hasAppearanceStream)
+        XCTAssertTrue(marks[2].hasAppearanceStream)
         XCTAssertEqual(marks[1].bounds.minX, 200, accuracy: 0.1)
         XCTAssertEqual(marks[1].bounds.maxY, 420, accuracy: 0.1)
         let catalog = try XCTUnwrap(saved.document.documentRef?.catalog)

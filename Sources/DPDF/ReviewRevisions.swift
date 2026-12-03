@@ -621,7 +621,19 @@ final class ReviewRevisions {
         if let workspace, review.workspaceID != workspace { throw ReviewError.invalid }
         let removed = review.annotations.filter { draft.edits[$0.id] == .remove }
         let retained = review.annotations.filter { draft.edits[$0.id] != .remove }
-        let generated = try review.prepareAnnotations(for: draft, in: document)
+        let labels = Dictionary(uniqueKeysWithValues: (review.originalRevisions + draft.revisions).map { ($0.id, $0.label) })
+        let additions: [ReviewAssembly.ModelRemark] = try draft.placements.map { placement in
+            let remark = placement.remark
+            guard let page = document.page(at: remark.page), let label = labels[remark.revision] else {
+                throw ReviewError.invalid
+            }
+            let bounds = review.presentationRectangle(for: placement)
+            let quad = remark.kind == .note ? [] : ReviewGeometry(rectangle: bounds, on: page).quad.map(\.pointValue)
+            return .init(page: remark.page, remark: .init(
+                kind: remark.kind.annotationType, name: "\(review.workspacePrefix)\(remark.id)",
+                text: remark.text, subject: label, flags: printFlags(0, visible: state.shows(remark.revision)),
+                bounds: bounds, quad: quad))
+        }
         let metadata = try review.metadata(with: state, draft: draft, pageCount: document.pageCount, reconcile: true)
         let output: Data
         let identifiers: [Int: Set<String>]
@@ -637,17 +649,8 @@ final class ReviewRevisions {
                 changes[page, default: .init()].existing[index] = draft.edits[item.id] == .remove
                     ? .remove : .update(flags: printFlags(flags, visible: state.shows(item.revision)), text: text)
             }
-            for item in generated {
-                let annotation = item.annotation
-                guard let name = Self.name(of: annotation), let kind = annotation.type,
-                      let subject = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/Subj")) as? String else {
-                    throw ReviewError.outputUnavailable
-                }
-                let page = document.index(for: item.page)
-                changes[page, default: .init()].additions.append(.init(
-                    kind: kind, name: name, text: annotation.contents ?? "", subject: subject,
-                    flags: printFlags(0, visible: state.shows(item.revision)), bounds: annotation.bounds,
-                    quad: annotation.quadrilateralPoints?.map(\.pointValue) ?? []))
+            for item in additions {
+                changes[item.page, default: .init()].additions.append(item.remark)
             }
             (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
                                                        metadata: metadata, marks: marks, tool: tool)
@@ -656,24 +659,11 @@ final class ReviewRevisions {
             for item in retained where item.isRoot {
                 if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
             }
-            // Older PDFKit writers drop /NM from freshly created annotations,
-            // but serialize the standard author field. Convert this temporary
-            // author to /NM before the copy can be published.
-            let transportID = UUID().uuidString.lowercased()
-            var annotationNames: [String: String] = [:]
-            for item in generated {
-                guard let name = Self.name(of: item.annotation) else { throw ReviewError.verificationFailed(.remarkIdentity) }
-                let marker = "dpdf-export:\(transportID):\(item.id)"
-                annotationNames[marker] = name
-                item.annotation.removeValue(forAnnotationKey: nameKey)
-                item.annotation.userName = marker
-                item.page.addAnnotation(item.annotation)
-            }
             identifiers = [:]
-            try setPrintVisibility(of: retained + generated, state: state)
+            try setPrintVisibility(of: retained, state: state)
             guard let serialized = document.dataRepresentation() else { throw ReviewError.verificationFailed(.document) }
             output = try ReviewCatalog.replacingMetadata(in: serialized, with: metadata, inserting: inserting,
-                                                        annotationNames: annotationNames)
+                                                        adding: additions, pageCount: document.pageCount)
         }
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.verificationFailed(.document)

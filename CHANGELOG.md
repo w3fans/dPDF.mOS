@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m5 - 2026-12-03
+
+- Write new review notes, highlights, and underlines directly into the PDF when qpdf is unavailable. New remarks use the same annotation types, geometry, and markup appearances as the qpdf export.
+
 ## 0.1.64-m4 - 2026-12-03
 
 - Add the headless reader benchmark for PDFKit, with first-frame timings, an ordered render workload, bounded cache reporting, and optional page geometry comparison.

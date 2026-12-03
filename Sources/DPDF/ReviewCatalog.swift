@@ -1,13 +1,14 @@
 import Foundation
+import CoreGraphics
 
 // PDFKit preserves the existing review catalog entry but exposes no catalog setter.
-// Update the catalog and any transport fields in PDFKit's classic cross-reference output.
+// Update the catalog and attach authored annotations in PDFKit's classic output.
 enum ReviewCatalog {
     static func replacingMetadata(in data: Data, with metadata: Data, inserting: Bool = false,
-                                  annotationNames: [String: String] = [:]) throws -> Data {
+                                  adding additions: [ReviewAssembly.ModelRemark] = [], pageCount: Int = 0) throws -> Data {
         guard let json = String(data: metadata, encoding: .utf8) else { throw ReviewError.verificationFailed(.catalog) }
         let encoded = Data(((inserting ? " /dPDFReview " : "/dPDFReview ") + pdfString(json) + (inserting ? " " : "")).utf8)
-        return try rewritingMetadata(in: data, with: encoded, inserting: inserting, annotationNames: annotationNames)
+        return try rewritingMetadata(in: data, with: encoded, inserting: inserting, adding: additions, pageCount: pageCount)
     }
 
     private static func pdfString(_ value: String) -> String {
@@ -27,7 +28,7 @@ enum ReviewCatalog {
     }
 
     private static func rewritingMetadata(in data: Data, with encoded: Data, inserting: Bool = false,
-                                          annotationNames: [String: String] = [:]) throws -> Data {
+                                          adding additions: [ReviewAssembly.ModelRemark] = [], pageCount: Int = 0) throws -> Data {
         let tail = String(decoding: data.suffix(1024), as: UTF8.self)
         guard let match = groups(#"startxref\s+(\d+)\s+%%EOF\s*$"#, in: tail),
               let xref = Int(match[0]), xref > 0, xref < data.count else { throw ReviewError.verificationFailed(.catalog) }
@@ -73,14 +74,57 @@ enum ReviewCatalog {
             field = try metadataRange(in: objectText)
         }
         let range = (entry.offset + field.lowerBound)..<(entry.offset + field.upperBound)
-        let sortedEntries = entries.values.sorted { $0.offset < $1.offset }
-        var edits = try annotationEdits(in: data, entries: sortedEntries, end: xref, names: annotationNames)
+        let sortedEntries = entries.sorted { $0.value.offset < $1.value.offset }
+        var trailerOutput = trailer
+        var annotationObjects: [Data] = []
+        var firstNewObject = 0
+        var edits: [Replacement] = []
+        if !additions.isEmpty {
+            let trailerRange = NSRange(location: 0, length: trailer.utf16.count)
+            let sizeField = try NSRegularExpression(pattern: #"/Size\s+(\d+)\b"#).matches(in: trailer, range: trailerRange)
+            guard sizeField.count == 1, let sizeRange = Range(sizeField[0].range(at: 1), in: trailer),
+                  let size = Int(trailer[sizeRange]), size > (entries.keys.max() ?? 0),
+                  size < Int32.max - 20_000, additions.count <= 10_000 else {
+                throw ReviewError.verificationFailed(.document)
+            }
+            firstNewObject = size
+            var objects: [ReviewPageTree.Reference: Range<Int>] = [:]
+            for (index, current) in sortedEntries.enumerated() {
+                let next = index + 1 < sortedEntries.count ? sortedEntries[index + 1].value.offset : xref
+                guard current.value.offset < next, next <= xref else { throw ReviewError.verificationFailed(.document) }
+                let reference = ReviewPageTree.Reference(object: current.key, generation: current.value.generation)
+                objects[reference] = current.value.offset..<next
+            }
+            let tree = ReviewPageTree(data: data, objects: objects)
+            let pages = try tree.pages(root: .init(object: object, generation: generation), count: pageCount)
+            let grouped = Dictionary(grouping: additions, by: \.page)
+            for index in grouped.keys.sorted() {
+                guard pages.indices.contains(index), let items = grouped[index] else {
+                    throw ReviewError.verificationFailed(.document)
+                }
+                let page = pages[index]
+                var references = ""
+                for item in items {
+                    references += try append(item.remark, on: page.reference, from: firstNewObject, to: &annotationObjects)
+                }
+                if let field = page.annotations {
+                    let contents = try tree.arrayContents(field)
+                    var replacement = Data("[".utf8)
+                    replacement.append(data[contents])
+                    replacement.append(contentsOf: ("\n" + references + "]").utf8)
+                    edits.append(Replacement(range: field, bytes: replacement))
+                } else {
+                    edits.append(Replacement(range: page.close..<page.close, bytes: Data((" /Annots [" + references + "] ").utf8)))
+                }
+            }
+            trailerOutput.replaceSubrange(sizeRange, with: String(size + annotationObjects.count))
+        }
         edits.append(Replacement(range: range, bytes: encoded))
         edits.sort { $0.range.lowerBound < $1.range.lowerBound }
         var tableLines = lines
         var delta = 0
         var editIndex = 0
-        for item in sortedEntries {
+        for (_, item) in sortedEntries {
             while editIndex < edits.count, edits[editIndex].range.upperBound <= item.offset {
                 delta += edits[editIndex].bytes.count - edits[editIndex].range.count
                 editIndex += 1
@@ -92,7 +136,7 @@ enum ReviewCatalog {
         for index in tableLines.indices where tableLines[index].hasSuffix(" f") {
             tableLines[index].append(" ")
         }
-        var result = Data()
+        var result = Data(capacity: data.count)
         var position = 0
         for edit in edits {
             guard position <= edit.range.lowerBound else { throw ReviewError.verificationFailed(.catalog) }
@@ -101,9 +145,20 @@ enum ReviewCatalog {
             position = edit.range.upperBound
         }
         result.append(data[position..<xref])
+        if !annotationObjects.isEmpty {
+            result.append(10)
+            tableLines.append("\(firstNewObject) \(annotationObjects.count)")
+            for (index, object) in annotationObjects.enumerated() {
+                guard result.count <= 9_999_999_999 else { throw ReviewError.verificationFailed(.catalog) }
+                tableLines.append(String(format: "%010lld 00000 n ", Int64(result.count)))
+                result.append(contentsOf: "\(firstNewObject + index) 0 obj\n".utf8)
+                result.append(object)
+                result.append(contentsOf: "\nendobj\n".utf8)
+            }
+        }
         let newXref = result.count
         result.append(Data((tableLines.joined(separator: "\n")
-                           + "\ntrailer\n\(trailer)\nstartxref\n\(newXref)\n%%EOF\n").utf8))
+                           + "\ntrailer\n\(trailerOutput)\nstartxref\n\(newXref)\n%%EOF\n").utf8))
         return result
     }
 
@@ -112,50 +167,36 @@ enum ReviewCatalog {
         let bytes: Data
     }
 
-    private static func annotationEdits(in data: Data, entries: [Entry], end: Int,
-                                        names: [String: String]) throws -> [Replacement] {
-        guard !names.isEmpty else { return [] }
-        let author = try NSRegularExpression(pattern: #"/T[\x00\t\n\f\r ]*(\(dpdf-export:[\da-f-]+:\d+\)|<[\da-fA-F\t\n\f\r ]+>)"#)
-        let subtype = try NSRegularExpression(pattern: #"/Subtype[\x00\t\n\f\r ]*/(?:Text|Highlight|Underline)\b"#)
-        let subtypeToken = Data("/Subtype".utf8)
-        var remaining = names
-        var edits: [Replacement] = []
-        for (index, entry) in entries.enumerated() {
-            let next = index + 1 < entries.count ? entries[index + 1].offset : end
-            guard entry.offset < next, next <= end else { throw ReviewError.verificationFailed(.catalog) }
-            // A transport field lives in a small standalone annotation dictionary.
-            let raw = data[entry.offset..<next]
-            guard raw.count <= 64 * 1024, raw.range(of: subtypeToken) != nil else { continue }
-            let object = String(decoding: raw.map(UInt16.init), as: UTF16.self)
-            let search = NSRange(location: 0, length: object.utf16.count)
-            guard subtype.firstMatch(in: object, range: search) != nil else { continue }
-            for match in author.matches(in: object, range: search) {
-                guard let value = Range(match.range(at: 1), in: object),
-                      let marker = transportString(object[value]),
-                      let name = remaining.removeValue(forKey: marker) else { continue }
-                let range = (entry.offset + match.range.location)..<(entry.offset + NSMaxRange(match.range))
-                edits.append(Replacement(range: range, bytes: Data(("/NM " + pdfString(name)).utf8)))
-            }
+    private static func append(_ remark: ReviewAssembly.Remark, on page: ReviewPageTree.Reference,
+                               from first: Int, to objects: inout [Data]) throws -> String {
+        guard ["Text", "Highlight", "Underline"].contains(remark.kind) else { throw ReviewError.verificationFailed(.remarkIdentity) }
+        let bounds = remark.bounds
+        func array(_ values: [CGFloat]) -> String {
+            "[" + values.map { String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), $0) }
+                .joined(separator: " ") + "]"
         }
-        guard remaining.isEmpty else { throw ReviewError.verificationFailed(.remarkIdentity) }
-        return edits
-    }
-
-    private static func transportString(_ token: Substring) -> String? {
-        let body = token.dropFirst().dropLast()
-        if token.hasPrefix("(") { return String(body) }
-        let hex = body.filter { !$0.isWhitespace }
-        guard hex.count.isMultiple(of: 2), hex.count <= 512 else { return nil }
-        var bytes = Data()
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
+        let rectangle = array([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY])
+        let color = array(remark.color.map { CGFloat($0) })
+        let appearance: String
+        if remark.kind == "Text" {
+            appearance = "/Name /Note"
+        } else {
+            let operators = try remark.markupOperators()
+            let resources = remark.kind == "Highlight" ? "<< /ExtGState << /Highlight << /ca 0.35 /BM /Multiply >> >> >>" : "<< >>"
+            let box = array([0, 0, bounds.width, bounds.height])
+            let form = first + objects.count
+            let stream = "<< /Type /XObject /Subtype /Form /BBox \(box) /Resources \(resources) /Length \(operators.utf8.count) >>"
+            objects.append(Data((stream + "\nstream\n" + operators + "endstream").utf8))
+            appearance = "/QuadPoints \(array(remark.pageQuad)) /AP << /N \(form) 0 R >>"
         }
-        if bytes.starts(with: [0xfe, 0xff]) { return String(data: bytes.dropFirst(2), encoding: .utf16BigEndian) }
-        return String(data: bytes, encoding: .utf8)
+        let reference = first + objects.count
+        let dictionary = """
+            << /Type /Annot /Subtype /\(remark.kind) /P \(page.encoded) /NM \(pdfString(remark.name))
+            /Contents \(pdfString(remark.text)) /Subj \(pdfString(remark.subject)) /F \(remark.flags)
+            /Rect \(rectangle) /C \(color) \(appearance) >>
+            """
+        objects.append(Data(dictionary.utf8))
+        return " \(reference) 0 R"
     }
 
     private struct Entry {

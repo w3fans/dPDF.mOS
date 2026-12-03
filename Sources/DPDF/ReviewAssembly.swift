@@ -20,6 +20,25 @@ enum ReviewAssembly {
         let flags: Int
         let bounds: CGRect
         let quad: [CGPoint]
+
+        var color: [Double] { kind == "Underline" ? [0.15, 0.35, 0.85] : [1, 0.8, 0] }
+
+        var pageQuad: [CGFloat] { quad.flatMap { [bounds.minX + $0.x, bounds.minY + $0.y] } }
+
+        func markupOperators() throws -> String {
+            guard quad.count == 4 else { throw ReviewError.outputUnavailable }
+            func coordinates(_ point: CGPoint) -> String {
+                String(format: "%.6f %.6f", locale: Locale(identifier: "en_US_POSIX"), point.x, point.y)
+            }
+            if kind == "Underline" {
+                let top = quad[0]
+                let bottom = quad[2]
+                let offset = CGPoint(x: (top.x - bottom.x) * 0.08, y: (top.y - bottom.y) * 0.08)
+                let ends = quad.suffix(2).map { coordinates(CGPoint(x: $0.x + offset.x, y: $0.y + offset.y)) }
+                return "q 0.15 0.35 0.85 RG 1 w \(ends[0]) m \(ends[1]) l S Q\n"
+            }
+            return "q /Highlight gs 1 0.8 0 rg 0 0 \(coordinates(CGPoint(x: bounds.width, y: bounds.height))) re f Q\n"
+        }
     }
 
     struct PageChanges {
@@ -243,12 +262,10 @@ enum ReviewAssembly {
         private mutating func remarkDictionary(_ remark: Remark, on page: String,
                                                preserving original: [String: Any]) throws -> [String: Any] {
             let bounds = remark.bounds
-            let underlined = remark.kind == "Underline"
-            let color: [Double] = underlined ? [0.15, 0.35, 0.85] : [1, 0.8, 0]
             let values: [String: Any] = [
                 "/Type": "/Annot", "/Subtype": "/" + remark.kind, "/P": page,
                 "/NM": "u:" + remark.name, "/Contents": "u:" + remark.text, "/Subj": "u:" + remark.subject,
-                "/F": remark.flags, "/C": color,
+                "/F": remark.flags, "/C": remark.color,
                 "/Rect": [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY],
             ]
             var annotation = original.merging(values) { _, edited in edited }
@@ -257,9 +274,8 @@ enum ReviewAssembly {
             if remark.kind == "Text" {
                 annotation["/Name"] = "/Note"
             } else {
-                guard remark.quad.count == 4 else { throw ReviewError.outputUnavailable }
-                annotation["/QuadPoints"] = remark.quad.flatMap { [bounds.minX + $0.x, bounds.minY + $0.y] }
-                annotation["/AP"] = ["/N": try addMarkupAppearance(remark, underlined: underlined)]
+                annotation["/QuadPoints"] = remark.pageQuad
+                annotation["/AP"] = ["/N": try addMarkupAppearance(remark)]
             }
             return annotation
         }
@@ -380,28 +396,14 @@ enum ReviewAssembly {
             }
         }
 
-        private mutating func addMarkupAppearance(_ remark: Remark, underlined: Bool) throws -> String {
-            let size = remark.bounds.size
-            func coordinates(_ point: CGPoint) -> String {
-                String(format: "%.6f %.6f", locale: Locale(identifier: "en_US_POSIX"), point.x, point.y)
-            }
-            let operators: String
-            var resources: [String: Any] = [:]
-            if underlined {
-                let top = remark.quad[0]
-                let bottom = remark.quad[2]
-                let offset = CGPoint(x: (top.x - bottom.x) * 0.08, y: (top.y - bottom.y) * 0.08)
-                let ends = remark.quad.suffix(2).map { coordinates(CGPoint(x: $0.x + offset.x, y: $0.y + offset.y)) }
-                operators = "q 0.15 0.35 0.85 RG 1 w \(ends[0]) m \(ends[1]) l S Q\n"
-            } else {
-                resources["/ExtGState"] = ["/Highlight": ["/ca": 0.35, "/BM": "/Multiply"]]
-                operators = "q /Highlight gs 1 0.8 0 rg 0 0 \(coordinates(CGPoint(x: size.width, y: size.height))) re f Q\n"
-            }
+        private mutating func addMarkupAppearance(_ remark: Remark) throws -> String {
+            let resources: [String: Any] = remark.kind == "Highlight"
+                ? ["/ExtGState": ["/Highlight": ["/ca": 0.35, "/BM": "/Multiply"]]] : [:]
             let dictionary: [String: Any] = [
                 "/Type": "/XObject", "/Subtype": "/Form", "/Resources": resources,
-                "/BBox": [0, 0, size.width, size.height],
+                "/BBox": [0, 0, remark.bounds.width, remark.bounds.height],
             ]
-            return try add(["stream": ["dict": dictionary, "data": Data(operators.utf8).base64EncodedString()]])
+            return try add(["stream": ["dict": dictionary, "data": Data(remark.markupOperators().utf8).base64EncodedString()]])
         }
 
         private mutating func addAppearance(from generated: PageAssembly.DocumentMetadata, at index: Int,
