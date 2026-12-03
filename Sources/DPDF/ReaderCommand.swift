@@ -16,6 +16,7 @@ enum ReaderCommand {
         case marks = "--marks"
         case nativePrint = "--native-print"
         case testNativePrint = "--test-native-print"
+        case benchmark = "--benchmark-reader"
 
         var usage: String {
             switch self {
@@ -31,6 +32,7 @@ enum ReaderCommand {
             case .marks: return MarkCommand.usage
             case .nativePrint: return rawValue + " SOURCE CURRENT RANGE fit|actual [PRINTER] [OPEN_PATHS.json] < SNAPSHOT.pdf"
             case .testNativePrint: return rawValue + " SOURCE OUTPUT.pdf CURRENT RANGE fit|actual"
+            case .benchmark: return rawValue + " PDF [--compare-eager]"
             }
         }
 
@@ -47,6 +49,7 @@ enum ReaderCommand {
             case .marks: return 1...6
             case .nativePrint: return 4...6
             case .testNativePrint: return 5...5
+            case .benchmark: return 1...2
             }
         }
     }
@@ -99,6 +102,13 @@ enum ReaderCommand {
             return
         case .nativePrint, .testNativePrint:
             try PrintCommand.run(arguments, diagnostic: command == .testNativePrint)
+            return
+        case .benchmark:
+            guard arguments.count == 1 || arguments[1] == "--compare-eager" else {
+                throw Failure(message: "Usage: dPDF " + command.usage)
+            }
+            let file = URL(fileURLWithPath: arguments[0])
+            try printJSON(ReaderBenchmark.measure(file, compareEager: arguments.count == 2, render: render))
             return
         default:
             break

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m4 - 2026-12-03
+
+- Add the headless reader benchmark for PDFKit, with first-frame timings, an ordered render workload, bounded cache reporting, and optional page geometry comparison.
+
 ## 0.1.64-m3 - 2026-12-03
 
 - Preserve standard annotation IDs when exporting new review remarks without qpdf, including on PDFKit versions that omit the IDs when saving.

@@ -59,6 +59,7 @@ def main():
         assert invoke("--render-page", source, "1", alias, check=False).returncode != 0
         assert alias.read_bytes() == source.read_bytes() == original
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
+    check_benchmark(binary, make_pdf)
     check_marks(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
@@ -69,6 +70,39 @@ def main():
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
+
+
+def check_benchmark(binary, make_pdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-benchmark-") as directory:
+        source = Path(directory) / "Large review Žig.pdf"
+
+        def call(*args, check=True):
+            return subprocess.run([binary, "--benchmark-reader", source, *args], capture_output=True,
+                                  check=check, timeout=60)
+
+        for rotation in (0, 90, 180, 270):
+            original = make_pdf(10, rotation=rotation, cropped=True, user_unit=2)
+            source.write_bytes(original)
+            report = json.loads(call("--compare-eager").stdout)
+            assert report["schema_version"] == 1 and report["engine"] == "pdfkit"
+            assert report["pages"] == report["bookmarks"] == 10 and report["input_bytes"] == len(original)
+            assert report["comparison"]["geometry_matches_loaded"], report["comparison"]
+            assert report["comparison"]["mismatches"] == []
+            assert [(s["name"], s["page"]) for s in report["samples"]] == [
+                ("page_7", 7), ("last_page", 10), ("zoom", 1), ("thumbnail", 1), ("revisit", 1),
+            ]
+            assert [s["cache_hit"] for s in report["samples"]] == [False, False, False, False, True]
+            assert report["cache_bytes"] <= report["cache_budget_bytes"] == 64 * 1024 * 1024
+            assert report["cache_bytes"] == report["first_frame_bytes"] + sum(s["frame_bytes"] for s in report["samples"][:-1])
+            assert all(s["width"] <= 3072 and s["height"] <= 4096
+                       and s["frame_bytes"] == 4 * s["width"] * s["height"] for s in report["samples"])
+            assert report["first_page_ready_ms"] >= report["first_render_ms"] > 0
+            assert source.read_bytes() == original
+        assert json.loads(call().stdout)["comparison"] is None
+        assert call("--invalid", check=False).returncode
+        source.write_bytes(b"not a PDF")
+        assert call(check=False).returncode
+    print("PASS: native reader benchmark geometry, page sequence, cache accounting and source preservation")
 
 
 def check_native_print(binary, make_pdf, make_physical_unit_pdf):

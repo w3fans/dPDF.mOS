@@ -58,6 +58,12 @@ coordinates, case-insensitive occurrence counts and the 10,000-hit boundary.
 Native tests confirm that Find and Find Next stay inactive before a PDF is open.
 Additional packaged checks validate the native version, PPM dimensions and
 source-alias protection. Probe timings and pixel checksums describe PDFKit.
+The `--benchmark-reader PDF [--compare-eager]` command emits the shared benchmark
+JSON for PDFKit. It measures read, load, metadata, first-frame, and render times
+with a bounded 64 MiB diagnostic raster cache. The optional comparison checks
+physical crop boxes and rotation from Core Graphics against loaded PDFKit pages.
+The system links PDFKit at launch, so the report records zero for a separate
+engine bind. Timings are for the headless diagnostic.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement
