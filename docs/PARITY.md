@@ -158,6 +158,9 @@ the cleaned pixels in a PDF draft. The editor can import or paste a replacement
 source without reopening the picker. The smoke checks that an invalid paste
 keeps the active asset, a successful replacement resets crop and asset fields,
 and saving retains both the captured replacement bytes and the original asset.
+Marks Studio crops accepted images at up to 16,000 pixels on their longest side.
+A 14,000-pixel PNG checks source coordinates, saved-mark reopening, large
+draft recovery, and compatibility with older crops made at 4,096 pixels.
 `DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
 `DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly

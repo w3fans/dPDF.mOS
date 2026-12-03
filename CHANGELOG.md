@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m35 - 2026-12-03
+
+- Crop and clean source images up to 16,000 pixels on their longest side in Marks Studio. Keep the saved crop coordinate scale and preserve the cleaned image dimensions through draft recovery.
+
 ## 0.1.64-m34 - 2026-12-03
 
 - Import or paste a replacement image directly in Marks Studio. A failed replacement leaves the current image and edits available.

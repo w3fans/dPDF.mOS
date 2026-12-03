@@ -281,6 +281,8 @@ enum PageInput {
 
 struct ImagePageSource {
     private static let byteLimit = 64 * 1024 * 1024
+    static let studioSourceLimit = 16_000
+    static let pixelCountLimit = 32_000_000
     private struct ImageInfo {
         let source: CGImageSource
         let type: String
@@ -385,7 +387,7 @@ struct ImagePageSource {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 32_000_000 / height else {
+              width > 0, height > 0, width <= pixelCountLimit / height else {
             throw PageEditError.invalidImage
         }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1

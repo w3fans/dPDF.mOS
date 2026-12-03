@@ -21,7 +21,7 @@ enum MarkStudioSmoke {
                         "Studio smoke requires an empty mark-library directory.")
         }
         let input = try ImagePageSource(url: fixture)
-        let image = try input.decodedImage()
+        let image = try input.decodedImage(maxPixels: ImagePageSource.studioSourceLimit)
         try require(image.width >= 8 && image.height >= 8, "Use a generated image at least eight pixels wide and high.")
         let scratch = files.temporaryDirectory.appendingPathComponent("dpdf-mark-smoke-" + UUID().uuidString)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -49,7 +49,10 @@ enum MarkStudioSmoke {
             { controls in
                 guard let preview = controls.view("Original image crop preview"),
                       let kind = controls.view("Mark type") as? NSPopUpButton,
-                      let deskew = controls.field("Deskew (°)"), let name = controls.field("Mark name") else { return false }
+                      let deskew = controls.field("Deskew (°)"), let name = controls.field("Mark name"),
+                      let cropWidth = controls.field("Crop Width"), let cropHeight = controls.field("Crop Height") else { return false }
+                try require(cropWidth.integerValue == image.width && cropHeight.integerValue == image.height,
+                            "Studio reduced the source pixels before the crop was set.")
                 try Data("changed after import".utf8).write(to: copy, options: .atomic)
                 if fromClipboard {
                     pasteboard.clearContents()
@@ -60,7 +63,13 @@ enum MarkStudioSmoke {
                 controls.field("Mark notes")?.stringValue = "Generated diagnostic fixture"
                 controls.field("Width (mm)")?.stringValue = "60"
                 deskew.stringValue = "2"
-                try crop(preview, image: image, in: controls.window)
+                if image.width > 8192 {
+                    cropWidth.stringValue = String(image.width * 2 / 3)
+                    cropHeight.stringValue = String(image.height * 2 / 3)
+                    cropWidth.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: cropWidth))
+                } else {
+                    try crop(preview, image: image, in: controls.window)
+                }
                 return true
             },
             { $0.click("Save New Asset") },
@@ -71,6 +80,7 @@ enum MarkStudioSmoke {
         guard let cleanup = imported.cleanup else { throw Failure(message: "Studio saved no cleanup settings.") }
         try require(imported.kind == "Stamp" && imported.widthMM == 60 && imported.heightMM == nil
                     && cleanup.crop.width < CGFloat(image.width) && cleanup.crop.height < CGFloat(image.height)
+                    && cleanup.sourceLongestSide == max(image.width, image.height)
                     && cleanup.deskew == 2, "The saved crop, type, deskew or physical size did not match the studio.")
         print("studio smoke: crop drag, deskew and captured-source save passed")
         if fromClipboard { print("studio smoke: isolated native pasteboard snapshot survived later changes") }
@@ -137,7 +147,7 @@ enum MarkStudioSmoke {
                 return true
             },
         ]) { workspace.placeSavedMark() }
-        let cleaned = try library.image(for: saved).decodedImage(maxPixels: 8192)
+        let cleaned = try library.image(for: saved).decodedImage(maxPixels: ImagePageSource.pixelCountLimit)
         guard tab.marks.count == 1, let draft = tab.marks.first else {
             throw Failure(message: "Placement did not add exactly one draft to the active PDF.")
         }
@@ -147,13 +157,51 @@ enum MarkStudioSmoke {
         try require(placed.widthMM == 72 && placed.heightMM == nil
                     && placedPixels != nil && placedPixels == savedPixels
                     && loadOnlyMark(in: library).lastUsed != nil, "Placement changed the saved PNG, size or asset usage.")
+        let recovery = try DraftRecovery(root: scratch.appendingPathComponent("recovery"))
+        try recovery.write(id: tab.recoveryID, url: url, snapshot: tab.opened.snapshot, source: tab.opened.source,
+                           marks: tab.marks, review: nil)
+        let recovered = try recovery.load(tab.recoveryID).1.first?.0.mark.image
+        try require(recovered?.width == cleaned.width && recovered?.height == cleaned.height,
+                    "Draft recovery reduced the cleaned mark's pixel dimensions.")
         try require(try Data(contentsOf: url) == tab.opened.snapshot && Data(contentsOf: fixture) == input.bytes,
                     "Studio smoke changed the source image or PDF.")
         print("studio smoke: saved PNG and millimetre size reached the active PDF draft")
         try replaceStudioSource(in: workspace, library: library, saved: saved, original: input, image: image,
                                 pasteboard: pasteboard, path: scratch.appendingPathComponent("replacement.png"),
                                 fromClipboard: fromClipboard)
+        if image.width > 4096 {
+            try checkLegacyCrop(in: workspace, source: input, pasteboard: pasteboard,
+                                library: MarkLibrary(root: scratch.appendingPathComponent("legacy-marks")))
+            if cleaned.width > 8192 {
+                print("studio smoke: full source pixels, large draft recovery and legacy crop coordinates passed")
+            }
+        }
         print("studio smoke: complete")
+    }
+
+    private static func checkLegacyCrop(in workspace: Workspace, source: ImagePageSource, pasteboard: NSPasteboard,
+                                        library: MarkLibrary) throws {
+        let reduced = try source.decodedImage()
+        var settings = MarkImageAdjustments(image: reduced)
+        settings.sourceLongestSide = nil
+        settings.crop = CGRect(x: 0, y: 0, width: reduced.width / 2, height: reduced.height)
+        guard let cleaned = settings.render(reduced) else { throw Failure(message: "Could not render a legacy crop.") }
+        let mark = PDFMark(image: cleaned, label: "Stamp", widthMM: 29, opacity: 1, center: CGPoint(x: 0.5, y: 0.5))
+        try library.save(mark, name: "Legacy fixture", original: (source.bytes, settings))
+        workspace.markLibrary = library
+        try drive("reopen a legacy crop", steps: [
+            selectSavedAsset,
+            { controls in
+                guard let width = controls.field("Crop Width") else { return false }
+                try require(width.integerValue == cleaned.width, "Reopening an old mark changed the stored crop.")
+                return controls.click("Reset Crop")
+            },
+            { controls in
+                guard let width = controls.field("Crop Width") else { return false }
+                try require(width.integerValue == reduced.width, "An old mark reopened on the wrong source pixel scale.")
+                return controls.click("Cancel")
+            },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard) }
     }
 
     private static func replaceStudioSource(in workspace: Workspace, library: MarkLibrary, saved: SavedMark,
@@ -301,7 +349,8 @@ enum MarkStudioSmoke {
                 guard let window = NSApp.modalWindow, let root = window.contentView else { return }
                 do {
                     if ProcessInfo.processInfo.systemUptime >= end {
-                        throw Failure(message: "Studio smoke timed out during \(label), step \(step + 1).")
+                        let fields = Controls(root: root, window: window).descendants.compactMap { ($0 as? NSTextField)?.stringValue }
+                        throw Failure(message: "Studio smoke timed out during \(label), step \(step + 1). Fields: \(fields).")
                     }
                     if step < steps.count, try steps[step](Controls(root: root, window: window)) { step += 1 }
                 } catch {

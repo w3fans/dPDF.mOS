@@ -50,6 +50,7 @@ final class DraftRecovery {
 
     private static let pdfLimit = 128 * 1024 * 1024
     private static let imageLimit = 64 * 1024 * 1024
+    private static let decodedImageLimit = 128 * 1024 * 1024
     private static let headerLimit = 256 * 1024
     private static let reviewLimit = 2 * 1024 * 1024
     private static let storeLimit = 512 * 1024 * 1024
@@ -193,9 +194,9 @@ final class DraftRecovery {
                         throw DraftRecoveryError.invalid
                     }
                     let data = try read(handle, count: info.imageLength)
-                    let image = try ImagePageSource.decodePastedImage(data, maxPixels: 8192)
+                    let image = try ImagePageSource.decodePastedImage(data, maxPixels: ImagePageSource.pixelCountLimit)
                     let cost = image.bytesPerRow * image.height
-                    guard cost <= Self.imageLimit - decodedBytes else { throw DraftRecoveryError.tooLarge }
+                    guard cost <= Self.decodedImageLimit - decodedBytes else { throw DraftRecoveryError.tooLarge }
                     decodedBytes += cost
                     let defaultSize = info.defaultSizeMM.flatMap { size in
                         size.width.isFinite && size.width > 0 && size.height.isFinite && size.height > 0 ? size : nil
@@ -217,11 +218,15 @@ final class DraftRecovery {
         guard !snapshot.isEmpty, snapshot.count <= Self.pdfLimit, reviewBytes <= Self.reviewLimit,
               !marks.isEmpty || reviewBytes > 0 else { throw DraftRecoveryError.tooLarge }
         var images = Data()
+        var decodedBytes = 0
         var records: [DraftArchiveHeader.Mark] = []
         for draft in marks {
             let item = draft.placement
             let mark = item.mark
             guard let image = MarkImageCleanup.pdfCompatibleImage(mark.image) else { throw DraftRecoveryError.invalid }
+            let cost = image.bytesPerRow * image.height
+            guard cost <= Self.decodedImageLimit - decodedBytes else { throw DraftRecoveryError.tooLarge }
+            decodedBytes += cost
             let data = NSMutableData()
             guard let encoder = CGImageDestinationCreateWithData(data as CFMutableData,
                                                                  UTType.png.identifier as CFString, 1, nil) else {

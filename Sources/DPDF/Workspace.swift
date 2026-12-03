@@ -1020,10 +1020,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         runMarkPlacement { try pasteMarkImage(from: .general) }
     }
 
-    private func pasteMarkImage(from clipboard: NSPasteboard) throws -> MarkPlacementInput {
+    private func pasteMarkImage(from clipboard: NSPasteboard, maxPixels: Int = 4096) throws -> MarkPlacementInput {
         for type in [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff] {
             if let data = clipboard.data(forType: type),
-               let image = try? ImagePageSource.decodePastedImage(data) {
+               let image = try? ImagePageSource.decodePastedImage(data, maxPixels: maxPixels) {
                 return MarkPlacementInput(prepared: image, archived: nil, originalBytes: data, sources: [], saved: nil)
             }
         }
@@ -1064,10 +1064,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             alert.addButton(withTitle: "Edit Saved Mark…")
             alert.accessoryView = picker
         }
+        let sourceLimit = ImagePageSource.studioSourceLimit
         let input: MarkPlacementInput?
         switch alert.runModal() {
-        case .alertFirstButtonReturn: input = try importMarkImage(selectImage: selectImage)
-        case .alertThirdButtonReturn: input = try pasteMarkImage(from: pasteboard)
+        case .alertFirstButtonReturn: input = try importMarkImage(selectImage: selectImage, maxPixels: sourceLimit)
+        case .alertThirdButtonReturn: input = try pasteMarkImage(from: pasteboard, maxPixels: sourceLimit)
         case editResponse:
             let index = picker.indexOfSelectedItem - 1
             guard entries.indices.contains(index) else { return nil }
@@ -1083,8 +1084,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, replaceSource: { action in
             let replacement: MarkPlacementInput?
             switch action {
-            case .importImage: replacement = try importMarkImage(selectImage: selectImage)
-            case .pasteImage: replacement = try pasteMarkImage(from: pasteboard)
+            case .importImage: replacement = try importMarkImage(selectImage: selectImage, maxPixels: sourceLimit)
+            case .pasteImage: replacement = try pasteMarkImage(from: pasteboard, maxPixels: sourceLimit)
             }
             guard let replacement else { return nil }
             input = replacement
@@ -1179,23 +1180,27 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         var saved = mark
         let image = try library.image(for: saved)
         let original = try library.original(for: saved)
+        let sourceLimit = saved.cleanup?.sourceLongestSide
+            ?? (saved.assetSettings == nil ? 4096 : ImagePageSource.studioSourceLimit)
+        guard (1...ImagePageSource.studioSourceLimit).contains(sourceLimit) else { throw MarkLibraryError.unavailable }
         let archived = try original.map {
-            try ImagePageSource.decodePastedImage($0.bytes, maxPixels: saved.assetSettings == nil ? 4096 : 16_000)
+            try ImagePageSource.decodePastedImage($0.bytes, maxPixels: sourceLimit)
         }
         if let settings = saved.assetSettings, let archived {
             let bounds = CGRect(x: 0, y: 0, width: archived.width, height: archived.height)
             saved.cleanup = settings.adjustments(fullImage: bounds)
+            saved.cleanup?.sourceLongestSide = max(archived.width, archived.height)
         }
-        return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: 8192), archived: archived,
+        return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: ImagePageSource.pixelCountLimit), archived: archived,
                                   originalBytes: original?.bytes,
                                   sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)
     }
 
-    private func importMarkImage(selectImage: (() -> URL?)? = nil) throws -> MarkPlacementInput? {
+    private func importMarkImage(selectImage: (() -> URL?)? = nil, maxPixels: Int = 4096) throws -> MarkPlacementInput? {
         let selected = selectImage ?? chooseMarkImage
         guard let imageURL = selected() else { return nil }
         let image = try ImagePageSource(url: imageURL)
-        return MarkPlacementInput(prepared: try image.decodedImage(), archived: nil, originalBytes: image.bytes,
+        return MarkPlacementInput(prepared: try image.decodedImage(maxPixels: maxPixels), archived: nil, originalBytes: image.bytes,
                                   sources: [image.source], saved: nil)
     }
 

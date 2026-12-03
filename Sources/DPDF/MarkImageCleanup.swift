@@ -3,6 +3,8 @@ import CoreGraphics
 struct MarkImageAdjustments: Codable, Equatable {
     // Pixel coordinates measured from the top left of the original.
     var crop: CGRect
+    // Older saved crops used a downsampled original and omitted this field.
+    var sourceLongestSide: Int?
     var deskew = 0.0
     var removeWhite = false
     var white = 255
@@ -10,6 +12,7 @@ struct MarkImageAdjustments: Codable, Equatable {
 
     init(image: CGImage) {
         crop = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        sourceLongestSide = max(image.width, image.height)
     }
 
     init(crop: CGRect, deskew: Double, removeWhite: Bool, white: Int, black: Int) {

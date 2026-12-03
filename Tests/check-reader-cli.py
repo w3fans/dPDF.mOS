@@ -839,12 +839,13 @@ def check_native_print(binary, make_pdf, make_physical_unit_pdf):
     print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
-def mark_png():
+def mark_png(width=24, height=16):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff" * 48 + b"\x11\x33\x99\xff" * 12) * 16))
+    line = b"\0" + b"\xff" * (4 * (width // 2)) + b"\x11\x33\x99\xff" * (width - width // 2)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(line * height))
             + chunk(b"IEND", b""))
 
 
@@ -852,25 +853,29 @@ def check_mark_studio(binary):
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-mark-studio-") as directory:
         root = Path(directory)
         fixture = root / "stamp image.png"
-        image = mark_png()
-        fixture.write_bytes(image)
+        fixture.write_bytes(mark_png())
         args = [binary, "--smoke-marks", fixture]
         base = {key: value for key, value in os.environ.items()
                 if key != "DPDF_DATA_DIR" and not key.startswith("DPDF_SMOKE_MARKS_")}
         rejected = subprocess.run(args, env=base, capture_output=True, timeout=10)
         assert rejected.returncode != 0 and b"explicit DPDF_DATA_DIR" in rejected.stderr
-        for mode in ("file", "clipboard"):
+        for mode in ("file", "clipboard", "large-file", "large-clipboard"):
+            large = mode.startswith("large-")
+            paste = mode.endswith("clipboard")
+            image = mark_png(14_000, 192) if large else mark_png()
+            fixture.write_bytes(image)
             library = root / mode
             snapshot = root / f"{mode}.ppm"
             environment = dict(base, DPDF_DATA_DIR=str(library), DPDF_SMOKE_MARKS_SNAPSHOT=str(snapshot))
-            if mode == "clipboard":
+            if paste:
                 environment["DPDF_SMOKE_MARKS_CLIPBOARD"] = "1"
             result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=45)
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert result.stdout.splitlines()[-1] == "studio smoke: complete"
             assert "Escape canceled the saved-mark picker" in result.stdout
             assert "invalid paste retained edits and replacing the source saved" in result.stdout
-            assert ("pasteboard snapshot survived" in result.stdout) == (mode == "clipboard")
+            assert ("full source pixels, large draft recovery and legacy crop coordinates passed" in result.stdout) == large
+            assert ("pasteboard snapshot survived" in result.stdout) == paste
             assert snapshot.read_bytes().startswith(b"P6\n")
             entries = list((library / "marks").iterdir())
             assert len(entries) == 2 and sum((entry / "original.image").read_bytes() == image for entry in entries) == 1

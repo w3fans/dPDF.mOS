@@ -208,7 +208,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
 
     private func setCrop(_ crop: CGRect) {
         for (field, value) in zip(cropFields, [crop.minX, crop.minY, crop.width, crop.height]) {
-            field.integerValue = Int(value)
+            field.stringValue = String(Int(value))
         }
     }
 
