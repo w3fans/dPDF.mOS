@@ -1074,13 +1074,22 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             input = try loadSavedMark(entries[index], from: library)
         default: return nil
         }
-        guard let input else { return nil }
+        guard var input else { return nil }
         let original = input.archived ?? input.prepared
         let settings = input.saved?.cleanup ?? MarkImageAdjustments(image: original)
         let studio = MarkStudioPanel(image: original, settings: settings)
         let tab = active
         let canPlace = tab?.opened.document.allowsCommenting == true && tab?.presentationExecution == nil
-        let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, save: { mark, name, notes, settings in
+        let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, replaceSource: { action in
+            let replacement: MarkPlacementInput?
+            switch action {
+            case .importImage: replacement = try importMarkImage(selectImage: selectImage)
+            case .pasteImage: replacement = try pasteMarkImage(from: pasteboard)
+            }
+            guard let replacement else { return nil }
+            input = replacement
+            return replacement.prepared
+        }, save: { mark, name, notes, settings in
             try library.save(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
         }, saveSize: { saved, width, height in
             try library.setDefaultSize(width: width, height: height, for: saved)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m34 - 2026-12-03
+
+- Import or paste a replacement image directly in Marks Studio. A failed replacement leaves the current image and edits available.
+
 ## 0.1.64-m33 - 2026-12-03
 
 - Reuse an existing reader tab when dropping the same PDF again, including through a symbolic link. Open each distinct PDF in a multi-file drop once and in the order received.

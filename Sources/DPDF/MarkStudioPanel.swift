@@ -1,8 +1,13 @@
 import AppKit
 
 final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
+    enum SourceAction {
+        case importImage
+        case pasteImage
+    }
+
     private static let renderer = DispatchQueue(label: "si.idz.dpdf.macos.mark-studio", qos: .userInitiated)
-    private let image: CGImage
+    private var image: CGImage
     private let source: MarkStudioPreview
     private let result = MarkStudioPreview()
     private let cropFields = (0..<4).map { _ in NSTextField() }
@@ -24,15 +29,19 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
         self.image = image
         source = MarkStudioPreview(image: image)
         super.init()
+        setAdjustments(settings)
+        source.didSelect = { [weak self] crop in
+            self?.setCrop(crop)
+            self?.refresh()
+        }
+    }
+
+    private func setAdjustments(_ settings: MarkImageAdjustments) {
         setCrop(settings.crop)
         angle.stringValue = String(settings.deskew)
         white.integerValue = settings.white
         black.integerValue = settings.black
         removePaper.state = settings.removeWhite ? .on : .off
-        source.didSelect = { [weak self] crop in
-            self?.setCrop(crop)
-            self?.refresh()
-        }
     }
 
     func run() -> (MarkImageAdjustments, CGImage)? {
@@ -45,18 +54,28 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
     }
 
     func runAsset(saved: SavedMark?, canPlace: Bool,
+                  replaceSource: (SourceAction) throws -> CGImage?,
                   save: (PDFMark, String, String, MarkImageAdjustments) throws -> Void,
                   saveSize: (SavedMark, Double, Double?) throws -> Void) -> PDFMark? {
+        var currentAsset = saved
         let fields = MarkAssetFields(saved: saved, image: image)
         let alert = makeAlert(title: "Marks Studio", additional: fields.controls)
+        let instructions = alert.informativeText
+        func nextResponse() -> NSApplication.ModalResponse {
+            .init(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + alert.buttons.count)
+        }
         applyButton = alert.addButton(withTitle: "Save New Asset")
         alert.addButton(withTitle: "Cancel")
         var placeResponse: NSApplication.ModalResponse?
         if canPlace {
-            placeResponse = .init(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + alert.buttons.count)
+            placeResponse = nextResponse()
             alert.addButton(withTitle: "Place on PDF…")
         }
-        if saved != nil { alert.addButton(withTitle: "Save Default Size") }
+        let saveSizeButton = saved == nil ? nil : alert.addButton(withTitle: "Save Default Size")
+        let importResponse = nextResponse()
+        alert.addButton(withTitle: "Import Image…")
+        let pasteResponse = nextResponse()
+        alert.addButton(withTitle: "Paste Image")
         didPrepare = fields.setPreview
         refresh()
         defer {
@@ -66,6 +85,24 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
         while true {
             let response = alert.runModal()
             if response == .alertSecondButtonReturn || response.rawValue < 0 { return nil }
+            if response == importResponse || response == pasteResponse {
+                do {
+                    if let replacement = try replaceSource(response == importResponse ? .importImage : .pasteImage) {
+                        currentAsset = nil
+                        saveSizeButton?.isEnabled = false
+                        image = replacement
+                        source.image = replacement
+                        result.image = nil
+                        setAdjustments(MarkImageAdjustments(image: replacement))
+                        fields.reset(saved: nil, image: replacement)
+                        alert.informativeText = instructions
+                        refresh()
+                    }
+                } catch {
+                    alert.informativeText = error.localizedDescription
+                }
+                continue
+            }
             guard let (settings, preview) = prepared, let mark = fields.mark(image: preview) else {
                 alert.informativeText = "Wait for the cleaned preview and enter positive dimensions and opacity from 0 to 100."
                 continue
@@ -76,7 +113,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
                     return nil
                 }
                 if response == placeResponse { return mark }
-                guard let saved else { return nil }
+                guard let saved = currentAsset else { return nil }
                 try saveSize(saved, Double(mark.widthMM), mark.heightMM)
                 alert.informativeText = "Default size saved."
             } catch {
@@ -205,15 +242,8 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
     init(saved: SavedMark?, image: CGImage) {
         ratio = Double(image.height) / Double(image.width)
         super.init()
-        name.stringValue = saved?.name ?? ""
-        notes.stringValue = saved?.notes ?? ""
         kind.addItems(withTitles: SavedMark.kinds)
-        kind.selectItem(withTitle: saved?.kind ?? "Signature")
         kind.setAccessibilityLabel("Mark type")
-        width.stringValue = String(saved?.widthMM ?? 40)
-        if let savedHeight = saved?.heightMM { height.stringValue = String(savedHeight) }
-        opacity.stringValue = String((saved?.opacity ?? 1) * 100)
-        lock.state = saved?.heightMM == nil ? .on : .off
         width.delegate = self
         let identity = NSStackView(views: [labeled("Mark name", name, width: 140), kind,
                                           labeled("Mark notes", notes, width: 150)])
@@ -224,6 +254,18 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
         controls.alignment = .leading
         controls.spacing = 6
         layout.forEach(controls.addArrangedSubview)
+        reset(saved: saved, image: image)
+    }
+
+    func reset(saved: SavedMark?, image: CGImage) {
+        ratio = Double(image.height) / Double(image.width)
+        name.stringValue = saved?.name ?? ""
+        notes.stringValue = saved?.notes ?? ""
+        kind.selectItem(withTitle: saved?.kind ?? "Signature")
+        width.stringValue = String(saved?.widthMM ?? 40)
+        height.stringValue = saved?.heightMM.map { String($0) } ?? ""
+        opacity.stringValue = String((saved?.opacity ?? 1) * 100)
+        lock.state = saved?.heightMM == nil ? .on : .off
         syncHeight()
     }
 

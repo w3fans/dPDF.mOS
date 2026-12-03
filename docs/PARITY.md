@@ -154,9 +154,12 @@ notice identifies AppKit and PDFKit as the Mac frameworks.
 `--smoke-marks IMAGE` drives native Marks Studio with a generated PNG or JPEG
 and an explicit, empty library under `DPDF_DATA_DIR`. It verifies crop, deskew,
 the captured original, saved dimensions, placement cancellation and reuse of
-the cleaned pixels in a PDF draft. `DPDF_SMOKE_MARKS_CLIPBOARD` exercises
-pasting from a private AppKit pasteboard. `DPDF_SMOKE_MARKS_SNAPSHOT` captures
-the open studio to a PPM file.
+the cleaned pixels in a PDF draft. The editor can import or paste a replacement
+source without reopening the picker. The smoke checks that an invalid paste
+keeps the active asset, a successful replacement resets crop and asset fields,
+and saving retains both the captured replacement bytes and the original asset.
+`DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
+`DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement

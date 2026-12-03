@@ -150,7 +150,59 @@ enum MarkStudioSmoke {
         try require(try Data(contentsOf: url) == tab.opened.snapshot && Data(contentsOf: fixture) == input.bytes,
                     "Studio smoke changed the source image or PDF.")
         print("studio smoke: saved PNG and millimetre size reached the active PDF draft")
+        try replaceStudioSource(in: workspace, library: library, saved: saved, original: input, image: image,
+                                pasteboard: pasteboard, path: scratch.appendingPathComponent("replacement.png"),
+                                fromClipboard: fromClipboard)
         print("studio smoke: complete")
+    }
+
+    private static func replaceStudioSource(in workspace: Workspace, library: MarkLibrary, saved: SavedMark,
+                                            original: ImagePageSource, image: CGImage, pasteboard: NSPasteboard,
+                                            path: URL, fromClipboard: Bool) throws {
+        guard let replacement = image.cropping(to: CGRect(x: 0, y: 0, width: image.width / 2, height: image.height)),
+              let bytes = NSBitmapImageRep(cgImage: replacement).representation(using: .png, properties: [:]) else {
+            throw Failure(message: "Could not create the replacement mark image.")
+        }
+        try bytes.write(to: path)
+        pasteboard.clearContents()
+        try require(pasteboard.setString("No image yet", forType: .string), "Could not set the invalid clipboard fixture.")
+        try drive("replace the active source", steps: [
+            selectSavedAsset,
+            { controls in
+                guard controls.field("Mark name") != nil else { return false }
+                return controls.click("Paste Image")
+            },
+            { controls in
+                guard let name = controls.field("Mark name") else { return false }
+                try require(name.stringValue == saved.name && controls.button("Save Default Size") != nil,
+                            "An invalid paste discarded the saved asset currently in the editor.")
+                if fromClipboard {
+                    pasteboard.clearContents()
+                    try require(pasteboard.setData(bytes, forType: .png), "Could not set the replacement clipboard image.")
+                }
+                return controls.click(fromClipboard ? "Paste Image" : "Import Image…")
+            },
+            { controls in
+                guard let name = controls.field("Mark name"), let width = controls.field("Crop Width") else { return false }
+                try require(width.integerValue == replacement.width && name.stringValue.isEmpty
+                            && controls.button("Save Default Size") == nil,
+                            "Replacing the source did not reset the crop and detach the old asset.")
+                pasteboard.clearContents()
+                pasteboard.setString("Changed after replacing the source", forType: .string)
+                try Data("changed after replacing the source".utf8).write(to: path, options: .atomic)
+                name.stringValue = "Replacement fixture"
+                return true
+            },
+            { $0.click("Save New Asset") },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard, selectImage: { path }) }
+        let entries = try library.entries(strict: true)
+        guard entries.count == 2, let added = entries.first(where: { $0.name == "Replacement fixture" }) else {
+            throw Failure(message: "Expected the original and the replacement to be separate saved assets.")
+        }
+        try require(try library.original(for: added)?.bytes == bytes
+                    && library.original(for: saved)?.bytes == original.bytes,
+                    "Replacing the source changed the saved asset or lost the replacement bytes.")
+        print("studio smoke: invalid paste retained edits and replacing the source saved the captured bytes")
     }
 
     private static func selectSavedAsset(_ controls: Controls) throws -> Bool {

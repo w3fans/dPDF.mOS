@@ -869,14 +869,15 @@ def check_mark_studio(binary):
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert result.stdout.splitlines()[-1] == "studio smoke: complete"
             assert "Escape canceled the saved-mark picker" in result.stdout
+            assert "invalid paste retained edits and replacing the source saved" in result.stdout
             assert ("pasteboard snapshot survived" in result.stdout) == (mode == "clipboard")
             assert snapshot.read_bytes().startswith(b"P6\n")
             entries = list((library / "marks").iterdir())
-            assert len(entries) == 1 and (entries[0] / "original.image").read_bytes() == image
+            assert len(entries) == 2 and sum((entry / "original.image").read_bytes() == image for entry in entries) == 1
             assert fixture.read_bytes() == image
             rejected = subprocess.run(args, env=environment, capture_output=True, timeout=10)
             assert rejected.returncode != 0 and b"empty mark-library" in rejected.stderr
-    print("PASS: native Marks Studio crop, deskew, isolated image paste, default sizing and saved placement")
+    print("PASS: native Marks Studio crop, deskew, source replacement, isolated image paste, sizing and saved placement")
 
 
 def check_marks(binary):
