@@ -135,10 +135,8 @@ enum ReviewAssembly {
                                                 "--object-streams=preserve", "--min-version=1.4", output.path],
                              execution: execution)
         try PageAssembly.run(tool, arguments: ["--check", output.path], execution: execution)
-        if !identifiers.isEmpty {
-            try verifyPageStreams(source.pages, from: input, in: output, directory: directory,
-                                  tool: tool, execution: execution)
-        }
+        try verifyPageStreams(source.pages, from: input, in: output, directory: directory,
+                              tool: tool, execution: execution)
         return (try Data(contentsOf: output, options: .mappedIfSafe), identifiers)
     }
 

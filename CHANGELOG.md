@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m8 - 2026-12-03
+
+- Verify original page streams when re-exporting review PDFs that already contain signatures or stamps. Apply the same check to filtered and clean copies. Require qpdf when a review rewrite would otherwise risk altering the streams of a stamped PDF.
+
 ## 0.1.64-m7 - 2026-12-03
 
 - Declare PDF 1.4 or newer for native review copies that add markup appearances. Verify the saved highlight and underline streams and their rendered colors on a rotated page.

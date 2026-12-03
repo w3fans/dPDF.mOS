@@ -82,6 +82,10 @@ The command-line `--review` reads and exports the shared JSON model, including
 its visibility filters and clean copies. Packaged checks cover ownership,
 cross-page movement of existing remarks and replies, byte-identical streams,
 and rejection of a different workspace or aliased output.
+The native scanned-PDF regression also verifies exact page streams and JPEG
+bytes when exporting pending remarks with a signature and stamp, then filtering
+or cleaning the reopened copy. A rewrite detected by the qpdf path leaves the
+destination intact. A PDF with saved stamps requires qpdf for review rewrites.
 The `--marks` entry point implements Fedora’s cleanup, import, list, and sizing
 commands. Marks Studio and the CLI share the default Mac library. CLI imports
 keep the original image, cleaned PNG, thumbnail, and portable JSON metadata.

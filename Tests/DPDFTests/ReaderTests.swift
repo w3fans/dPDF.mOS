@@ -5198,11 +5198,38 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(rendered.representations.isEmpty)
 
         let clean = directory.file("clean-with-marks.pdf")
+        let filtered = directory.file("filtered-with-marks.pdf")
+        let savedReview = try ReviewRevisions(document: result.document)
+        let wrappedResult = try OpenedPDF(url: output, protectedPDFTool: loggingTool)
+        try Data().write(to: recompress)
+        let withoutQPDF = try OpenedPDF(url: output, protectedPDFTool: directory.file("missing-qpdf"))
+        for (destination, isClean) in [(clean, true), (filtered, false)] {
+            try previousCopy.write(to: destination)
+            for input in [wrappedResult, withoutQPDF] {
+                XCTAssertThrowsError(try {
+                    if isClean {
+                        try ReviewRevisions.writeCleanCopy(of: input, to: destination, protecting: [source.source])
+                    } else {
+                        try ReviewRevisions.writeCopy(of: input, with: savedReview.state, to: destination,
+                                                      protecting: [source.source])
+                    }
+                }()) { error in
+                    if input === wrappedResult, case ReviewError.verificationFailed(.pageStreams) = error { return }
+                    if input === withoutQPDF, case ReviewError.streamPreservationUnavailable = error { return }
+                    XCTFail("Unexpected re-export error: \(error)")
+                }
+                XCTAssertEqual(try Data(contentsOf: destination), previousCopy)
+            }
+        }
+        try FileManager.default.removeItem(at: recompress)
         try ReviewRevisions.writeCleanCopy(of: result, to: clean, protecting: [source.source])
+        try ReviewRevisions.writeCopy(of: result, with: savedReview.state, to: filtered, protecting: [source.source])
         let cleanPDF = try XCTUnwrap(PDFDocument(url: clean))
         XCTAssertFalse(ReviewRevisions.hasMetadata(in: cleanPDF))
         XCTAssertEqual(cleanPDF.page(at: 0)?.annotations.compactMap(\.contents), labels)
-        for copy in [output, clean] {
+        let filteredPDF = try XCTUnwrap(PDFDocument(url: filtered))
+        XCTAssertEqual(try ReviewRevisions(document: filteredPDF).visibleRemarks.map(\.text), ["Scanned original"])
+        for copy in [output, clean, filtered] {
             XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), inputStreams)
             XCTAssertNotNil(try Data(contentsOf: copy).range(of: jpeg))
         }

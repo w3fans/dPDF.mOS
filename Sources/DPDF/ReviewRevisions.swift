@@ -655,6 +655,7 @@ final class ReviewRevisions {
             (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
                                                        metadata: metadata, marks: marks, tool: tool)
         } else {
+            try requireNoSavedStamps(in: document)
             remove(removed.map { ($0.page, $0.annotation) })
             for item in retained where item.isRoot {
                 if case .text(let text) = draft.edits[item.id] { item.annotation.contents = text }
@@ -835,6 +836,7 @@ final class ReviewRevisions {
             (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
                                                        metadata: nil, marks: marks, tool: tool)
         } else {
+            try requireNoSavedStamps(in: document)
             remove(owned.map { ($0.page, $0.annotation) })
             identifiers = [:]
             guard let serialized = document.dataRepresentation() else { throw ReviewError.outputUnavailable }
@@ -858,6 +860,14 @@ final class ReviewRevisions {
         // PDFKit serialization can rewrite the original page streams.
         guard marks.isEmpty else { throw ReviewError.streamPreservationUnavailable }
         return nil
+    }
+
+    private static func requireNoSavedStamps(in document: PDFDocument) throws {
+        for index in 0..<document.pageCount {
+            if document.page(at: index)?.annotations.contains(where: { $0.type == "Stamp" }) == true {
+                throw ReviewError.streamPreservationUnavailable
+            }
+        }
     }
 
     private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
