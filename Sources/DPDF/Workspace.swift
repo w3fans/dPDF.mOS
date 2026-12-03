@@ -1036,9 +1036,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard !modalInProgress, activeSaves == 0 else { return }
         cancelPageGesture()
         do {
-            if let (tab, mark, input) = try prepareStudioPlacement(pasteboard: pasteboard, selectImage: selectImage),
+            if let (tab, mark, sources, saved) = try prepareStudioPlacement(pasteboard: pasteboard, selectImage: selectImage),
                active === tab {
-                try armMarkPlacement(mark, in: tab, protecting: input.sources, saved: input.saved)
+                try armMarkPlacement(mark, in: tab, protecting: sources, saved: saved)
             }
         } catch {
             presentError("Could not open Marks Studio", error: error)
@@ -1046,7 +1046,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func prepareStudioPlacement(pasteboard: NSPasteboard,
-                                        selectImage: (() -> URL?)?) throws -> (ReaderTab, PDFMark, MarkPlacementInput)? {
+                                        selectImage: (() -> URL?)?) throws -> (ReaderTab, PDFMark, [PDFSource], SavedMark?)? {
         modalInProgress = true
         defer { modalInProgress = false }
         let library = try markLibrary ?? MarkLibrary.local()
@@ -1081,7 +1081,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let studio = MarkStudioPanel(image: original, settings: settings)
         let tab = active
         let canPlace = tab?.opened.document.allowsCommenting == true && tab?.presentationExecution == nil
-        let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, replaceSource: { action in
+        let placement = studio.runAsset(saved: input.saved, canPlace: canPlace, replaceSource: { action in
             let replacement: MarkPlacementInput?
             switch action {
             case .importImage: replacement = try importMarkImage(selectImage: selectImage, maxPixels: sourceLimit)
@@ -1095,8 +1095,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }, saveSize: { saved, width, height in
             try library.setDefaultSize(width: width, height: height, for: saved)
         })
-        guard let tab, let mark else { return nil }
-        return (tab, mark, input)
+        guard let tab, let (mark, saved) = placement else { return nil }
+        var sources = input.sources
+        if let saved, saved.id != input.saved?.id {
+            sources.append(try library.image(for: saved).source)
+            if let original = try library.original(for: saved) { sources.append(original.source) }
+        }
+        return (tab, mark, sources, saved)
     }
 
     func armMarkPlacement(_ mark: PDFMark, in tab: ReaderTab, protecting sources: [PDFSource],

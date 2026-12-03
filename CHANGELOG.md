@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m36 - 2026-12-03
+
+- Keep Marks Studio open after saving a new asset so it can be resized or placed immediately. Require a new asset save when the crop or cleanup changes.
+
 ## 0.1.64-m35 - 2026-12-03
 
 - Crop and clean source images up to 16,000 pixels on their longest side in Marks Studio. Keep the saved crop coordinate scale and preserve the cleaned image dimensions through draft recovery.

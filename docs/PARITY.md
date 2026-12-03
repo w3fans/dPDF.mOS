@@ -161,6 +161,9 @@ and saving retains both the captured replacement bytes and the original asset.
 Marks Studio crops accepted images at up to 16,000 pixels on their longest side.
 A 14,000-pixel PNG checks source coordinates, saved-mark reopening, large
 draft recovery, and compatibility with older crops made at 4,096 pixels.
+The smoke also saves, resizes and places a mark within the same studio session.
+Size-only saves refuse unsaved crop or cleanup changes. Library use is recorded
+when the newly saved mark is actually placed on the PDF.
 `DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
 `DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly

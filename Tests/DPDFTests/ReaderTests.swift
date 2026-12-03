@@ -3485,6 +3485,11 @@ final class ReaderTests: XCTestCase {
                 save.performClick(nil)
                 return true
             },
+            { controls in
+                guard button("Save Default Size", controls) != nil, let close = button("Cancel", controls) else { return false }
+                close.performClick(nil)
+                return true
+            },
         ])
         XCTAssertNil(workspace.active)
         let saved = try XCTUnwrap(library.entries().first)

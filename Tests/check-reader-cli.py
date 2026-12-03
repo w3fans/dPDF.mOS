@@ -873,6 +873,8 @@ def check_mark_studio(binary):
             assert result.returncode == 0, (result.stdout, result.stderr)
             assert result.stdout.splitlines()[-1] == "studio smoke: complete"
             assert "Escape canceled the saved-mark picker" in result.stdout
+            assert "same-session sizing and changed-cleanup refusal" in result.stdout
+            assert "newly saved mark placed on the PDF and recorded library use" in result.stdout
             assert "invalid paste retained edits and replacing the source saved" in result.stdout
             assert ("full source pixels, large draft recovery and legacy crop coordinates passed" in result.stdout) == large
             assert ("pasteboard snapshot survived" in result.stdout) == paste

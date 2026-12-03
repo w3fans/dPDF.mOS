@@ -23,6 +23,11 @@ struct MarkImageAdjustments: Codable, Equatable {
         self.black = black
     }
 
+    func hasSameCleanup(as other: Self) -> Bool {
+        crop == other.crop && deskew == other.deskew && removeWhite == other.removeWhite
+            && white == other.white && black == other.black
+    }
+
     func render(_ image: CGImage) -> CGImage? {
         let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard crop.size.width > 0, crop.size.height > 0, crop == crop.integral, full.contains(crop),

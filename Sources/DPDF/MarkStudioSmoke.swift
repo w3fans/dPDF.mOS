@@ -73,12 +73,23 @@ enum MarkStudioSmoke {
                 return true
             },
             { $0.click("Save New Asset") },
+            { controls in
+                guard let width = controls.field("Width (mm)"), let resize = controls.button("Save Default Size") else { return false }
+                try require(try loadOnlyMark(in: library).widthMM == 60, "The new mark was not saved before resizing.")
+                width.stringValue = "66"
+                resize.performClick(nil)
+                return true
+            },
+            { controls in
+                try require(try loadOnlyMark(in: library).widthMM == 66, "The studio did not resize the newly saved mark.")
+                return controls.click("Cancel")
+            },
         ]) { workspace.openMarksStudio(pasteboard: pasteboard, selectImage: { copy }) }
 
         let imported = try loadOnlyMark(in: library)
         try require(try library.original(for: imported)?.bytes == input.bytes, "Studio did not preserve the captured source image.")
         guard let cleanup = imported.cleanup else { throw Failure(message: "Studio saved no cleanup settings.") }
-        try require(imported.kind == "Stamp" && imported.widthMM == 60 && imported.heightMM == nil
+        try require(imported.kind == "Stamp" && imported.widthMM == 66 && imported.heightMM == nil
                     && cleanup.crop.width < CGFloat(image.width) && cleanup.crop.height < CGFloat(image.height)
                     && cleanup.sourceLongestSide == max(image.width, image.height)
                     && cleanup.deskew == 2, "The saved crop, type, deskew or physical size did not match the studio.")
@@ -88,10 +99,32 @@ enum MarkStudioSmoke {
         try drive("reopen and save default size", steps: [
             selectSavedAsset,
             { controls in
-                guard controls.button("Save New Asset") != nil, let width = controls.field("Width (mm)") else { return false }
-                try require(width.doubleValue == 60 && controls.field("Height (mm)")?.isEnabled == false,
+                guard controls.button("Save New Asset") != nil, let width = controls.field("Width (mm)"),
+                      let deskew = controls.field("Deskew (°)") else { return false }
+                try require(width.doubleValue == 66 && controls.field("Height (mm)")?.isEnabled == false,
                             "Studio did not reopen at its saved size and locked aspect ratio.")
                 width.stringValue = "72"
+                deskew.stringValue = "3"
+                deskew.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: deskew))
+                return true
+            },
+            { controls in
+                guard controls.button("Save New Asset") != nil else { return false }
+                return controls.click("Save Default Size")
+            },
+            { controls in
+                guard let deskew = controls.field("Deskew (°)") else { return false }
+                let message = controls.descendants.contains {
+                    ($0 as? NSTextField)?.stringValue == "Save a new asset to keep the changed cleanup."
+                }
+                try require(try message && loadOnlyMark(in: library).widthMM == 66,
+                            "Saving the default size accepted cleanup changes that were never saved.")
+                deskew.stringValue = "2"
+                deskew.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: deskew))
+                return true
+            },
+            { controls in
+                guard controls.button("Save New Asset") != nil else { return false }
                 return controls.click("Save Default Size")
             },
             { controls in
@@ -106,7 +139,7 @@ enum MarkStudioSmoke {
         let saved = try loadOnlyMark(in: library)
         try require(saved.widthMM == 72 && saved.heightMM == nil && saved.cleanup == cleanup,
                     "The preferred size or cleanup settings changed after reopening the library.")
-        print("studio smoke: preferred millimetres and aspect lock survived library reopen")
+        print("studio smoke: same-session sizing and changed-cleanup refusal preserved the saved asset")
 
         let url = scratch.appendingPathComponent("sample.pdf")
         try makeSample(at: url)
@@ -166,7 +199,7 @@ enum MarkStudioSmoke {
         try require(try Data(contentsOf: url) == tab.opened.snapshot && Data(contentsOf: fixture) == input.bytes,
                     "Studio smoke changed the source image or PDF.")
         print("studio smoke: saved PNG and millimetre size reached the active PDF draft")
-        try replaceStudioSource(in: workspace, library: library, saved: saved, original: input, image: image,
+        try replaceStudioSource(in: workspace, tab: tab, library: library, saved: saved, original: input, image: image,
                                 pasteboard: pasteboard, path: scratch.appendingPathComponent("replacement.png"),
                                 fromClipboard: fromClipboard)
         if image.width > 4096 {
@@ -204,7 +237,7 @@ enum MarkStudioSmoke {
         ]) { workspace.openMarksStudio(pasteboard: pasteboard) }
     }
 
-    private static func replaceStudioSource(in workspace: Workspace, library: MarkLibrary, saved: SavedMark,
+    private static func replaceStudioSource(in workspace: Workspace, tab: ReaderTab, library: MarkLibrary, saved: SavedMark,
                                             original: ImagePageSource, image: CGImage, pasteboard: NSPasteboard,
                                             path: URL, fromClipboard: Bool) throws {
         guard let replacement = image.cropping(to: CGRect(x: 0, y: 0, width: image.width / 2, height: image.height)),
@@ -242,6 +275,7 @@ enum MarkStudioSmoke {
                 return true
             },
             { $0.click("Save New Asset") },
+            { $0.click("Place on PDF…") },
         ]) { workspace.openMarksStudio(pasteboard: pasteboard, selectImage: { path }) }
         let entries = try library.entries(strict: true)
         guard entries.count == 2, let added = entries.first(where: { $0.name == "Replacement fixture" }) else {
@@ -250,7 +284,23 @@ enum MarkStudioSmoke {
         try require(try library.original(for: added)?.bytes == bytes
                     && library.original(for: saved)?.bytes == original.bytes,
                     "Replacing the source changed the saved asset or lost the replacement bytes.")
+        let priorMarks = tab.marks.count
+        try require(tab.view.hasPendingMarkPlacement && added.lastUsed == nil, "Arming a new mark counted library use.")
+        guard let page = tab.opened.document.page(at: 0) else { throw Failure(message: "Missing the placement page.") }
+        workspace.window.displayIfNeeded()
+        let box = page.bounds(for: .cropBox)
+        let point = tab.view.convert(CGPoint(x: box.midX, y: box.midY), from: page)
+        guard let click = NSEvent.mouseEvent(with: .leftMouseDown, location: tab.view.convert(point, to: nil), modifierFlags: [],
+                                            timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: 1, pressure: 1) else {
+            throw Failure(message: "Could not click the placement page.")
+        }
+        workspace.window.sendEvent(click)
+        let used = try library.entries(strict: true).first { $0.id == added.id }
+        try require(tab.marks.count == priorMarks + 1 && tab.marks.last?.placement.mark.image.width == replacement.width
+                    && used?.lastUsed != nil, "Placement did not use the asset saved in the same editor session.")
         print("studio smoke: invalid paste retained edits and replacing the source saved the captured bytes")
+        print("studio smoke: newly saved mark placed on the PDF and recorded library use")
     }
 
     private static func selectSavedAsset(_ controls: Controls) throws -> Bool {

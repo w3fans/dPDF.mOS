@@ -55,8 +55,8 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
 
     func runAsset(saved: SavedMark?, canPlace: Bool,
                   replaceSource: (SourceAction) throws -> CGImage?,
-                  save: (PDFMark, String, String, MarkImageAdjustments) throws -> Void,
-                  saveSize: (SavedMark, Double, Double?) throws -> Void) -> PDFMark? {
+                  save: (PDFMark, String, String, MarkImageAdjustments) throws -> SavedMark,
+                  saveSize: (SavedMark, Double, Double?) throws -> Void) -> (PDFMark, SavedMark?)? {
         var currentAsset = saved
         let fields = MarkAssetFields(saved: saved, image: image)
         let alert = makeAlert(title: "Marks Studio", additional: fields.controls)
@@ -71,7 +71,9 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
             placeResponse = nextResponse()
             alert.addButton(withTitle: "Place on PDF…")
         }
-        let saveSizeButton = saved == nil ? nil : alert.addButton(withTitle: "Save Default Size")
+        let saveSizeResponse = nextResponse()
+        let saveSizeButton = alert.addButton(withTitle: "Save Default Size")
+        saveSizeButton.isEnabled = saved != nil
         let importResponse = nextResponse()
         alert.addButton(withTitle: "Import Image…")
         let pasteResponse = nextResponse()
@@ -89,7 +91,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
                 do {
                     if let replacement = try replaceSource(response == importResponse ? .importImage : .pasteImage) {
                         currentAsset = nil
-                        saveSizeButton?.isEnabled = false
+                        saveSizeButton.isEnabled = false
                         image = replacement
                         source.image = replacement
                         result.image = nil
@@ -109,11 +111,19 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
             }
             do {
                 if response == .alertFirstButtonReturn {
-                    try save(mark, fields.name.stringValue, fields.notes.stringValue, settings)
-                    return nil
+                    let entry = try save(mark, fields.name.stringValue, fields.notes.stringValue, settings)
+                    currentAsset = entry
+                    saveSizeButton.isEnabled = true
+                    alert.informativeText = "Saved \(entry.name) to the local library."
+                    continue
                 }
-                if response == placeResponse { return mark }
-                guard let saved = currentAsset else { return nil }
+                if response == placeResponse { return (mark, currentAsset) }
+                guard response == saveSizeResponse, let saved = currentAsset else { return nil }
+                let savedSettings = saved.cleanup ?? MarkImageAdjustments(image: image)
+                guard settings.hasSameCleanup(as: savedSettings) else {
+                    alert.informativeText = "Save a new asset to keep the changed cleanup."
+                    continue
+                }
                 try saveSize(saved, Double(mark.widthMM), mark.heightMM)
                 alert.informativeText = "Default size saved."
             } catch {
