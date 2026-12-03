@@ -1050,11 +1050,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         modalInProgress = true
         defer { modalInProgress = false }
         let library = try markLibrary ?? MarkLibrary.local()
-        let entries = try library.entries()
+        let scan = try library.scan()
+        let entries = scan.entries
         let alert = NSAlert()
         alert.messageText = "Marks Studio"
-        alert.informativeText = entries.isEmpty ? "Import or paste an image to create a saved mark."
-            : "Choose a saved mark to edit, or import or paste an image."
+        alert.informativeText = scan.message(entries.isEmpty ? "Import or paste an image to create a saved mark."
+            : "Choose a saved mark to edit, or import or paste an image.")
         alert.addButton(withTitle: "Import Image…")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Paste Image")
@@ -1159,20 +1160,22 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func placeSavedMark() {
         runMarkPlacement {
             let library = try markLibrary ?? MarkLibrary.local()
-            let entries = try library.entries()
+            let scan = try library.scan()
+            let entries = scan.entries
             let alert = NSAlert()
             alert.messageText = "Saved Signatures and Stamps"
             alert.addButton(withTitle: entries.isEmpty ? "Import Image…" : "Place on PDF…")
             alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1B}"
             if entries.isEmpty {
-                alert.informativeText = "Import an image to add your first saved mark."
+                alert.informativeText = scan.message(scan.unavailable.isEmpty
+                    ? "Import an image to add your first saved mark." : "Import an image to create a new mark.")
                 return alert.runModal() == .alertFirstButtonReturn ? try importMarkImage() : nil
             }
             if entries.count == 1, let entry = entries.first {
-                alert.informativeText = savedMarkTitle(entry)
+                alert.informativeText = scan.message(savedMarkTitle(entry))
                 return alert.runModal() == .alertFirstButtonReturn ? try loadSavedMark(entry, from: library) : nil
             }
-            alert.informativeText = "Choose a saved mark to place at its preferred size."
+            alert.informativeText = scan.message("Choose a saved mark to place at its preferred size.")
             let picker = makeSavedMarkPicker(entries)
             alert.accessoryView = picker
             guard alert.runModal() == .alertFirstButtonReturn,

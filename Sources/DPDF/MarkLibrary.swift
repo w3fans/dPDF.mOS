@@ -26,6 +26,19 @@ struct SavedMark: Codable {
 }
 
 struct MarkLibrary {
+    struct Scan {
+        let entries: [SavedMark]
+        let unavailable: [String]
+
+        func message(_ instructions: String) -> String {
+            switch unavailable.count {
+            case 0: return instructions
+            case 1: return instructions + "\n\nOne saved mark is unavailable and was left unchanged."
+            default: return instructions + "\n\n\(unavailable.count) saved marks are unavailable and were left unchanged."
+            }
+        }
+    }
+
     private struct MacAssetOptions: Codable {
         let opacity: Double
     }
@@ -45,20 +58,34 @@ struct MarkLibrary {
     }
 
     func entries(strict: Bool = false) throws -> [SavedMark] {
-        try directories().compactMap { directory in
+        let result = try scan()
+        if strict, !result.unavailable.isEmpty {
+            throw MarkLibraryError.unreadableEntries(Array(result.unavailable.prefix(3)))
+        }
+        return result.entries
+    }
+
+    func scan() throws -> Scan {
+        var entries: [SavedMark] = []
+        var unavailable: [String] = []
+        for directory in try directories() {
             let id = directory.lastPathComponent
             do {
                 if MarkAsset.isAssetID(id) {
                     let asset = try readAsset(at: directory)
-                    return savedMark(from: asset, opacity: try readOpacity(at: directory))
+                    entries.append(savedMark(from: asset, opacity: try readOpacity(at: directory)))
+                } else if UUID(uuidString: id) != nil {
+                    entries.append(try nativeEntry(at: directory))
                 }
-                guard UUID(uuidString: id) != nil else { return nil }
-                return try nativeEntry(at: directory)
             } catch {
-                if strict { throw error }
-                return nil
+                unavailable.append("Could not read mark \(id). \(error.localizedDescription)")
             }
-        }.sorted { ($0.name.localizedStandardCompare($1.name) == .orderedAscending) }
+        }
+        entries.sort {
+            let comparison = $0.name.localizedStandardCompare($1.name)
+            return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
+        }
+        return Scan(entries: entries, unavailable: unavailable.sorted())
     }
 
     @discardableResult
@@ -394,6 +421,7 @@ enum MarkLibraryError: LocalizedError {
     case invalidSize
     case invalidAspect
     case unsupportedAsset
+    case unreadableEntries([String])
 
     var errorDescription: String? {
         switch self {
@@ -403,6 +431,7 @@ enum MarkLibraryError: LocalizedError {
         case .invalidSize: return "Enter positive dimensions in millimetres."
         case .invalidAspect: return "Locked dimensions must preserve the image aspect ratio."
         case .unsupportedAsset: return "The library contains unsupported or invalid mark metadata."
+        case .unreadableEntries(let details): return details.joined(separator: "\n")
         }
     }
 }

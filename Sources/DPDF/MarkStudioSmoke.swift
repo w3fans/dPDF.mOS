@@ -210,7 +210,62 @@ enum MarkStudioSmoke {
                 print("studio smoke: full source pixels, large draft recovery and legacy crop coordinates passed")
             }
         }
+        try checkUnavailableMark(in: workspace, pasteboard: pasteboard, library: library, saved: saved,
+                                 root: scratch.appendingPathComponent("mixed-library"))
         print("studio smoke: complete")
+    }
+
+    private static func checkUnavailableMark(in workspace: Workspace, pasteboard: NSPasteboard,
+                                             library: MarkLibrary, saved: SavedMark, root: URL) throws {
+        let files = FileManager.default
+        let futureID = "asset-future-format"
+        let unavailable = root.appendingPathComponent(futureID)
+        try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.createDirectory(at: unavailable, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        let candidate = root.appendingPathComponent(saved.id)
+        try files.copyItem(at: library.root.appendingPathComponent(saved.id), to: candidate)
+        let metadata = unavailable.appendingPathComponent("metadata.json")
+        var future = try library.asset(for: saved).json()
+        future["id"] = futureID
+        future["schema_version"] = 99
+        let unsupported = try JSONSerialization.data(withJSONObject: future)
+        try unsupported.write(to: metadata)
+
+        let mixedLibrary = MarkLibrary(root: root)
+        let scan = try mixedLibrary.scan()
+        try require(scan.entries.map(\.id) == [saved.id] && scan.unavailable.count == 1
+                    && scan.unavailable[0].contains(futureID), "The library scan misclassified a mark.")
+        workspace.markLibrary = mixedLibrary
+        let warning = "One saved mark is unavailable and was left unchanged."
+        func checkWarning(_ controls: Controls) throws {
+            try require(controls.descendants.contains { ($0 as? NSTextField)?.stringValue.contains(warning) == true },
+                        "The mark picker did not disclose its unavailable entry.")
+        }
+        try drive("edit a mark beside unsupported metadata", steps: [
+            { controls in
+                try checkWarning(controls)
+                return try selectSavedAsset(controls)
+            },
+            { controls in
+                guard let name = controls.field("Mark name") else { return false }
+                try require(name.stringValue == saved.name, "The studio did not open the valid asset.")
+                return controls.click("Cancel")
+            },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard) }
+        try drive("select a valid mark for placement", steps: [
+            { controls in
+                try checkWarning(controls)
+                return controls.click("Place on PDF…")
+            },
+            { controls in
+                guard let width = controls.field("Width (mm)") else { return false }
+                try require(width.doubleValue == saved.widthMM, "Placement did not load the valid asset.")
+                return controls.click("Cancel")
+            },
+        ]) { workspace.placeSavedMark() }
+        try require(try Data(contentsOf: metadata) == unsupported, "The unsupported entry was modified.")
+        print("studio smoke: both pickers disclosed the unavailable mark and opened the valid one")
     }
 
     private static func checkLegacyCrop(in workspace: Workspace, source: ImagePageSource, pasteboard: NSPasteboard,

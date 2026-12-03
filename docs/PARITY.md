@@ -172,6 +172,10 @@ saved as native Mac assets.
 The shared mark verification also exercises the pinned upstream reader and
 writer against native Studio assets in both directions. It runs the upstream
 Rust modules on the Mac test host.
+The native Studio and saved-mark placement dialogs disclose entries with
+unreadable metadata while keeping valid assets selectable. The packaged
+fixture opens a valid asset through both dialogs alongside a future-schema
+entry and checks the unsupported metadata bytes.
 `DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
 `DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly

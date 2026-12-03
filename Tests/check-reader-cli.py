@@ -876,6 +876,7 @@ def check_mark_studio(binary):
             assert "same-session sizing and changed-cleanup refusal" in result.stdout
             assert "newly saved mark placed on the PDF and recorded library use" in result.stdout
             assert "invalid paste retained edits and replacing the source saved" in result.stdout
+            assert "both pickers disclosed the unavailable mark and opened the valid one" in result.stdout
             assert ("full source pixels, large draft recovery and legacy crop coordinates passed" in result.stdout) == large
             assert ("pasteboard snapshot survived" in result.stdout) == paste
             assert snapshot.read_bytes().startswith(b"P6\n")
@@ -951,7 +952,8 @@ def check_marks(binary):
         assert json.loads(settings.read_text()) == recipe
         metadata.write_text(json.dumps(dict(saved, schema_version=99)))
         before = metadata.read_bytes()
-        assert call("list", check=False).returncode
+        rejected = call("list", check=False)
+        assert rejected.returncode and asset["id"].encode() in rejected.stderr
         assert metadata.read_bytes() == before
     print("PASS: marks cleanup, portable import and default library, sizing, source aliases and future metadata")
 

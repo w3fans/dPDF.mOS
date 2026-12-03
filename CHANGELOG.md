@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m39 - 2026-12-03
+
+- Report unavailable marks in the Studio and placement dialogs while keeping valid marks selectable. The CLI identifies unreadable entries.
+
 ## 0.1.64-m38 - 2026-12-03
 
 - Read and resize shared marks created with Fedora’s usual directory permissions. Directories writable by other users are rejected.
