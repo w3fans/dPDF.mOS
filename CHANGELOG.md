@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m19 - 2026-12-03
+
+- Add cross-process draft recovery checks for changed and missing source PDFs, explicit discard, clearing disabled recovery, and password-protected drafts. Keep diagnostic preferences separate from the reader’s preferences.
+
 ## 0.1.64-m18 - 2026-12-03
 
 - Open Unicode-password PDFs through qpdf when PDFKit rejects a valid password. Retain the reader or owner role, exact document permissions, and original encrypted bytes for Save As.

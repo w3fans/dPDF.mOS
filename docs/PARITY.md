@@ -103,6 +103,13 @@ prepares an encrypted reading copy with a temporary password, the same
 permission bits, and the same authenticated role. Save As writes the original
 ciphertext. A restricted fixture checks both reader and owner credentials,
 low-quality printing, denied edits, and byte-identical copies.
+`DPDF_SMOKE_RECOVERY=write|read|discard|clear` uses a separate store under
+an explicit `DPDF_DATA_DIR`. The packaged check starts a separate process
+for recovery, exercises the native menus and confirmation prompts, and
+verifies that changed or missing source PDFs stay untouched. It also checks
+that a Unicode-protected PDF's checkpoint retains the original ciphertext
+without storing the password, prompts again on recovery, and retires the
+checkpoint after a successful marked review export.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel

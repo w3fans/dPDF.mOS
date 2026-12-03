@@ -162,7 +162,7 @@ enum ReaderPasswordSmoke {
         print("password: confirmed edited copy opens unencrypted and retains the printable stamp")
     }
 
-    private struct Dialog {
+    struct Dialog {
         let window: NSWindow
         let root: NSView
         let views: [NSView]
@@ -199,7 +199,7 @@ enum ReaderPasswordSmoke {
         }
     }
 
-    private static func drive(_ prompts: [(String, (Dialog) throws -> Bool)], run: () -> Void) throws {
+    static func drive(_ prompts: [(String, (Dialog) throws -> Bool)], run: () -> Void) throws {
         var step = 0
         var error: Error?
         let deadline = ProcessInfo.processInfo.systemUptime + 7

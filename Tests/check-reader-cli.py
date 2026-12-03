@@ -70,6 +70,7 @@ def main():
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
         check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
+        check_recovery_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -197,6 +198,79 @@ def check_password_smoke(binary, make_pdf, qpdf):
             assert "queued prompts retained in-progress text" in invoke("queue", DPDF_SMOKE_PASSWORD_SECOND=str(second))
             assert second.read_bytes() == second_bytes
     print("PASS: native password prompt retry, Escape, queued PDF open, encrypted copy and confirmed stamped output")
+
+
+def check_recovery_smoke(binary, make_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-recovery-") as directory:
+        root = Path(directory)
+        stamp = root / "generated stamp.png"
+        stamp.write_bytes(mark_png())
+        original = make_pdf(50, cropped=True)
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        base["DPDF_QPDF_BINARY"] = str(qpdf)
+
+        for scenario in ("changed", "missing", "discard", "clear", "protected"):
+            case = root / scenario
+            case.mkdir()
+            source = case / "contract.pdf"
+            data = case / "data"
+            store = data / "recovery"
+            output = case / "recovered.pdf"
+            env = dict(base, DPDF_DATA_DIR=str(data), DPDF_SMOKE_PLACEMENT_IMAGE=str(stamp),
+                       DPDF_SMOKE_RECOVERY_OUTPUT=str(output))
+            if scenario == "protected":
+                plain = case / "plain.pdf"
+                plain.write_bytes(original)
+                password = "  Žig recovery fixture  "
+                job = case / "encrypted fixture.json"
+                job.write_text(json.dumps({
+                    "inputFile": str(plain), "outputFile": str(source),
+                    "encrypt": {"userPassword": password, "ownerPassword": "owner " + password, "256bit": {}},
+                }))
+                job.chmod(0o600)
+                subprocess.run([qpdf, "--job-json-file=" + str(job)], capture_output=True, check=True, timeout=15)
+                job.unlink()
+                env["DPDF_SMOKE_PASSWORD"] = "unlock"
+                env["DPDF_SMOKE_PASSWORD_VALUE"] = password
+            else:
+                source.write_bytes(original)
+
+            def invoke(phase):
+                result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True, timeout=35,
+                                        env=dict(env, DPDF_SMOKE_RECOVERY=phase))
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                return result.stdout
+
+            assert "durable checkpoint written" in invoke("write")
+            checkpoint, = store.glob("*.draft")
+            if scenario == "protected":
+                archive = checkpoint.read_bytes()
+                assert password.encode() not in archive
+                assert source.read_bytes() in archive
+            if scenario == "changed":
+                source.write_bytes(make_pdf(3))
+            if scenario == "missing":
+                source.unlink()
+            before = source.read_bytes() if source.exists() else None
+            future = store / "00000000-0000-0000-0000-000000000001.draft"
+            future.write_bytes(b"Unsupported future recovery file")
+            if scenario == "clear":
+                snapshot = case / "delete-confirmation.ppm"
+                env["DPDF_SMOKE_SNAPSHOT"] = str(snapshot)
+                assert "delete-all removed them while off and on" in invoke("clear")
+                assert not future.exists() and snapshot.read_bytes().startswith(b"P6\n")
+            elif scenario == "discard":
+                assert "explicit discard removed" in invoke("discard")
+            else:
+                assert "saved recovered copy and retired its checkpoint" in invoke("read")
+                subprocess.run([qpdf, "--check", output], capture_output=True, check=True, timeout=15)
+                pages = subprocess.check_output([qpdf, "--show-npages", output], timeout=15)
+                assert pages.strip() == b"50"
+            assert not checkpoint.exists()
+            if scenario != "clear":
+                assert future.read_bytes() == b"Unsupported future recovery file"
+            assert (source.read_bytes() if source.exists() else None) == before
+    print("PASS: cross-process recovery, changed or missing source, discard, clear and Unicode-protected drafts")
 
 
 def check_about(binary):

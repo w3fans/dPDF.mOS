@@ -1434,7 +1434,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func configureDraftRecovery() {
-        recoveryEnabled = UserDefaults.standard.object(forKey: recoveryPreferenceKey) as? Bool ?? true
+        recoveryEnabled = preferences?.object(forKey: recoveryPreferenceKey) as? Bool ?? true
         draftRecovery = try? DraftRecovery.local()
     }
 
@@ -1469,7 +1469,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @objc func toggleDraftRecovery() {
         guard !modalInProgress else { return }
         recoveryEnabled.toggle()
-        UserDefaults.standard.set(recoveryEnabled, forKey: recoveryPreferenceKey)
+        preferences?.set(recoveryEnabled, forKey: recoveryPreferenceKey)
         if recoveryEnabled {
             if draftRecovery == nil { draftRecovery = try? DraftRecovery.local() }
             for tab in tabs where !tab.marks.isEmpty || tab.hasReviewDraft {
