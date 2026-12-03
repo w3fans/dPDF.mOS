@@ -72,6 +72,7 @@ def main():
         check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_recovery_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_review_smoke(binary, make_pdf, Path(qpdf).resolve())
+        check_physical_reader(binary, sample["write_pdf"], Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -376,6 +377,71 @@ def check_review_smoke(binary, make_pdf, qpdf):
         assert qcheck("--show-npages", output).strip() == b"5"
     print("PASS: native review authoring, hidden remarks, clean and concurrent exports, recovery and thread replacement")
     print("PASS: native review thumbnail visibility and mixed-export retry after qpdf returns")
+
+
+def check_physical_reader(binary, write_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-physical-reader-") as directory:
+        root = Path(directory)
+        mark = root / "mark.png"
+        mark.write_bytes(mark_png())
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        base["DPDF_QPDF_BINARY"] = str(qpdf)
+
+        def qcheck(*args):
+            return subprocess.check_output([qpdf, *args], timeout=20)
+
+        for mode in ("normal", "rotated-crop", "bad-review", "missing-helper", "invalid-unit", "recovery-write", "recovery-read"):
+            case = root / ("recovery" if mode.startswith("recovery-") else mode)
+            case.mkdir(exist_ok=True)
+            source = case / "mixed.pdf"
+            review = "/dPDFReview (not-json)" if mode == "bad-review" else ""
+            objects = [f"<< /Type /Catalog /Pages 2 0 R {review} >>".encode(),
+                       b"<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>"]
+            content = b"20 20 40 20 re 0.5 g f\n"
+            for index, unit in enumerate((2, .5, 1)):
+                width, height = 612 / unit, 792 / unit
+                if mode == "rotated-crop":
+                    boxes = f"/MediaBox [-30 -20 {width+32} {height+26}] /CropBox [12 8 {width+12} {height+8}] /Rotate 90"
+                else:
+                    boxes = f"/MediaBox [0 0 {width} {height}]"
+                if mode == "invalid-unit" and index == 2:
+                    unit = 75001
+                objects += [f"<< /Type /Page /Parent 2 0 R {boxes} /UserUnit {unit} /Resources << >> "
+                            f"/Contents {4+index*2} 0 R >>".encode(),
+                            f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"endstream"]
+            original = write_pdf(objects)
+            source.write_bytes(original)
+            output = case / "signed.pdf"
+            options = dict(base, DPDF_SMOKE_PHYSICAL=mode, DPDF_DATA_DIR=str(case / "data"),
+                           DPDF_SMOKE_PHYSICAL_EXPORT=str(output), DPDF_SMOKE_PLACEMENT_IMAGE=str(mark))
+            if mode.startswith("recovery-"):
+                options["DPDF_SMOKE_RECOVERY"] = mode.removeprefix("recovery-")
+            result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True,
+                                    env=options, timeout=35)
+            assert result.returncode == 0, (mode, result.stdout, result.stderr)
+            expected = {"invalid-unit": "invalid dimensions retain reader frames",
+                        "recovery-write": "custom-unit mark checkpoint committed",
+                        "recovery-read": "custom-unit recovery retains a mark beyond raw coordinate bounds"}
+            assert expected.get(mode, "page units, Fit Page, Fit Width and 100% passed") in result.stdout
+            assert source.read_bytes() == original
+            if mode == "recovery-read":
+                qcheck("--check", output)
+                previous = json.loads(qcheck("--json", "--json-stream-data=none", source))
+                saved = json.loads(qcheck("--json", "--json-stream-data=none", output))
+                page = saved["qpdf"][1]["obj:" + saved["pages"][0]["object"]]["value"]
+                assert page["/UserUnit"] == 2
+                stamp, = page["/Annots"]
+                annotation = saved["qpdf"][1]["obj:" + stamp]["value"]
+                assert annotation["/Subtype"] == "/Stamp" and annotation["/F"] & 4
+                x1, y1, x2, y2 = annotation["/Rect"]
+                for actual, expected_mm in zip((x1, x2 - x1, y2 - y1), (87.95, 40, 20)):
+                    assert abs(actual * 2 * 25.4 / 72 - expected_mm) < .02
+                for before, after in zip(previous["pages"], saved["pages"]):
+                    def streams(pdf, record):
+                        return [qcheck("--show-object=" + ",".join(ref.split()[:2]), "--raw-stream-data", pdf)
+                                for ref in record["contents"]]
+                    assert streams(source, before) == streams(output, after)
+    print("PASS: native physical reader fits, invalid unit refusal and cross-process physical stamp export")
 
 
 def check_about(binary):

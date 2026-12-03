@@ -88,7 +88,10 @@ relative viewport position, subject to the scroll bounds. The viewport applies o
 after a deferred PDFKit layout and drops obsolete corrections on navigation
 or input. A native regression displaces the clip view after zoom and checks
 anchor recovery and immediate navigation with the original tolerances.
-Other Fedora reader smoke modes remain open.
+`DPDF_SMOKE_PHYSICAL` checks mixed page units at 100%, Fit Page and Fit Width
+with rotated crops, malformed review metadata, an unavailable helper and an
+invalid page unit. Its restart scenarios compare physical stamp geometry and
+original page streams after export. Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a
 private AppKit pasteboard. Missing files and unsaved review drafts leave the

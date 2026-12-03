@@ -894,6 +894,7 @@ private final class DraftPageOverlay: NSView {
         let updated: PDFMark
         if drag.resizing {
             let area = PDFMark.pageSizeMM(on: page, rotation: drag.draft.rotation)
+            guard area.width > 0, area.height > 0 else { return }
             let ratio = original.isAspectLocked ? Double(original.sizeMM.height / original.sizeMM.width) : nil
             let pointer = CGPoint(x: frame.maxX + dx, y: frame.maxY + dy)
             let size = PDFMark.resized(from: frame, to: pointer, area: area, ratio: ratio)

@@ -184,6 +184,7 @@ final class MarkPlacementPanel: NSObject, NSTextFieldDelegate {
 
     private func resize(from rect: CGRect, to pointer: CGPoint) {
         let pageSize = PDFMark.pageSizeMM(on: page)
+        guard pageSize.width > 0, pageSize.height > 0 else { return }
         let size = PDFMark.resized(from: rect, to: pointer, area: pageSize,
                                    ratio: lockAspect.state == .on ? imageRatio : nil)
         width.stringValue = String(Double(size.width))

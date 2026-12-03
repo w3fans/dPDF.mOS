@@ -5,6 +5,7 @@ enum PDFMarkError: LocalizedError {
     case restricted
     case invalidClipboard
     case invalidPlacement
+    case invalidPageUnit
     case outputUnavailable
     case draftsRequireExport
     case draftsTooLarge
@@ -14,6 +15,7 @@ enum PDFMarkError: LocalizedError {
         case .restricted: return "This PDF does not allow annotations."
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
         case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 0 to 100 percent."
+        case .invalidPageUnit: return "This page has an invalid PDF scale. dPDF cannot place a mark at a physical size."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
         case .draftsRequireExport: return "Export the PDF drafts before printing or editing pages."
         case .draftsTooLarge: return "The draft image limit is 64 MiB per document. Export the current draft or use a smaller image."
@@ -40,11 +42,8 @@ struct PDFMark {
     var isAspectLocked: Bool { aspectLocked ?? (heightMM == nil) }
 
     static func pageSizeMM(on page: PDFPage, rotation: Int? = nil) -> CGSize {
+        guard let unit = PhysicalPDF.declaredUnit(of: page.pageRef) else { return .zero }
         let crop = page.bounds(for: .cropBox)
-        var unit: CGPDFReal = 1
-        if let dictionary = page.pageRef?.dictionary {
-            _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
-        }
         let sideways = (rotation ?? page.rotation) % 180 != 0
         let area = sideways ? CGSize(width: crop.height, height: crop.width) : crop.size
         let millimetres = 25.4 * unit / 72
@@ -53,6 +52,7 @@ struct PDFMark {
 
     func placement(on page: PDFPage, rotation: Int? = nil) throws -> CGRect {
         let area = Self.pageSizeMM(on: page, rotation: rotation)
+        guard area.width > 0, area.height > 0 else { throw PDFMarkError.invalidPageUnit }
         let size = sizeMM
         let width = size.width
         let height = size.height

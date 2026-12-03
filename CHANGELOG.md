@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m23 - 2026-12-03
+
+- Refuse physical-size marks on pages with invalid PDF scale values. Verify Fit Page, Fit Width, 100% zoom, and recovered stamp geometry on mixed-unit PDFs.
+
 ## 0.1.64-m22 - 2026-12-03
 
 - Check native thumbnail rendering when hiding and restoring review highlights. Check that mixed review exports preserve reading and drafts when qpdf is missing and can be retried after installation.

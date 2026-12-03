@@ -87,9 +87,17 @@ enum PhysicalPDF {
     }
 
     static func unit(of page: CGPDFPage?) -> CGFloat {
-        var value: CGPDFReal = 1
-        if let dictionary = page?.dictionary { _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &value) }
-        return value.isFinite && value * 0.1 > 0 && value <= 75_000 ? value : 1
+        declaredUnit(of: page) ?? 1
+    }
+
+    static func declaredUnit(of page: CGPDFPage?) -> CGFloat? {
+        guard let dictionary = page?.dictionary else { return 1 }
+        var object: CGPDFObjectRef?
+        guard CGPDFDictionaryGetObject(dictionary, "UserUnit", &object) else { return 1 }
+        var value: CGPDFReal = 0
+        guard CGPDFDictionaryGetNumber(dictionary, "UserUnit", &value),
+              value.isFinite, value * 0.1 > 0, value <= 75_000 else { return nil }
+        return value
     }
 
     private struct Editor {
