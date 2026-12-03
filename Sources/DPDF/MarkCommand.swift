@@ -1,7 +1,5 @@
 import Foundation
 import CoreGraphics
-import ImageIO
-import UniformTypeIdentifiers
 
 enum MarkCommand {
     static let usage = "--marks list [LIBRARY] | import IMAGE NAME TYPE [LIBRARY] [SETTINGS.json]"
@@ -33,7 +31,7 @@ enum MarkCommand {
             let sources = [source.source] + protected
             try PDFSource.check(destination, against: sources)
             let cleaned = try prepare(source, settings: settings)
-            try PDFSource.write(try png(cleaned), to: destination, protecting: sources)
+            try PDFSource.write(try MarkLibrary.png(cleaned), to: destination, protecting: sources)
             result = ["cleaned": arguments[2]]
         case ("import", 4...6):
             let name = arguments[2].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,7 +53,7 @@ enum MarkCommand {
                                   pixels: [cleaned.width, cleaned.height], preferredWidthMM: width,
                                   preferredHeightMM: width / ratio, aspectLocked: true, cleanup: settings,
                                   importedAt: MarkAsset.timestamp(Date()))
-            try library.publish(asset, original: source.bytes, cleaned: try png(cleaned), thumbnail: try thumbnail(cleaned))
+            try library.publish(asset, original: source.bytes, prepared: cleaned)
             result = try asset.json()
         default:
             throw Failure(message: "Usage: dPDF " + usage)
@@ -95,30 +93,5 @@ enum MarkCommand {
             throw Failure(message: "Cleanup removed all ink. Adjust crop or white level.")
         }
         return cleaned
-    }
-
-    private static func png(_ image: CGImage) throws -> Data {
-        let data = NSMutableData()
-        guard let encoder = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            throw MarkLibraryError.unavailable
-        }
-        CGImageDestinationAddImage(encoder, image, nil)
-        guard CGImageDestinationFinalize(encoder) else { throw MarkLibraryError.unavailable }
-        return data as Data
-    }
-
-    private static func thumbnail(_ image: CGImage) throws -> Data {
-        let factor = min(1, 160 / Double(image.width), 100 / Double(image.height))
-        let width = max(1, Int((Double(image.width) * factor).rounded()))
-        let height = max(1, Int((Double(image.height) * factor).rounded()))
-        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                     space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw MarkLibraryError.unavailable
-        }
-        canvas.interpolationQuality = .high
-        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let output = canvas.makeImage() else { throw MarkLibraryError.unavailable }
-        return try png(output)
     }
 }

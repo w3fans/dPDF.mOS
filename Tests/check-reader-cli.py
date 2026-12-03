@@ -880,7 +880,22 @@ def check_mark_studio(binary):
             assert ("pasteboard snapshot survived" in result.stdout) == paste
             assert snapshot.read_bytes().startswith(b"P6\n")
             entries = list((library / "marks").iterdir())
-            assert len(entries) == 2 and sum((entry / "original.image").read_bytes() == image for entry in entries) == 1
+            assert len(entries) == 2 and all(entry.name.startswith("asset-") for entry in entries)
+            primary, = [entry for entry in entries if (entry / "original").read_bytes() == image]
+            asset = json.loads((primary / "metadata.json").read_bytes())
+            listed = subprocess.check_output([binary, "--marks", "list"], env=environment, timeout=10)
+            assert len(json.loads(listed)) == 2 and asset in json.loads(listed)
+            assert asset["id"] == primary.name and asset["schema_version"] == 1
+            assert asset["kind"] == "stamp" and asset["notes"] == "Generated diagnostic fixture"
+            assert asset["preferred_width_mm"] == 72 and asset["aspect_locked"] and asset["last_used_at"] is not None
+            assert asset["cleanup"]["deskew_degrees"] == 2 and asset["cleanup"]["crop"]
+            prepared = (primary / "cleaned.png").read_bytes()
+            thumbnail = (primary / "thumbnail.png").read_bytes()
+            assert prepared.startswith(b"\x89PNG") and asset["pixels"] == list(struct.unpack(">II", prepared[16:24]))
+            assert thumbnail.startswith(b"\x89PNG")
+            thumb_width, thumb_height = struct.unpack(">II", thumbnail[16:24])
+            assert 0 < thumb_width <= 160 and 0 < thumb_height <= 100
+            assert plistlib.loads((primary / "macos.plist").read_bytes())["opacity"] == 0.73
             assert fixture.read_bytes() == image
             rejected = subprocess.run(args, env=environment, capture_output=True, timeout=10)
             assert rejected.returncode != 0 and b"empty mark-library" in rejected.stderr

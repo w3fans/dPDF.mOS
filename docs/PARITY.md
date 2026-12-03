@@ -164,6 +164,11 @@ draft recovery, and compatibility with older crops made at 4,096 pixels.
 The smoke also saves, resizes and places a mark within the same studio session.
 Size-only saves refuse unsaved crop or cleanup changes. Library use is recorded
 when the newly saved mark is actually placed on the PDF.
+Marks Studio saves compatible PNG and JPEG assets in the shared library format.
+The packaged checks verify schema metadata, cleanup, sizing, original bytes and
+the two PNG images. Mac opacity is stored alongside shared metadata. TIFF,
+previously downsampled crops and values outside the shared bounds can still be
+saved as native Mac assets.
 `DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
 `DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly

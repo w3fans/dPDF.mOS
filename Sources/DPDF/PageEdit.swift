@@ -280,7 +280,7 @@ enum PageInput {
 }
 
 struct ImagePageSource {
-    private static let byteLimit = 64 * 1024 * 1024
+    static let byteLimit = 64 * 1024 * 1024
     static let studioSourceLimit = 16_000
     static let pixelCountLimit = 32_000_000
     private struct ImageInfo {
@@ -373,6 +373,12 @@ struct ImagePageSource {
 
     static func decodePastedImage(_ bytes: Data, maxPixels: Int = 4096) throws -> CGImage {
         try decode(bytes, types: [.png, .jpeg, .tiff], maxPixels: maxPixels)
+    }
+
+    static func canShareMarkSource(_ bytes: Data, capturedLongestSide: Int?) -> Bool {
+        guard let info = try? inspect(bytes, types: [.png, .jpeg]) else { return false }
+        let longestSide = max(info.width, info.height)
+        return longestSide <= studioSourceLimit && longestSide == capturedLongestSide
     }
 
     private static func decode(_ bytes: Data, types: [UTType], maxPixels: Int) throws -> CGImage {

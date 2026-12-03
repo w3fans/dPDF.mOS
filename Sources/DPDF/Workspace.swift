@@ -1091,7 +1091,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             input = replacement
             return replacement.prepared
         }, save: { mark, name, notes, settings in
-            try library.save(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
+            try library.saveStudioAsset(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
         }, saveSize: { saved, width, height in
             try library.setDefaultSize(width: width, height: height, for: saved)
         })

@@ -26,6 +26,10 @@ struct SavedMark: Codable {
 }
 
 struct MarkLibrary {
+    private struct MacAssetOptions: Codable {
+        let opacity: Double
+    }
+
     let root: URL
     private let files = FileManager.default
     var requirePrivateRoot = true
@@ -46,12 +50,7 @@ struct MarkLibrary {
             do {
                 if MarkAsset.isAssetID(id) {
                     let asset = try readAsset(at: directory)
-                    return SavedMark(id: id, name: asset.name, kind: asset.kind.capitalized,
-                                     widthMM: asset.preferredWidthMM,
-                                     heightMM: asset.aspectLocked ? nil : asset.preferredHeightMM,
-                                     opacity: 1, notes: asset.notes, cleanup: nil,
-                                     lastUsed: asset.lastUsedAt.map { Date(timeIntervalSince1970: Double($0)) },
-                                     assetSettings: asset.cleanup)
+                    return savedMark(from: asset, opacity: try readOpacity(at: directory))
                 }
                 guard UUID(uuidString: id) != nil else { return nil }
                 return try nativeEntry(at: directory)
@@ -90,6 +89,41 @@ struct MarkLibrary {
         try writeMetadata(entry, at: staging)
         try files.moveItem(at: staging, to: directory(for: entry))
         return entry
+    }
+
+    func saveStudioAsset(_ mark: PDFMark, name: String, notes: String,
+                         original: (Data, MarkImageAdjustments)?) throws -> SavedMark {
+        guard let (bytes, settings) = original,
+              ImagePageSource.canShareMarkSource(bytes, capturedLongestSide: settings.sourceLongestSide) else {
+            return try save(mark, name: name, notes: notes, original: original)
+        }
+        let asset = MarkAsset(id: "asset-" + UUID().uuidString.lowercased(),
+                              name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                              kind: mark.label.lowercased(), notes: notes, sourceFormat: Self.imageFormat(bytes),
+                              pixels: [mark.image.width, mark.image.height],
+                              preferredWidthMM: mark.widthMM, preferredHeightMM: mark.sizeMM.height,
+                              aspectLocked: mark.heightMM == nil, cleanup: MarkAssetSettings(adjustments: settings),
+                              importedAt: MarkAsset.timestamp(Date()))
+        guard asset.isValid, !asset.name.isEmpty else { return try save(mark, name: name, notes: notes, original: original) }
+        try publish(asset, original: bytes, prepared: mark.image, opacity: mark.opacity)
+        return savedMark(from: asset, opacity: mark.opacity)
+    }
+
+    private func savedMark(from asset: MarkAsset, opacity: Double) -> SavedMark {
+        SavedMark(id: asset.id, name: asset.name, kind: asset.kind.capitalized,
+                  widthMM: asset.preferredWidthMM, heightMM: asset.aspectLocked ? nil : asset.preferredHeightMM,
+                  opacity: opacity, notes: asset.notes,
+                  cleanup: asset.cleanup.crop.map { asset.cleanup.adjustments(fullImage: $0.rectangle) },
+                  lastUsed: asset.lastUsedAt.map { Date(timeIntervalSince1970: Double($0)) },
+                  assetSettings: asset.cleanup)
+    }
+
+    private func readOpacity(at folder: URL) throws -> Double {
+        let name = "macos.plist"
+        guard files.fileExists(atPath: folder.appendingPathComponent(name).path) else { return 1 }
+        let options = try PropertyListDecoder().decode(MacAssetOptions.self, from: readMetadata(name, at: folder))
+        guard (0...1).contains(options.opacity) else { throw MarkLibraryError.unsupportedAsset }
+        return options.opacity
     }
 
     func setDefaultSize(width: Double, height: Double?, for mark: SavedMark) throws {
@@ -179,8 +213,14 @@ struct MarkLibrary {
         }
     }
 
-    func publish(_ asset: MarkAsset, original: Data, cleaned: Data, thumbnail: Data) throws {
-        guard asset.isValid else { throw MarkLibraryError.unsupportedAsset }
+    func publish(_ asset: MarkAsset, original: Data, prepared: CGImage, opacity: Double = 1) throws {
+        try publish(asset, original: original, cleaned: Self.png(prepared), thumbnail: Self.thumbnail(prepared),
+                    opacity: opacity)
+    }
+
+    func publish(_ asset: MarkAsset, original: Data, cleaned: Data, thumbnail: Data, opacity: Double = 1) throws {
+        guard asset.isValid, (0...1).contains(opacity), original.count <= ImagePageSource.byteLimit,
+              cleaned.count <= ImagePageSource.byteLimit else { throw MarkLibraryError.unsupportedAsset }
         try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try checkRoot()
         let staging = root.appendingPathComponent(".import-" + asset.id, isDirectory: true)
@@ -190,7 +230,36 @@ struct MarkLibrary {
         try cleaned.write(to: staging.appendingPathComponent("cleaned.png"))
         try thumbnail.write(to: staging.appendingPathComponent("thumbnail.png"))
         try writeAsset(asset, at: staging)
+        if opacity != 1 {
+            let options = try PropertyListEncoder().encode(MacAssetOptions(opacity: opacity))
+            try options.write(to: staging.appendingPathComponent("macos.plist"))
+        }
         try files.moveItem(at: staging, to: root.appendingPathComponent(asset.id, isDirectory: true))
+    }
+
+    static func png(_ image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let encoder = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw MarkLibraryError.unavailable
+        }
+        CGImageDestinationAddImage(encoder, image, nil)
+        guard CGImageDestinationFinalize(encoder) else { throw MarkLibraryError.unavailable }
+        return data as Data
+    }
+
+    private static func thumbnail(_ image: CGImage) throws -> Data {
+        let factor = min(1, 160 / Double(image.width), 100 / Double(image.height))
+        let width = max(1, Int((Double(image.width) * factor).rounded()))
+        let height = max(1, Int((Double(image.height) * factor).rounded()))
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw MarkLibraryError.unavailable
+        }
+        canvas.interpolationQuality = .high
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let output = canvas.makeImage() else { throw MarkLibraryError.unavailable }
+        return try png(output)
     }
 
     func asset(for mark: SavedMark) throws -> MarkAsset {

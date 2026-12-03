@@ -62,6 +62,7 @@ enum MarkStudioSmoke {
                 kind.selectItem(withTitle: "Stamp")
                 controls.field("Mark notes")?.stringValue = "Generated diagnostic fixture"
                 controls.field("Width (mm)")?.stringValue = "60"
+                controls.field("Opacity (%)")?.stringValue = "73"
                 deskew.stringValue = "2"
                 if image.width > 8192 {
                     cropWidth.stringValue = String(image.width * 2 / 3)
@@ -91,7 +92,7 @@ enum MarkStudioSmoke {
         guard let cleanup = imported.cleanup else { throw Failure(message: "Studio saved no cleanup settings.") }
         try require(imported.kind == "Stamp" && imported.widthMM == 66 && imported.heightMM == nil
                     && cleanup.crop.width < CGFloat(image.width) && cleanup.crop.height < CGFloat(image.height)
-                    && cleanup.sourceLongestSide == max(image.width, image.height)
+                    && imported.opacity == 0.73
                     && cleanup.deskew == 2, "The saved crop, type, deskew or physical size did not match the studio.")
         print("studio smoke: crop drag, deskew and captured-source save passed")
         if fromClipboard { print("studio smoke: isolated native pasteboard snapshot survived later changes") }
@@ -187,7 +188,7 @@ enum MarkStudioSmoke {
         let placed = draft.placement.mark
         let placedPixels = placed.image.dataProvider?.data.map { $0 as Data }
         let savedPixels = cleaned.dataProvider?.data.map { $0 as Data }
-        try require(placed.widthMM == 72 && placed.heightMM == nil
+        try require(placed.widthMM == 72 && placed.heightMM == nil && placed.opacity == 0.73
                     && placedPixels != nil && placedPixels == savedPixels
                     && loadOnlyMark(in: library).lastUsed != nil, "Placement changed the saved PNG, size or asset usage.")
         let recovery = try DraftRecovery(root: scratch.appendingPathComponent("recovery"))

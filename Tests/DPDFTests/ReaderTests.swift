@@ -3635,6 +3635,14 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(regenerated.width, prepared.width)
         XCTAssertEqual(regenerated.height, prepared.height)
         XCTAssertGreaterThan(source.width, prepared.width)
+
+        let tiff = try XCTUnwrap(bitmap.representation(using: .tiff, properties: [:]))
+        let tiffEntry = try library.saveStudioAsset(mark, name: "Original TIFF", notes: "",
+                                                   original: (tiff, adjustments))
+        XCTAssertFalse(MarkAsset.isAssetID(tiffEntry.id))
+        XCTAssertEqual(try library.original(for: tiffEntry)?.bytes, tiff)
+        XCTAssertEqual(tiffEntry.cleanup, adjustments)
+        XCTAssertEqual(tiffEntry.opacity, 0.75)
     }
 
     func testUpdatingSavedMarkWidthAndUsePreservesOtherMetadata() throws {
