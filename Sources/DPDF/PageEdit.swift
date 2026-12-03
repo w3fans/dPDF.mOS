@@ -383,8 +383,15 @@ struct ImagePageSource {
             image = original
         } else {
             let prepared = try Self.thumbnail(of: info.source, maxPixels: pixelLimit)
-            // Quartz can embed a JPEG provider's DCT bytes directly in the PDF.
-            image = info.type == UTType.jpeg.identifier ? try Self.encodeJPEG(prepared) : prepared
+            if info.type == UTType.jpeg.identifier {
+                // Quartz can embed a JPEG provider's DCT bytes directly in the PDF.
+                image = try Self.encodeJPEG(prepared)
+            } else {
+                guard let compatible = MarkImageCleanup.pdfCompatibleImage(prepared) else {
+                    throw PageEditError.outputUnavailable
+                }
+                image = compatible
+            }
         }
         var media = CGRect(origin: .zero, size: size)
         let data = NSMutableData()

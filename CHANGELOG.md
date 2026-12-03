@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m45 - 2026-12-03
+
+- Embed high-bit-depth PNG scans with 8-bit color and transparency samples, matching Fedora’s exported page representation.
+
 ## 0.1.64-m44 - 2026-12-03
 
 - Keep the fitted placement of thin scans when resampling them for PDF page assembly. Reject inputs above the shared decoding limits before raster allocation.

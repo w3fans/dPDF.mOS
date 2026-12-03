@@ -860,13 +860,15 @@ def check_native_print(binary, make_pdf, make_physical_unit_pdf):
     print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
-def mark_png(width=24, height=16, depth=8):
+def mark_png(width=24, height=16, depth=8, bands=None):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
     sample_bytes = depth // 8
-    blue = b"".join(bytes([sample]) * sample_bytes for sample in (0x11, 0x33, 0x99, 0xFF))
-    line = b"\0" + b"\xff" * (4 * sample_bytes * (width // 2)) + blue * (width - width // 2)
+    if bands is None:
+        bands = [((255, 255, 255, 255), width // 2), ((17, 51, 153, 255), width - width // 2)]
+    line = b"\0" + b"".join(b"".join(bytes([sample]) * sample_bytes for sample in rgba) * count
+                             for rgba, count in bands)
     compressor = zlib.compressobj()
     pixels = b"".join(compressor.compress(line) for _ in range(height)) + compressor.flush()
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0))
@@ -998,6 +1000,10 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         return [[objects["obj:" + reference]["stream"]["data"] for reference in page["contents"]]
                 for page in document["pages"]]
 
+    def samples(path, reference):
+        return call(qpdf, "--show-object=" + ",".join(reference.split()[:2]),
+                    "--filtered-stream-data", path).stdout
+
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-assemble-") as directory:
         root = Path(directory)
         primary = root / "source contract.pdf"
@@ -1090,6 +1096,35 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         expected = [24.24, 0, 0, fitted_height, 0, (30 - fitted_height) / 2]
         assert len(matrix) == 6 and all(abs(actual - value) < 0.0001
                                         for actual, value in zip(matrix, expected)), matrix
+
+        transparent = root / "16-bit translucent scan.png"
+        bands = [(rgba, 16) for rgba in [(0, 0, 255, 0), (255, 0, 0, 128),
+                                         (0, 0, 255, 255), (0, 0, 0, 255)]]
+        png = mark_png(64, 32, depth=16, bands=bands)
+        transparent.write_bytes(png)
+        transparent_copy = root / "translucent replacement.pdf"
+        call(binary, "--assemble", "replace", primary, transparent_copy, "1", "1", transparent)
+        call(qpdf, "--check", transparent_copy)
+        result = structure(transparent_copy)
+        image, = result["pages"][0]["images"]
+        assert (image["width"], image["height"], image["bitspercomponent"]) == (64, 32, 8), image
+        objects = result["qpdf"][1]
+        mask = objects["obj:" + image["object"]]["stream"]["dict"]["/SMask"]
+        assert objects["obj:" + mask]["stream"]["dict"]["/BitsPerComponent"] == 8
+        rgb = samples(transparent_copy, image["object"])
+        alpha = samples(transparent_copy, mask)
+        assert len(rgb) == 64 * 32 * 3 and len(alpha) == 64 * 32
+        assert [alpha[x] for x in (8, 24, 40, 56)] == [0, 128, 255, 255]
+        rendered = root / "translucent.ppm"
+        call(binary, "--render-page", transparent_copy, "1", rendered, "320")
+        _, size, _, pixels = rendered.read_bytes().split(b"\n", 3)
+        width, height = map(int, size.split())
+        offsets = [(height // 2 * width + x) * 3 for x in (width // 8, 3 * width // 8, 5 * width // 8, 7 * width // 8)]
+        colors = [pixels[offset:offset + 3] for offset in offsets]
+        expected_colors = [(255, 255, 255), (255, 127, 127), (0, 0, 255), (0, 0, 0)]
+        assert all(abs(actual - expected) <= 3 for color, expected_color in zip(colors, expected_colors)
+                   for actual, expected in zip(color, expected_color)), colors
+        assert streams(result)[1:] == original[1:] and transparent.read_bytes() == png
 
         for operation, pages, donor_pages, donors in (
             ("replace", "1-2", "1", [donor]),
