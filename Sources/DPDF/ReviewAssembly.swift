@@ -150,6 +150,14 @@ enum ReviewAssembly {
             return record
         }
 
+        func pageGroup(on page: [String: Any]) throws -> Any {
+            guard let reference = page["object"] as? String,
+                  let dictionary = try record(reference)["value"] as? [String: Any] else {
+                throw ReviewError.verificationFailed(.pageStreams)
+            }
+            return dictionary["/Group"] ?? NSNull()
+        }
+
         func inheritedResources(on page: [String: Any]) throws -> Any {
             var reference = page["object"]
             var visited: Set<String> = []
@@ -189,9 +197,10 @@ enum ReviewAssembly {
             var pending: [(Any, Any)] = [
                 (beforeContents, afterContents),
                 (try sourceResources.inheritedResources(on: before), try outputResources.inheritedResources(on: after)),
+                (try sourceResources.pageGroup(on: before), try outputResources.pageGroup(on: after)),
             ]
-            // Follow every stream used by page painting, including patterns, fonts and masks.
-            // Starting at Contents and Resources leaves annotation appearances free to change.
+            // Follow streams used by page painting, including transparency group color profiles.
+            // These roots leave annotation appearances free to change.
             while let (original, rewritten) = pending.popLast() {
                 try execution?.checkPreparation()
                 let beforeID = reference(original)

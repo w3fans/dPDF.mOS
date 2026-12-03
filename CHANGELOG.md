@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.64-m55 - 2026-12-03
+
+- Preserve embedded page transparency color profiles when exporting review remarks with signatures or stamps. Refuse publication if the original profile stream changes.
+
 ## 0.1.64-m54 - 2026-12-03
 
 - Treat a null PDF UserUnit as standard page scale. Refuse invalid scale values for scan replacement and Actual Size printing, and check overlay placement against the shared physical precision limit.

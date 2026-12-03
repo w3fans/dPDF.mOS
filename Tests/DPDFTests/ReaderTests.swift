@@ -5701,6 +5701,13 @@ final class ReaderTests: XCTestCase {
         let contentReference = "\(highest + 3) 0 R"
         let maskReference = "\(highest + 4) 0 R"
         let patternReference = "\(highest + 5) 0 R"
+        let profileReference = "\(highest + 6) 0 R"
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var profile = try XCTUnwrap(colorSpace.copyICCData()) as Data
+        XCTAssertGreaterThanOrEqual(profile.count, 128)
+        // ICC bytes 48 through 51 hold the device manufacturer signature.
+        // Give the fixture a unique signature that the fault injector can replace in place.
+        profile.replaceSubrange(48..<52, with: Data("dP55".utf8))
         let pattern = Data("% OriginalTileInk\n0 0 0 rg 0 0 4 4 re f\n".utf8)
         let scanReference = try XCTUnwrap((pageInfo["images"] as? [[String: Any]])?.first?["object"] as? String)
         let scanKey = "obj:" + scanReference
@@ -5723,6 +5730,7 @@ final class ReaderTests: XCTestCase {
         }
         pageDictionary.removeValue(forKey: "/Resources")
         pageDictionary["/Contents"] = contentReference
+        pageDictionary["/Group"] = ["/S": "/Transparency", "/CS": ["/ICCBased", profileReference]]
         parent["/Resources"] = ["/XObject": ["/Outer": outerReference], "/Pattern": ["/Tile": patternReference]]
         let objects: [String: Any] = [
             "obj:" + pageReference: ["value": pageDictionary],
@@ -5740,6 +5748,7 @@ final class ReaderTests: XCTestCase {
                 "/Type": "/Pattern", "/PatternType": 1, "/PaintType": 1, "/TilingType": 1,
                 "/BBox": [0, 0, 8, 8], "/XStep": 8, "/YStep": 8, "/Resources": [:],
             ]),
+            "obj:" + profileReference: stream(profile, dictionary: ["/N": 3, "/Alternate": "/DeviceRGB"]),
         ]
         let patch = directory.file("nested-scan.json")
         try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]],
@@ -5756,6 +5765,7 @@ final class ReaderTests: XCTestCase {
         let changeForm = directory.file("change-form")
         let changeMask = directory.file("change-mask")
         let changePattern = directory.file("change-pattern")
+        let changeProfile = directory.file("change-profile")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -5780,6 +5790,10 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changePattern.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/OriginalTileInk/ModifiedTileInk/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeProfile.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/dP55/dP56/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -5833,6 +5847,16 @@ final class ReaderTests: XCTestCase {
             XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
         }
         try FileManager.default.removeItem(at: changePattern)
+        try Data().write(to: changeProfile)
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
+            guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
+                return XCTFail("Expected verification to reject a changed page transparency group profile, got \($0)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        XCTAssertEqual(tab.marks.count, 2)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
+        try FileManager.default.removeItem(at: changeProfile)
         try Data().write(to: recompress)
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
             guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -5894,6 +5918,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertNotNil(bytes.range(of: inner))
             XCTAssertNotNil(bytes.range(of: mask))
             XCTAssertNotNil(bytes.range(of: pattern))
+            XCTAssertNotNil(bytes.range(of: profile))
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)
