@@ -4,6 +4,13 @@ import PDFKit
 
 final class OpenedPDF {
     typealias ReaderPresentation = (document: PDFDocument, units: [CGFloat])
+    typealias PasswordCheck = (String, PrintExecution) -> PasswordResult
+
+    enum PasswordResult {
+        case unlocked(PDFDocument, ProtectedPDF.ReaderCopy?)
+        case incorrect
+        case unsupported
+    }
 
     static let unsupportedNativePasswordMessage =
         "The password is valid, but the macOS PDF reader cannot open this PDF with it."
@@ -67,24 +74,42 @@ final class OpenedPDF {
 
     func unlock(withPassword value: String) -> Bool {
         if !document.isLocked { return true }
-        if !document.unlock(withPassword: value) {
-            guard let tool = assemblyTool, acceptsUnicodePasswordInCoreGraphics(value),
-                  let reader = try? ProtectedPDF.readerCopy(snapshot, password: value, tool: tool),
-                  let copy = try? Self.unlockedDocument(from: reader.bytes, password: reader.password),
-                  copy.isEncrypted, !copy.isLocked, copy.pageCount == document.pageCount, copy.pageCount > 0,
-                  copy.permissionsStatus == (reader.owner ? .owner : .user) else { return false }
-            readerCopy = reader
-            document = copy
+        let result = Self.checkPassword(value, in: document, snapshot: snapshot, tool: assemblyTool, execution: nil)
+        return acceptPassword(result, value: value)
+    }
+
+    func preparePasswordCheck() -> PasswordCheck {
+        let bytes = snapshot
+        let tool = assemblyTool
+        return { value, execution in
+            guard !execution.wasCancelled, let document = PDFDocument(data: bytes) else { return .incorrect }
+            return Self.checkPassword(value, in: document, snapshot: bytes, tool: tool, execution: execution)
         }
+    }
+
+    @discardableResult
+    func acceptPassword(_ result: PasswordResult, value: String) -> Bool {
+        guard case .unlocked(let unlocked, let reader) = result else { return false }
+        document = unlocked
+        readerCopy = reader
         password = value
         return true
     }
 
-    func acceptsUnicodePasswordInCoreGraphics(_ value: String) -> Bool {
+    private static func checkPassword(_ value: String, in document: PDFDocument, snapshot: Data, tool: URL?,
+                                      execution: PrintExecution?) -> PasswordResult {
+        guard ProtectedPDF.canSendPassword(value) else { return .incorrect }
+        if document.unlock(withPassword: value) { return .unlocked(document, nil) }
         guard value.utf8.contains(where: { $0 >= 128 }),
-              !value.utf8.contains(0), let provider = CGDataProvider(data: snapshot as CFData),
-              let encrypted = CGPDFDocument(provider), encrypted.isEncrypted, !encrypted.isUnlocked else { return false }
-        return value.withCString { encrypted.unlockWithPassword($0) }
+              let provider = CGDataProvider(data: snapshot as CFData),
+              let encrypted = CGPDFDocument(provider), encrypted.isEncrypted, !encrypted.isUnlocked,
+              value.withCString({ encrypted.unlockWithPassword($0) }) else { return .incorrect }
+        guard let tool,
+              let reader = try? ProtectedPDF.readerCopy(snapshot, password: value, tool: tool, execution: execution),
+              let copy = try? unlockedDocument(from: reader.bytes, password: reader.password),
+              copy.isEncrypted, !copy.isLocked, copy.pageCount == document.pageCount, copy.pageCount > 0,
+              copy.permissionsStatus == (reader.owner ? .owner : .user) else { return .unsupported }
+        return .unlocked(copy, reader)
     }
 
     func prepareReaderPresentation() {

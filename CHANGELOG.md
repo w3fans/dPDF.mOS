@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m50 - 2026-12-03
+
+- Check passwords in the background. Escape cancels an in-progress unlock, including the qpdf fallback for Unicode passwords. Match Fedora’s single-line password limit.
+
 ## 0.1.64-m49 - 2026-12-03
 
 - Read and parse PDFs in the background when opening files. Keep the current reader usable and protect files waiting to open from being overwritten by an export.

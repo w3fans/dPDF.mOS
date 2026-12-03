@@ -79,9 +79,10 @@ enum ProtectedPDF {
         }
     }
 
-    static func readerCopy(_ encrypted: Data, password: String, tool: URL) throws -> ReaderCopy {
-        try withInput(encrypted) { input in
-            let original = try encryptionReport(input, password: password, tool: tool)
+    static func readerCopy(_ encrypted: Data, password: String, tool: URL, execution: PrintExecution? = nil) throws -> ReaderCopy {
+        try execution?.checkPreparation()
+        return try withInput(encrypted) { input in
+            let original = try encryptionReport(input, password: password, tool: tool, execution: execution)
             guard original.encrypted, original.ownerpasswordmatched || original.userpasswordmatched else {
                 throw ProtectedPDFError.decryptionFailed
             }
@@ -110,9 +111,10 @@ enum ProtectedPDF {
                                                    attributes: [.posixPermissions: 0o600]) else {
                 throw ProtectedPDFError.decryptionFailed
             }
-            let rewritten = try run(tool, arguments: ["@" + arguments.path], password: password, outputLimit: limit)
+            let rewritten = try run(tool, arguments: ["@" + arguments.path], password: password, outputLimit: limit,
+                                    execution: execution)
             let confirmed = try withInput(rewritten) { output in
-                try encryptionReport(output, password: selected, tool: tool)
+                try encryptionReport(output, password: selected, tool: tool, execution: execution)
             }
             guard confirmed.encrypted, confirmed.ownerpasswordmatched == original.ownerpasswordmatched,
                   confirmed.userpasswordmatched != original.ownerpasswordmatched,
@@ -123,9 +125,10 @@ enum ProtectedPDF {
         }
     }
 
-    private static func encryptionReport(_ input: URL, password: String, tool: URL) throws -> EncryptionReport.Encryption {
+    private static func encryptionReport(_ input: URL, password: String, tool: URL,
+                                         execution: PrintExecution?) throws -> EncryptionReport.Encryption {
         let raw = try run(tool, arguments: ["--json", "--json-key=encrypt", input.path],
-                          password: password, outputLimit: 16 * 1024, timeout: 5)
+                          password: password, outputLimit: 16 * 1024, timeout: 5, execution: execution)
         return try JSONDecoder().decode(EncryptionReport.self, from: raw).encrypt
     }
 

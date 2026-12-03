@@ -673,24 +673,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let wasModal = modalInProgress
         modalInProgress = true
         defer { modalInProgress = wasModal }
-        let password = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 242, height: 24))
-        password.placeholderString = "Password"
-        password.setAccessibilityLabel("PDF password")
-        let alert = NSAlert()
-        alert.messageText = "Unlock \(opened.url.lastPathComponent)"
-        alert.informativeText = "Enter the PDF password."
-        alert.accessoryView = password
-        alert.addButton(withTitle: "Unlock")
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        alert.window.initialFirstResponder = password
-        while alert.runModal() == .alertFirstButtonReturn {
-            let value = password.stringValue
-            password.stringValue = ""
-            if opened.unlock(withPassword: value) { return true }
-            alert.informativeText = opened.acceptsUnicodePasswordInCoreGraphics(value)
-                ? OpenedPDF.unsupportedNativePasswordMessage : "The password did not match. Try again."
-        }
-        return false
+        return PDFPasswordPrompt(opened).run()
     }
 
     @objc func openPanel() {

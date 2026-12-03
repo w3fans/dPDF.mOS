@@ -229,6 +229,71 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: unicode), originalUnicode)
     }
 
+    func testPasswordPromptRemainsCancellableWhileAuthenticating() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let source = directory.file("protected.pdf")
+        let password = "fixture reader"
+        let input = try XCTUnwrap(PDFDocument(data: fixture(pages: 2)))
+        let encrypted = try XCTUnwrap(input.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "fixture owner",
+            PDFDocumentWriteOption.userPasswordOption: password,
+        ]))
+        try encrypted.write(to: source)
+        let opened = try OpenedPDF(url: source)
+        let check = opened.preparePasswordCheck()
+        let started = DispatchSemaphore(value: 0)
+        let unpark = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        defer { unpark.signal() }
+        let title = "Unlock protected.pdf"
+        let prompt = PDFPasswordPrompt(opened) { value, execution in
+            XCTAssertFalse(Thread.isMainThread)
+            started.signal()
+            defer { finished.signal() }
+            guard unpark.wait(timeout: .now() + 10) == .success else { return .incorrect }
+            XCTAssertTrue(execution.wasCancelled)
+            return check(value, PrintExecution())
+        }
+        try ReaderPasswordSmoke.drive([
+            (title, { dialog in
+                guard let field = dialog.password else { return false }
+                dialog.enter(String(repeating: "ž", count: 2049), into: field)
+                return dialog.click("Unlock")
+            }),
+            (title, { dialog in
+                guard dialog.hasText(ProtectedPDFError.invalidPassword.localizedDescription),
+                      let field = dialog.password else { return false }
+                XCTAssertEqual(dialog.entered(in: field), "")
+                XCTAssertEqual(started.wait(timeout: .now()), .timedOut)
+                dialog.enter(password, into: field)
+                return dialog.click("Unlock")
+            }),
+            (title, { dialog in
+                guard dialog.hasText("Unlocking PDF…"), started.wait(timeout: .now()) == .success else { return false }
+                try dialog.escape()
+                return true
+            }),
+        ]) {
+            XCTAssertFalse(prompt.run())
+        }
+        unpark.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 3), .success)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(opened.document.isLocked)
+
+        try ReaderPasswordSmoke.drive([(title, { dialog in
+            guard let field = dialog.password else { return false }
+            dialog.enter(password, into: field)
+            return dialog.click("Unlock")
+        })]) {
+            XCTAssertTrue(PDFPasswordPrompt(opened).run())
+        }
+        XCTAssertEqual(opened.document.pageCount, 2)
+        XCTAssertEqual(opened.document.permissionsStatus, .user)
+        XCTAssertEqual(try Data(contentsOf: source), encrypted)
+    }
+
     func testProtectedReviewAndMarkDraftRecoveryRequiresPasswordAndPreservesCiphertext() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
