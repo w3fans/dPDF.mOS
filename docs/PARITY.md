@@ -192,6 +192,9 @@ Native and command-line assembly detect PNG and JPEG signatures before trying
 the PDF reader. The GUI reads the selected files in the cancellable export
 worker. The fixtures append mixed sources with misleading or missing
 extensions, compare retained streams, and reject output aliases of image inputs.
+Scan resampling preserves the fitted rectangle calculated from the original
+image. Packaged tests inspect the image transform after resampling a thin scan
+and check the shared 16,000-pixel side and 128 MiB decoded limits.
 The command-line `--overlay` accepts Fedora placement recipes and adds editable
 image objects without rewriting original page streams. The packaged test checks
 physical placement on a rotated and cropped page with a custom unit, alpha, and

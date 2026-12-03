@@ -860,13 +860,17 @@ def check_native_print(binary, make_pdf, make_physical_unit_pdf):
     print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
-def mark_png(width=24, height=16):
+def mark_png(width=24, height=16, depth=8):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
-    line = b"\0" + b"\xff" * (4 * (width // 2)) + b"\x11\x33\x99\xff" * (width - width // 2)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(line * height))
+    sample_bytes = depth // 8
+    blue = b"".join(bytes([sample]) * sample_bytes for sample in (0x11, 0x33, 0x99, 0xFF))
+    line = b"\0" + b"\xff" * (4 * sample_bytes * (width // 2)) + blue * (width - width // 2)
+    compressor = zlib.compressobj()
+    pixels = b"".join(compressor.compress(line) for _ in range(height)) + compressor.flush()
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0))
+            + chunk(b"IDAT", pixels)
             + chunk(b"IEND", b""))
 
 
@@ -1053,6 +1057,40 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
 
         target = root / "existing.pdf"
         target.write_bytes(b"previous output")
+        for name, image in (("too-wide", mark_png(16001, 2)), ("too-deep", mark_png(4500, 4500, 16))):
+            oversized = root / (name + ".png")
+            oversized.write_bytes(image)
+            rejected = call(binary, "--assemble", "replace", primary, target, "1", "1", oversized, check=False)
+            assert rejected.returncode and b"128 MiB" in rejected.stderr, (name, rejected.stderr)
+            assert oversized.read_bytes() == image and target.read_bytes() == b"previous output"
+
+        tiny = root / "narrow paper.pdf"
+        line = b"0 0 1 1 re f\n"
+        tiny.write_bytes(write_pdf([
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 24.24 30] /Resources << >> /Contents 4 0 R >>",
+            b"<< /Length %d >>\nstream\n" % len(line) + line + b"endstream",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 24.24 30] /Resources << >> /Contents 4 0 R >>",
+        ]))
+        strip = root / "long scan strip.png"
+        strip.write_bytes(mark_png(4096, 100))
+        strip_output = root / "strip result.pdf"
+        call(binary, "--assemble", "replace", tiny, strip_output, "1", "1", strip)
+        first_page = structure(strip_output)["pages"][0]
+        image, = first_page["images"]
+        assert 101 <= image["width"] <= 102 and image["height"] == 2, image
+        reference, = first_page["contents"]
+        operators = call(qpdf, "--show-object=" + ",".join(reference.split()[:2]),
+                         "--filtered-stream-data", strip_output).stdout.split()
+        draw_index = operators.index(b"Do")
+        assert operators[draw_index - 2] == b"cm"
+        matrix = list(map(float, operators[draw_index - 8:draw_index - 2]))
+        fitted_height = 24.24 * 100 / 4096
+        expected = [24.24, 0, 0, fitted_height, 0, (30 - fitted_height) / 2]
+        assert len(matrix) == 6 and all(abs(actual - value) < 0.0001
+                                        for actual, value in zip(matrix, expected)), matrix
+
         for operation, pages, donor_pages, donors in (
             ("replace", "1-2", "1", [donor]),
             ("replace", "2", "1,2", [donor]),

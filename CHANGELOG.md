@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m44 - 2026-12-03
+
+- Keep the fitted placement of thin scans when resampling them for PDF page assembly. Reject inputs above the shared decoding limits before raster allocation.
+
 ## 0.1.64-m43 - 2026-12-03
 
 - Identify PDF, PNG and JPEG page inputs by their contents and read them in the cancellable export job. Mixed input lists also accept files with missing or misleading extensions.

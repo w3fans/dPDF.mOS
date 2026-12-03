@@ -21,7 +21,7 @@ enum MarkStudioSmoke {
                         "Studio smoke requires an empty mark-library directory.")
         }
         let input = try ImagePageSource(url: fixture)
-        let image = try input.decodedImage(maxPixels: ImagePageSource.studioSourceLimit)
+        let image = try input.decodedImage(maxPixels: ImagePageSource.sourceSideLimit)
         try require(image.width >= 8 && image.height >= 8, "Use a generated image at least eight pixels wide and high.")
         let scratch = files.temporaryDirectory.appendingPathComponent("dpdf-mark-smoke-" + UUID().uuidString)
         try files.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

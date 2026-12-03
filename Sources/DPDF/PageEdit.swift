@@ -14,6 +14,7 @@ enum PageEditError: LocalizedError {
     case invalidTarget
     case tooManyPages
     case invalidImage
+    case imageDecodeLimit
     case invalidImagePageSize
     case outputUnavailable
     case assemblyFailed
@@ -31,6 +32,7 @@ enum PageEditError: LocalizedError {
         case .invalidTarget: return "Enter a valid target page number."
         case .tooManyPages: return "Select at most 100,000 output pages."
         case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
+        case .imageDecodeLimit: return "Choose a page image up to 16,000 pixels per side and 128 MiB when decoded."
         case .invalidImagePageSize: return "Image pages must be at most 200 inches wide and high at actual size."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
@@ -326,7 +328,7 @@ enum PageInput {
 
 struct ImagePageSource {
     static let byteLimit = 64 * 1024 * 1024
-    static let studioSourceLimit = 16_000
+    static let sourceSideLimit = 16_000
     static let pixelCountLimit = 32_000_000
     private struct ImageInfo {
         let source: CGImageSource
@@ -334,6 +336,7 @@ struct ImagePageSource {
         let width: Int
         let height: Int
         let orientation: Int
+        let decodedByteCount: Int
     }
 
     let source: PDFSource
@@ -363,10 +366,15 @@ struct ImagePageSource {
             throw PageEditError.invalidImagePageSize
         }
         let info = try Self.inspect(bytes, types: [.png, .jpeg])
+        guard max(info.width, info.height) <= Self.sourceSideLimit, info.decodedByteCount <= 128 * 1024 * 1024 else {
+            throw PageEditError.imageDecodeLimit
+        }
         let sideways = (5...8).contains(info.orientation)
         let imageWidth = CGFloat(sideways ? info.height : info.width)
         let imageHeight = CGFloat(sideways ? info.width : info.height)
         let fit = min(size.width / imageWidth, size.height / imageHeight)
+        let widthPoints = imageWidth * fit
+        let heightPoints = imageHeight * fit
         let longestSide = max(imageWidth, imageHeight)
         let pixelLimit = max(1, Int(min(4096, ceil(longestSide * fit * unit * 300 / 72))))
         let image: CGImage
@@ -384,9 +392,6 @@ struct ImagePageSource {
               let context = CGContext(consumer: consumer, mediaBox: &media, nil) else {
             throw PageEditError.outputUnavailable
         }
-        let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
-        let widthPoints = CGFloat(image.width) * scale
-        let heightPoints = CGFloat(image.height) * scale
         context.beginPDFPage(nil)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(media)
@@ -428,7 +433,7 @@ struct ImagePageSource {
     static func canShareMarkSource(_ bytes: Data, capturedLongestSide: Int?) -> Bool {
         guard let info = try? inspect(bytes, types: [.png, .jpeg]) else { return false }
         let longestSide = max(info.width, info.height)
-        return longestSide <= studioSourceLimit && longestSide == capturedLongestSide
+        return longestSide <= sourceSideLimit && longestSide == capturedLongestSide
     }
 
     private static func decode(_ bytes: Data, types: [UTType], maxPixels: Int) throws -> CGImage {
@@ -447,7 +452,20 @@ struct ImagePageSource {
             throw PageEditError.invalidImage
         }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return ImageInfo(source: source, type: type, width: width, height: height, orientation: orientation)
+        let colorModel = properties[kCGImagePropertyColorModel] as? String
+        let components: Int
+        if colorModel == (kCGImagePropertyColorModelGray as String) {
+            components = 1
+        } else if colorModel == (kCGImagePropertyColorModelRGB as String) || colorModel == (kCGImagePropertyColorModelLab as String) {
+            components = 3
+        } else {
+            components = 4
+        }
+        let alpha = properties[kCGImagePropertyHasAlpha] as? Bool == true ? 1 : 0
+        let bytesPerComponent = (properties[kCGImagePropertyDepth] as? Int ?? 8) > 8 ? 2 : 1
+        let decodedBytes = width * height * (components + alpha) * bytesPerComponent
+        return ImageInfo(source: source, type: type, width: width, height: height, orientation: orientation,
+                         decodedByteCount: decodedBytes)
     }
 
     private static func thumbnail(of source: CGImageSource, maxPixels: Int) throws -> CGImage {

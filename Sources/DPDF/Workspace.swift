@@ -1113,7 +1113,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             alert.addButton(withTitle: "Edit Saved Mark…")
             alert.accessoryView = picker
         }
-        let sourceLimit = ImagePageSource.studioSourceLimit
+        let sourceLimit = ImagePageSource.sourceSideLimit
         let input: MarkPlacementInput?
         switch alert.runModal() {
         case .alertFirstButtonReturn: input = try importMarkImage(selectImage: selectImage, maxPixels: sourceLimit)
@@ -1237,8 +1237,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let image = try library.image(for: saved)
         let original = try library.original(for: saved)
         let sourceLimit = saved.cleanup?.sourceLongestSide
-            ?? (saved.assetSettings == nil ? 4096 : ImagePageSource.studioSourceLimit)
-        guard (1...ImagePageSource.studioSourceLimit).contains(sourceLimit) else { throw MarkLibraryError.unavailable }
+            ?? (saved.assetSettings == nil ? 4096 : ImagePageSource.sourceSideLimit)
+        guard (1...ImagePageSource.sourceSideLimit).contains(sourceLimit) else { throw MarkLibraryError.unavailable }
         let archived = try original.map {
             try ImagePageSource.decodePastedImage($0.bytes, maxPixels: sourceLimit)
         }
