@@ -179,7 +179,7 @@ final class OpenedPDF {
 
 struct PDFSource: Codable, Sendable {
     private let url: URL
-    private let openedURL: URL
+    let openedURL: URL
     private let identity: FileIdentity
 
     init(url: URL, descriptor: Int32) throws {

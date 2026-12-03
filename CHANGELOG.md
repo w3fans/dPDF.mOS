@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m33 - 2026-12-03
+
+- Reuse an existing reader tab when dropping the same PDF again, including through a symbolic link. Open each distinct PDF in a multi-file drop once and in the order received.
+
 ## 0.1.64-m32 - 2026-12-03
 
 - Verify that review exports with signatures or stamps preserve the original image mask streams, including masks on scanned images inside nested PDF forms.

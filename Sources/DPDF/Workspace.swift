@@ -119,7 +119,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
     private var copyExports: [ObjectIdentifier: CopyExport] = [:]
     private var helperQuitReply: ((Bool) -> Void)?
-    private var pendingFiles: [URL] = []
+    private var pendingFiles: [(url: URL, reuseTabPath: String?)] = []
     private var openingFiles = false
 
     override convenience init() { self.init(preferences: nil) }
@@ -251,7 +251,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         configureStatusBar()
 
         empty.registerForDraggedTypes([.fileURL])
-        empty.didDropFiles = { [weak self] in self?.openFiles($0) }
+        empty.didDropFiles = { [weak self] in self?.openDroppedFiles($0) }
         let title = NSTextField(labelWithString: "Open a PDF")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
         let hint = NSTextField(labelWithString: "Drop a PDF here or choose a file.")
@@ -395,13 +395,30 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func openFiles(_ urls: [URL]) {
-        pendingFiles.append(contentsOf: urls)
+        enqueueFiles(urls.map { ($0, nil) })
+    }
+
+    private func openDroppedFiles(_ urls: [URL]) {
+        var seen: Set<String> = []
+        let files = urls.compactMap { url -> (URL, String?)? in
+            let path = (try? url.pdfCanonicalURL().path) ?? url.standardizedFileURL.path
+            return seen.insert(path).inserted ? (url, path) : nil
+        }
+        enqueueFiles(files)
+    }
+
+    private func enqueueFiles(_ files: [(url: URL, reuseTabPath: String?)]) {
+        pendingFiles.append(contentsOf: files)
         show()
         guard !openingFiles else { return }
         openingFiles = true
         defer { openingFiles = false }
         while !pendingFiles.isEmpty {
-            let url = pendingFiles.removeFirst()
+            let (url, reuseTabPath) = pendingFiles.removeFirst()
+            if let reuseTabPath, let tab = tabs.first(where: { $0.opened.source.openedURL.path == reuseTabPath }) {
+                select(tab)
+                continue
+            }
             do {
                 let opened = try OpenedPDF(url: url)
                 guard unlock(opened) else { continue }
@@ -444,7 +461,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             refreshFind()
         }
         tab.view.registerForDraggedTypes([.fileURL])
-        tab.view.didDropFiles = { [weak self] in self?.openFiles($0) }
+        tab.view.didDropFiles = { [weak self] in self?.openDroppedFiles($0) }
         tab.view.didRequestPage = { [weak tab] direction in tab?.move(direction) }
         tab.view.didScrollViewport = { [weak self] in self?.scheduleHighlightUpdate() }
         tab.view.didSelectDraft = { [weak self, weak tab] in

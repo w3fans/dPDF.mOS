@@ -557,6 +557,63 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(selectedText.contains("Review clause 3:"))
     }
 
+    func testNativeFileDropsOpenUnicodePDFsAndReuseTabs() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = directory.file("Pogodba ŽČŠ 100% #one.PDF")
+        let second = directory.file("second contract.pdf")
+        let alias = directory.file("first alias.pdf")
+        let firstBytes = fixture(pages: 3)
+        let secondBytes = fixture(pages: 2)
+        try firstBytes.write(to: first)
+        try secondBytes.write(to: second)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
+
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let empty = try XCTUnwrap(views(in: try XCTUnwrap(workspace.window.contentView)).first {
+            $0.registeredDraggedTypes.contains(.fileURL)
+        })
+        let drag = TestDragInfo()
+        drag.draggingSourceOperationMask = .copy
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        func putOnPasteboard(_ urls: [URL]) {
+            drag.draggingPasteboard.clearContents()
+            XCTAssertTrue(drag.draggingPasteboard.writeObjects(urls.map { $0 as NSURL }))
+        }
+
+        putOnPasteboard([first, second])
+        XCTAssertEqual(empty.draggingEntered(drag), .copy)
+        empty.draggingExited(drag)
+        XCTAssertTrue(workspace.tabs.isEmpty)
+
+        putOnPasteboard([first, alias, first, second])
+        XCTAssertTrue(empty.performDragOperation(drag))
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url.path }, [first.path, second.path])
+        XCTAssertEqual(workspace.active?.opened.url.path, second.path)
+
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
+            windowNumber: workspace.window.windowNumber, context: nil, characters: "\t",
+            charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+        let originalTab = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(originalTab.opened.url.path, first.path)
+        originalTab.go(to: 2)
+        XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+        let reader = try XCTUnwrap(workspace.active?.view)
+        putOnPasteboard([alias])
+        XCTAssertEqual(reader.draggingEntered(drag), .copy)
+        XCTAssertTrue(reader.performDragOperation(drag))
+        XCTAssertTrue(workspace.active === originalTab)
+        XCTAssertEqual(originalTab.pageNumber, 2)
+        XCTAssertEqual(workspace.tabs.count, 2)
+        XCTAssertEqual(try Data(contentsOf: first), firstBytes)
+        XCTAssertEqual(try Data(contentsOf: second), secondBytes)
+    }
+
     func testReaderStatusTracksPagesZoomLayoutAndSavedReview() throws {
         let directory = try TestDirectory()
         let reviewed = directory.file("review.pdf")
@@ -2779,7 +2836,7 @@ final class ReaderTests: XCTestCase {
         try bytes.write(to: source)
         let opened = try OpenedPDF(url: source)
         let panel = PageReorderPanel(document: opened.document)
-        let info = ThumbnailDragInfo()
+        let info = TestDragInfo()
         defer { info.draggingPasteboard.releaseGlobally() }
         var target = 0
 
@@ -6012,12 +6069,12 @@ final class ReaderTests: XCTestCase {
     }
 }
 
-private final class ThumbnailDragInfo: NSObject, NSDraggingInfo {
+private final class TestDragInfo: NSObject, NSDraggingInfo {
     var draggingSource: Any?
     var draggingLocation = NSPoint.zero
     let draggingPasteboard = NSPasteboard.withUniqueName()
     var draggingDestinationWindow: NSWindow? { (draggingSource as? NSView)?.window }
-    let draggingSourceOperationMask: NSDragOperation = .move
+    var draggingSourceOperationMask: NSDragOperation = .move
     var draggedImageLocation: NSPoint { draggingLocation }
     let draggedImage: NSImage? = nil
     let draggingSequenceNumber = 1
