@@ -64,6 +64,12 @@ with a bounded 64 MiB diagnostic raster cache. The optional comparison checks
 physical crop boxes and rotation from Core Graphics against loaded PDFKit pages.
 The system links PDFKit at launch, so the report records zero for a separate
 engine bind. Timings are for the headless diagnostic.
+The `--check-render-tiles` diagnostic renders at fixed canvas dimensions and
+quarter turns using the same PDFKit drawing path as the page probe. Its
+508-pixel tile cores have two pixels of overlap for Quartz image sampling. It compares each core against
+the full-page reference and reports native edge differences. The command
+returns failure when any pixel differs and can save a PPM reference to a
+separate path.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement

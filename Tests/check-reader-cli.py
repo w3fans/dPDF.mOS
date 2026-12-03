@@ -60,6 +60,7 @@ def main():
         assert alias.read_bytes() == source.read_bytes() == original
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
     check_benchmark(binary, make_pdf)
+    check_tiles(binary, make_pdf)
     check_marks(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
@@ -70,6 +71,49 @@ def main():
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
+
+
+def check_tiles(binary, make_pdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-tiles-") as directory:
+        root = Path(directory)
+        input_pdf = root / "marked geometry.pdf"
+        original = make_pdf(1, cropped=True, print_marker=True, user_unit=2)
+        input_pdf.write_bytes(original)
+        size = 690
+
+        def call(turn, output=None, width=size):
+            args = [binary, "--check-render-tiles", input_pdf, "1", str(width), str(size), str(turn)]
+            if output is not None:
+                args.append(output)
+            return subprocess.run(args, capture_output=True, timeout=60)
+
+        reference = root / "full-page.ppm"
+        for turn, quadrant in enumerate([(False, True), (False, False), (True, False), (True, True)]):
+            result = call(turn, reference)
+            report = json.loads(result.stdout)
+            assert report["rotation"] == turn and report["engine"] == "pdfkit"
+            assert report["tiles"] == 4 and 0 < report["peak_tile_bytes"] <= 512 * 512 * 4
+            assert report["alpha_changed_pixels"] == 0 and report["within_native_raster_tolerance"]
+            if report["changed_pixels"]:
+                assert result.returncode == 1 and b"Detail tiles differ" in result.stderr
+                assert [c["offset"] for c in report["native_origin_controls"]] == [1, 127, 509]
+            else:
+                assert result.returncode == 0 and not report["native_origin_controls"]
+            header, dimensions, maximum, rgb = reference.read_bytes().split(b"\n", 3)
+            assert (header, dimensions, maximum) == (b"P6", b"690 690", b"255")
+            assert len(rgb) == size * size * 3
+            marker = [i for i in range(size * size)
+                      if rgb[i * 3] > 140 and rgb[i * 3 + 1] < 100 and rgb[i * 3 + 2] < 100]
+            assert len(marker) > 100
+            assert (sum(i % size for i in marker) / len(marker) > size / 2,
+                    sum(i // size for i in marker) / len(marker) > size / 2) == quadrant
+        bad = call(0, width=999999)
+        assert bad.returncode and b"diagnostic budget" in bad.stderr
+        alias = root / "input alias.ppm"
+        os.link(input_pdf, alias)
+        assert call(0, alias).returncode
+        assert input_pdf.read_bytes() == alias.read_bytes() == original
+    print("PASS: native detail tiles, quarter turns, bounded allocations and reference alias protection")
 
 
 def check_benchmark(binary, make_pdf):

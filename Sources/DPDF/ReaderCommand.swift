@@ -17,6 +17,7 @@ enum ReaderCommand {
         case nativePrint = "--native-print"
         case testNativePrint = "--test-native-print"
         case benchmark = "--benchmark-reader"
+        case renderTiles = "--check-render-tiles"
 
         var usage: String {
             switch self {
@@ -33,6 +34,7 @@ enum ReaderCommand {
             case .nativePrint: return rawValue + " SOURCE CURRENT RANGE fit|actual [PRINTER] [OPEN_PATHS.json] < SNAPSHOT.pdf"
             case .testNativePrint: return rawValue + " SOURCE OUTPUT.pdf CURRENT RANGE fit|actual"
             case .benchmark: return rawValue + " PDF [--compare-eager]"
+            case .renderTiles: return rawValue + " PDF PAGE WIDTH HEIGHT ROTATION [REFERENCE.ppm]"
             }
         }
 
@@ -50,6 +52,7 @@ enum ReaderCommand {
             case .nativePrint: return 4...6
             case .testNativePrint: return 5...5
             case .benchmark: return 1...2
+            case .renderTiles: return 5...6
             }
         }
     }
@@ -108,7 +111,25 @@ enum ReaderCommand {
                 throw Failure(message: "Usage: dPDF " + command.usage)
             }
             let file = URL(fileURLWithPath: arguments[0])
-            try printJSON(ReaderBenchmark.measure(file, compareEager: arguments.count == 2, render: render))
+            try printJSON(ReaderBenchmark.measure(file, compareEager: arguments.count == 2, render: ReaderRaster.render))
+            return
+        case .renderTiles:
+            guard let width = Int(arguments[2]), let height = Int(arguments[3]), let turn = Int(arguments[4]) else {
+                throw ReaderTileCheck.Failure.budget
+            }
+            try ReaderTileCheck.validate(width: width, height: height, turn: turn)
+            let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[0]))
+            let document = source.document
+            guard !document.isLocked, let number = Int(arguments[1]), number > 0, number <= document.pageCount,
+                  let page = document.page(at: number - 1) else {
+                throw Failure(message: "Choose an unlocked PDF and an existing page number.")
+            }
+            let output = arguments.count == 6 ? URL(fileURLWithPath: arguments[5]) : nil
+            if output != nil { try checkExtraction(document) }
+            let result = try ReaderTileCheck.measure(page, width: width, height: height, turn: turn, output: output,
+                                                     protecting: [source.source])
+            try printJSON(result.report)
+            guard result.exact else { throw ReaderTileCheck.Failure.mismatch }
             return
         default:
             break
@@ -139,12 +160,12 @@ enum ReaderCommand {
             guard (32...3072).contains(width) else { throw Failure(message: "Raster width must be between 32 and 3072.") }
             let destination = URL(fileURLWithPath: arguments[2])
             try PDFSource.check(destination, against: [source.source])
-            let raster = try render(page, width: width)
-            try PDFSource.write(try ppm(raster), to: destination, protecting: [source.source])
+            let raster = try ReaderRaster.render(page, width: width)
+            try PDFSource.write(try ReaderRaster.ppm(raster), to: destination, protecting: [source.source])
         case .probe, .page:
-            let raster = try render(page, width: 1000)
+            let raster = try ReaderRaster.render(page, width: 1000)
             let rendered = ProcessInfo.processInfo.systemUptime
-            let bytes = try pixels(in: raster)
+            let bytes = try ReaderRaster.pixels(in: raster)
             let checksum = bytes.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
             let count = document.allowsCopying ? page.string?.unicodeScalars.count ?? 0 : 0
             print("pages=\(document.pageCount) first_frame=\(raster.width)x\(raster.height) text_chars=\(count)"
@@ -276,46 +297,5 @@ enum ReaderCommand {
     private static func printJSON(_ fields: [String: Any]) throws {
         let bytes = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
         print(String(decoding: bytes, as: UTF8.self))
-    }
-
-    private static func render(_ page: PDFPage, width requestedWidth: Int) throws -> CGContext {
-        let crop = page.bounds(for: .cropBox)
-        let sideways = page.rotation % 180 != 0
-        let width = sideways ? crop.height : crop.width
-        let height = sideways ? crop.width : crop.height
-        guard width.isFinite, height.isFinite, width > 0, height > 0 else {
-            throw Failure(message: "Invalid PDF page geometry.")
-        }
-        let pixelsWide = max(1, Int(min(CGFloat(requestedWidth), 4096 * (width / height)).rounded()))
-        let pixelsHigh = max(1, Int(min(4096, CGFloat(requestedWidth) * (height / width)).rounded()))
-        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let raster = CGContext(data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8,
-                                     bytesPerRow: pixelsWide * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: format) else { throw Failure(message: "Could not render the PDF page.") }
-        raster.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-        raster.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
-        raster.scaleBy(x: CGFloat(pixelsWide) / width, y: CGFloat(pixelsHigh) / height)
-        page.draw(with: .cropBox, to: raster)
-        return raster
-    }
-
-    private static func pixels(in raster: CGContext) throws -> UnsafeRawBufferPointer {
-        guard let data = raster.data else { throw Failure(message: "Could not read the rendered PDF page.") }
-        return UnsafeRawBufferPointer(start: data, count: raster.bytesPerRow * raster.height)
-    }
-
-    private static func ppm(_ raster: CGContext) throws -> Data {
-        let rgba = try pixels(in: raster)
-        var output = Data("P6\n\(raster.width) \(raster.height)\n255\n".utf8)
-        var rgb = Data(count: raster.width * raster.height * 3)
-        rgb.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            for index in 0..<(raster.width * raster.height) {
-                bytes[index * 3] = rgba[index * 4]
-                bytes[index * 3 + 1] = rgba[index * 4 + 1]
-                bytes[index * 3 + 2] = rgba[index * 4 + 2]
-            }
-        }
-        output.append(rgb)
-        return output
     }
 }

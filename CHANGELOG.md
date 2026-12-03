@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m6 - 2026-12-03
+
+- Add the headless detail-tile check for PDFKit. It compares independently rendered tiles with the full-page reference and can save the reference as a protected PPM output.
+
 ## 0.1.64-m5 - 2026-12-03
 
 - Write new review notes, highlights, and underlines directly into the PDF when qpdf is unavailable. New remarks use the same annotation types, geometry, and markup appearances as the qpdf export.
