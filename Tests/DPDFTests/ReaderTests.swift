@@ -2700,6 +2700,10 @@ final class ReaderTests: XCTestCase {
             "<< /Type /Annot /Subtype /Link /Rect [45 500 160 525] /A << /S /URI /URI (https://example.com/) >> >>",
             "<< /Type /Annot /Subtype /Link /Rect [45 550 160 575] /Dest /legacy >>",
             "<< /Type /Annot /Subtype /Link /Rect [45 600 160 625] /A << /S /GoTo /D (tree) >> >>",
+        ]], inlinePageAnnotations: [[
+            "<< /Type /Annot /Subtype /Link /Rect [45 645 160 670] /Dest [8 0 R /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [45 680 160 705] /A << /S /GoTo /D [8 0 R /XYZ 84 640 null] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [45 715 160 740] /Dest [6 0 R /Fit] >>",
         ]], catalogEntries: """
              /AcroForm << /Fields [12 0 R] /DR << /Font << /F1 3 0 R >> >> /DA (/F1 12 Tf 0 g) >>
              /Dests << /legacy [8 0 R /Fit] >> /Names << /Dests << /Kids [18 0 R] >> >>
@@ -2726,13 +2730,18 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(fields)), 1)
 
         let links = annotations.filter { $0.type == "Link" }
-        XCTAssertEqual(links.count, 5)
+        XCTAssertEqual(links.count, 8)
         let direct = try XCTUnwrap(links[0].destination)
         XCTAssertEqual(direct.page, document.page(at: 2))
         let action = try XCTUnwrap(links[1].action as? PDFActionGoTo)
         XCTAssertEqual(action.destination.page, document.page(at: 2))
         XCTAssertEqual(action.destination.point, CGPoint(x: 72, y: 600))
         XCTAssertEqual((links[2].action as? PDFActionURL)?.url?.absoluteString, "https://example.com/")
+        XCTAssertEqual(links[5].destination?.page, document.page(at: 2))
+        let inlineAction = try XCTUnwrap(links[6].action as? PDFActionGoTo)
+        XCTAssertEqual(inlineAction.destination.page, document.page(at: 2))
+        XCTAssertEqual(inlineAction.destination.point, CGPoint(x: 84, y: 640))
+        XCTAssertEqual(links[7].destination?.page, document.page(at: 1))
         func firstPage(of destination: CGPDFArrayRef) throws -> CGPDFDictionaryRef {
             var value: CGPDFDictionaryRef?
             XCTAssertTrue(CGPDFArrayGetDictionary(destination, 0, &value))
@@ -2766,6 +2775,27 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(CGPDFArrayGetNumber(try XCTUnwrap(destination), 3, &y))
         XCTAssertEqual(y, 590)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
+    }
+
+    func testQPDFReplacementRejectsBooleanBookmarkCoordinateBeforePublishing() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("malformed-bookmark.pdf")
+        let donor = directory.file("donor.pdf")
+        let output = directory.file("existing.pdf")
+        let original = fixture(pages: 2, finalOutlineDestination: "/XYZ true null 1.25")
+        let donorBytes = fixture(pages: 1)
+        let previousCopy = Data("existing destination".utf8)
+        try original.write(to: source)
+        try donorBytes.write(to: donor)
+        try previousCopy.write(to: output)
+        let opened = try OpenedPDF(url: source, protectedPDFTool: qpdfTool())
+        let edit = PageEdit(mode: .replace, pages: "2", sourcePages: "1", inputs: [try PageInput(url: donor)])
+        XCTAssertThrowsError(try edit.write(opened, to: output, protecting: [])) {
+            guard case PageEditError.invalidBookmarkCoordinate = $0 else { return XCTFail("Unexpected failure: \($0)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        XCTAssertEqual(try Data(contentsOf: source), original)
         XCTAssertEqual(try Data(contentsOf: donor), donorBytes)
     }
 
@@ -6207,8 +6237,9 @@ private final class TestDirectory {
 // each page then adds a page dictionary and its content stream.
 private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, review: Bool = false,
                      userUnit: Int = 1, reviewMetadata: String? = nil, pageAnnotations: [[String]] = [],
+                     inlinePageAnnotations: [[String]] = [],
                      sizeDivisor: Int = 1, physicalUnits: [Double]? = nil, catalogEntries: String = "",
-                     extraObjects: [String] = []) -> Data {
+                     extraObjects: [String] = [], finalOutlineDestination: String = "/Fit") -> Data {
     let outline = 4 + pages * 2
     let pageRefs = (0..<pages).map { "\(4 + $0 * 2) 0 R" }.joined(separator: " ")
     let reviewEntry: String
@@ -6228,9 +6259,11 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         let rotation = rotations ? (index % 4) * 90 : 0
         let content = 5 + index * 2
         let annotations = pageAnnotations.indices.contains(index) ? pageAnnotations[index] : []
-        let refs = (nextAnnotation..<(nextAnnotation + annotations.count)).map { "\($0) 0 R" }.joined(separator: " ")
+        let refs = (nextAnnotation..<(nextAnnotation + annotations.count)).map { "\($0) 0 R" }
         nextAnnotation += annotations.count
-        let entry = annotations.isEmpty ? "" : " /Annots [\(refs)]"
+        let inline = inlinePageAnnotations.indices.contains(index) ? inlinePageAnnotations[index] : []
+        let annotationEntries = refs + inline
+        let entry = annotationEntries.isEmpty ? "" : " /Annots [\(annotationEntries.joined(separator: " "))]"
         let unit = physicalUnits.map { String($0[index]) } ?? String(userUnit)
         objects.append("""
             << /Type /Page /Parent 2 0 R /MediaBox [0 0 \(612 / sizeDivisor) \(792 / sizeDivisor)]
@@ -6251,7 +6284,7 @@ private func fixture(pages: Int = 3, rotations: Bool = false, repeats: Int = 2, 
         objects.append("<< /Length \(line.utf8.count) >>\nstream\n" + line + "endstream")
     }
     objects.append("<< /Type /Outlines /Count 1 /First \(outline + 1) 0 R /Last \(outline + 1) 0 R >>")
-    objects.append("<< /Title (Last clause) /Parent \(outline) 0 R /Dest [\(2 + pages * 2) 0 R /Fit] >>")
+    objects.append("<< /Title (Last clause) /Parent \(outline) 0 R /Dest [\(2 + pages * 2) 0 R \(finalOutlineDestination)] >>")
     objects.append(contentsOf: pageAnnotations.prefix(pages).flatMap { $0 })
     objects.append(contentsOf: extraObjects)
 

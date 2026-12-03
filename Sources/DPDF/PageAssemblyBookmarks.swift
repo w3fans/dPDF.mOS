@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import PDFKit
 
@@ -10,7 +11,7 @@ extension PageAssembly {
 
     fileprivate struct LinkTarget {
         let page: Int
-        let link: Int
+        let annotation: Int
         let rectangle: NSArray
         let destination: [Any]
     }
@@ -85,13 +86,10 @@ extension PageAssembly {
             return annotations
         }
 
-        func links(on page: Int) throws -> [(reference: String, dictionary: [String: Any])] {
-            try annotationEntries(on: page).compactMap { annotation in
-                guard let dictionary = try resolveReferences(annotation) as? [String: Any],
-                      dictionary["/Subtype"] as? String == "/Link",
-                      let reference = annotation as? String else { return nil }
-                return (reference, dictionary)
-            }
+        func link(_ entry: Any) throws -> [String: Any]? {
+            guard let dictionary = try resolveReferences(entry) as? [String: Any],
+                  dictionary["/Subtype"] as? String == "/Link" else { return nil }
+            return dictionary
         }
 
         func destination(in dictionary: [String: Any]) throws -> [Any]? {
@@ -110,11 +108,11 @@ extension PageAssembly {
             }
             var targets: [LinkTarget] = []
             for page in pages.indices where page != replacement {
-                for (index, link) in try links(on: page).enumerated() {
-                    guard let destination = try destination(in: link.dictionary),
+                for (index, entry) in try annotationEntries(on: page).enumerated() {
+                    guard let link = try link(entry), let destination = try destination(in: link),
                           destination.first as? String == pageReference else { continue }
-                    guard let rectangle = link.dictionary["/Rect"] as? NSArray else { throw PageEditError.assemblyFailed }
-                    targets.append(LinkTarget(page: page, link: index, rectangle: rectangle,
+                    guard let rectangle = link["/Rect"] as? NSArray else { throw PageEditError.assemblyFailed }
+                    targets.append(LinkTarget(page: page, annotation: index, rectangle: rectangle,
                                               destination: try normalized(destination)))
                 }
             }
@@ -125,7 +123,8 @@ extension PageAssembly {
             guard (2...6).contains(dest.count) else { throw PageEditError.invalidBookmarkCoordinate }
             let coordinates = try dest.dropFirst().map {
                 let value = try resolveReferences($0)
-                guard value is NSNull || value is NSNumber || (value as? String)?.hasPrefix("/") == true else {
+                let numeric = (value as? NSNumber).map { CFGetTypeID($0) != CFBooleanGetTypeID() } ?? false
+                guard value is NSNull || numeric || (value as? String)?.hasPrefix("/") == true else {
                     throw PageEditError.invalidBookmarkCoordinate
                 }
                 return value
@@ -310,14 +309,29 @@ extension PageAssembly {
                   let dictionary = try edited.object(object) as? [String: Any] else { throw PageEditError.assemblyFailed }
             changes["obj:" + object] = ["value": try edited.relink(dictionary, to: [ref as Any] + target.destination.dropFirst())]
         }
-        for target in links {
-            let annotations = try edited.links(on: target.page)
-            guard annotations.indices.contains(target.link) else { throw PageEditError.assemblyFailed }
-            let link = annotations[target.link]
-            guard link.dictionary["/Rect"] as? NSArray == target.rectangle else { throw PageEditError.assemblyFailed }
-            changes["obj:" + link.reference] = [
-                "value": try edited.relink(link.dictionary, to: [ref as Any] + target.destination.dropFirst())
-            ]
+        let linksByPage = Dictionary(grouping: links, by: \.page)
+        for (pageIndex, targets) in linksByPage {
+            var annotations = try edited.annotationEntries(on: pageIndex)
+            var changedInlineLink = false
+            for target in targets {
+                guard annotations.indices.contains(target.annotation) else { throw PageEditError.assemblyFailed }
+                let entry = annotations[target.annotation]
+                guard let link = try edited.link(entry), link["/Rect"] as? NSArray == target.rectangle
+                else { throw PageEditError.assemblyFailed }
+                let updated = try edited.relink(link, to: [ref as Any] + target.destination.dropFirst())
+                if let reference = entry as? String {
+                    changes["obj:" + reference] = ["value": updated]
+                } else {
+                    annotations[target.annotation] = updated
+                    changedInlineLink = true
+                }
+            }
+            if changedInlineLink {
+                guard let reference = edited.pages[pageIndex]["object"] as? String,
+                      var page = try edited.object(reference) as? [String: Any] else { throw PageEditError.assemblyFailed }
+                page["/Annots"] = annotations
+                changes["obj:" + reference] = ["value": page]
+            }
         }
         let patch = temporary.appendingPathComponent("bookmark-update.json")
         let patched = temporary.appendingPathComponent("bookmarked.pdf")
@@ -340,11 +354,14 @@ extension PageAssembly {
             guard let replacement = try verified.object(finalReference) as? [String: Any],
                   replacement["/UserUnit"] as? Double == Double(unit) else { throw PageEditError.assemblyFailed }
         }
-        for target in links {
-            let annotations = try verified.links(on: target.page)
-            guard annotations.indices.contains(target.link),
-                  try verified.destination(in: annotations[target.link].dictionary)?.first as? String == finalReference else {
-                throw PageEditError.assemblyFailed
+        for (pageIndex, targets) in linksByPage {
+            let annotations = try verified.annotationEntries(on: pageIndex)
+            for target in targets {
+                guard annotations.indices.contains(target.annotation),
+                      let link = try verified.link(annotations[target.annotation]),
+                      try verified.destination(in: link)?.first as? String == finalReference else {
+                    throw PageEditError.assemblyFailed
+                }
             }
         }
         let finalDestinations = try verified.namedDestinations().destinations

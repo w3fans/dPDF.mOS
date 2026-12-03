@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m47 - 2026-12-03
+
+- Retarget inline and indirect internal links when replacing a page. Refuse invalid Boolean bookmark coordinates before touching the destination.
+
 ## 0.1.64-m46 - 2026-12-03
 
 - Verify original page resource streams, including tiling patterns and embedded fonts, before publishing review copies with signatures or stamps.
