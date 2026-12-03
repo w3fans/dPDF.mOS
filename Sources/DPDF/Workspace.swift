@@ -744,7 +744,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             return
         }
         guard let executable else {
-            presentError("Could not print", error: PrintError.unavailable)
+            choosePrintSettings(discovery: PrintQueueDiscovery(queues: [], defaultID: nil), presentSettings: presentSettings)
             return
         }
         performPrintWork(cancellingOnCloseOf: tab, discoveringPrinters: true, {
@@ -756,7 +756,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             } catch PrintError.cancelled {
                 return
             } catch {
-                workspace.presentError("Could not find printers", error: error)
+                workspace.choosePrintSettings(discovery: PrintQueueDiscovery(queues: [], defaultID: nil),
+                                              presentSettings: presentSettings)
             }
         }
     }
@@ -786,25 +787,36 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let quick = discovery != nil
         let queues = discovery?.queues ?? []
         let queue = NSPopUpButton()
+        let fallback = recentPrinter.quickPrintFallback
+        let defaultTitle = "System Default"
+        let otherTitle = "Other Printer…"
         if quick {
-            guard !queues.isEmpty else {
-                presentError("Could not print", error: PrintError.unsupportedDestination)
-                return
-            }
             queue.setAccessibilityLabel("Printer")
             let names = Dictionary(grouping: queues, by: \.displayName)
-            queue.addItems(withTitles: queues.map { item in
-                names[item.displayName]?.count == 1 ? item.displayName : "\(item.displayName) (\(item.id))"
-            })
-            let preferredID = recentPrinter.queue(among: queues)?.id ?? discovery?.defaultID
-            if let index = queues.firstIndex(where: { $0.id == preferredID }) {
-                queue.selectItem(at: index)
+            queue.addItem(withTitle: defaultTitle)
+            for item in queues {
+                let needsID = names[item.displayName]?.count != 1 || [defaultTitle, otherTitle].contains(item.displayName)
+                queue.addItem(withTitle: needsID ? "\(item.displayName) (\(item.id))" : item.displayName)
+            }
+            queue.addItem(withTitle: otherTitle)
+            switch fallback {
+            case .systemDefault?: queue.selectItem(at: 0)
+            case .manual?: queue.selectItem(at: queue.numberOfItems - 1)
+            default:
+                let preferredID = recentPrinter.queue(among: queues)?.id ?? discovery?.defaultID
+                if let index = queues.firstIndex(where: { $0.id == preferredID }) {
+                    queue.selectItem(at: index + 1)
+                }
             }
         }
         let settings = NSAlert()
         settings.messageText = (quick ? "Quick Print " : "Print ") + active.opened.url.lastPathComponent
-        settings.informativeText = quick ? "Choose a printer, pages, and scaling."
-            : "Choose pages and scaling before opening the macOS print dialog."
+        if quick {
+            settings.informativeText = queues.isEmpty ? "No printers were discovered. Use System Default or enter a CUPS queue name."
+                : "Choose a printer, pages, and scaling."
+        } else {
+            settings.informativeText = "Choose pages and scaling before opening the macOS print dialog."
+        }
         let controls = NSStackView(views: (quick ? [queue] : []) + [scope, ranges, scaling])
         controls.orientation = .vertical
         controls.alignment = .leading
@@ -828,12 +840,24 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 let useSavedReviewState = hasReview && !active.reviewWasOpened
                 let owner = hasReview ? active : nil
                 if quick {
-                    guard queues.indices.contains(queue.indexOfSelectedItem) else { throw PrintError.unsupportedDestination }
-                    let destination = queues[queue.indexOfSelectedItem]
-                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: destination.id,
+                    let destination: QuickPrint.Destination
+                    switch queue.indexOfSelectedItem {
+                    case 0:
+                        destination = .systemDefault
+                    case queue.numberOfItems - 1:
+                        _ = try pages.indices(count: active.opened.document.pageCount)
+                        guard let name = chooseManualPrintQueue(initial: fallback?.queueID ?? "", present: presentSettings)
+                        else { return }
+                        destination = .manual(name)
+                    default:
+                        let index = queue.indexOfSelectedItem - 1
+                        guard queues.indices.contains(index) else { throw PrintError.unsupportedDestination }
+                        destination = .installed(queues[index].id)
+                    }
+                    let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: destination.queueID,
                                              reviewState: reviewState, useSavedReviewState: useSavedReviewState)
                     rememberPrintScaling(fit: fit)
-                    submitQuickPrint(job, to: destination.id, among: queues, spooler: quickPrintSpooler,
+                    submitQuickPrint(job, to: destination, among: queues, spooler: quickPrintSpooler,
                                      cancellingOnCloseOf: owner)
                     return
                 }
@@ -857,12 +881,31 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [PrintQueue],
+    private func chooseManualPrintQueue(initial: String, present: (NSAlert) -> NSApplication.ModalResponse) -> String? {
+        let prompt = NSAlert()
+        prompt.messageText = "Other Printer"
+        prompt.informativeText = "Enter the CUPS queue name."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
+        field.stringValue = initial
+        field.setAccessibilityLabel("CUPS queue name")
+        prompt.accessoryView = field
+        prompt.addButton(withTitle: "Print")
+        prompt.addButton(withTitle: "Cancel")
+        prompt.window.initialFirstResponder = field
+        while present(prompt) == .alertFirstButtonReturn {
+            let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { return name }
+            prompt.informativeText = "Enter a nonempty CUPS queue name on one line."
+        }
+        return nil
+    }
+
+    func submitQuickPrint(_ job: QuickPrint, to destination: QuickPrint.Destination, among queues: [PrintQueue],
                           spooler: URL = URL(fileURLWithPath: "/usr/bin/lp"), cancellingOnCloseOf owner: ReaderTab? = nil) {
         performPrintWork(cancellingOnCloseOf: owner, {
             try job.submit(execution: $0, spooler: spooler)
         }) { workspace, result, quitting in
-            workspace.finishQuickPrint(result, to: queue, among: queues, quitting: quitting)
+            workspace.finishQuickPrint(result, to: destination, among: queues, quitting: quitting)
         }
     }
 
@@ -926,14 +969,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [PrintQueue], quitting: Bool) {
+    private func finishQuickPrint(_ result: Result<String, Error>, to destination: QuickPrint.Destination,
+                                  among queues: [PrintQueue], quitting: Bool) {
         do {
             let id = try result.get()
-            try recentPrinter.submit(to: queue, among: queues) {}
+            recentPrinter.rememberQuickPrint(destination, among: queues)
             if !quitting {
                 let alert = NSAlert()
                 alert.messageText = "Print job submitted"
-                let name = queues.first(where: { $0.id == queue })?.displayName ?? queue
+                let name = destination.queueID.map { id in queues.first(where: { $0.id == id })?.displayName ?? id }
+                    ?? "The system default printer"
                 alert.informativeText = "\(name) accepted job \(id)."
                 alert.beginSheetModal(for: window)
             }

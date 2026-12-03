@@ -3,6 +3,19 @@ import Darwin
 import PDFKit
 
 struct QuickPrint: Sendable {
+    enum Destination: Equatable, Sendable {
+        case systemDefault
+        case installed(String)
+        case manual(String)
+
+        var queueID: String? {
+            switch self {
+            case .systemDefault: return nil
+            case .installed(let id), .manual(let id): return id
+            }
+        }
+    }
+
     struct Spool {
         let data: Data
         let arguments: [String]
@@ -17,15 +30,15 @@ struct QuickPrint: Sendable {
     private let ranges: String?
     private let assemblyTool: URL?
 
-    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String,
+    init(opened: OpenedPDF, pages: PDFPageSelection, fit: Bool, queue: String?,
          reviewState: ReviewState? = nil, useSavedReviewState: Bool = false) throws {
         snapshot = try opened.printSnapshot()
         pageCount = opened.document.pageCount
         selected = try pages.indices(count: pageCount)
         self.reviewState = reviewState
         self.useSavedReviewState = useSavedReviewState
-        options = [
-            "-d", queue, "-t", opened.url.deletingPathExtension().lastPathComponent,
+        options = (queue.map { ["-d", $0] } ?? []) + [
+            "-t", opened.url.deletingPathExtension().lastPathComponent,
             "-n", "1", "-o", "document-format=application/pdf",
             "-o", "print-scaling=\(fit ? "fit" : "none")", "-o", "number-up=1", "-o", "job-sheets=none",
         ]

@@ -58,7 +58,8 @@ enum ReaderPrinterDiscoverySmoke {
             case "select":
                 try files.removeItem(at: arm)
                 try ReaderUISmoke.wait("the completed printer picker") { presented }
-                try ReaderUISmoke.require(titles == ["Fixture printer (dpdf-fixture-a)", "Fixture printer (dpdf-fixture-b)"]
+                try ReaderUISmoke.require(titles == ["System Default", "Fixture printer (dpdf-fixture-a)",
+                                                     "Fixture printer (dpdf-fixture-b)", "Other Printer…"]
                                           && selected == "Fixture printer (dpdf-fixture-b)" && workspace.active === tab,
                                           "Printer discovery lost stable queue IDs or the selected default.")
                 workspace.close(tab)

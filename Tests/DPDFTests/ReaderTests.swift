@@ -1667,6 +1667,94 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
+    func testQuickPrintCanUseSystemDefaultOrAnUndiscoveredCUPSQueue() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let input = directory.file("fallback-print.pdf")
+        let bytes = fixture(pages: 3)
+        try bytes.write(to: input)
+        let spooler = directory.file("lp")
+        try Data("""
+            #!/bin/sh
+            printf '%s\n' "$@" > "$0.args"
+            /bin/cat > "$0.pdf"
+            printf 'request id is Lab-Color-314 (1 file(s))\n'
+            """.utf8).write(to: spooler)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spooler.path)
+        let suite = "dPDF-QuickPrintFallback-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(preferences: defaults)
+        defer { workspace.window.orderOut(nil) }
+        openAndWait([input], in: workspace)
+        let recent = RecentPrinter(defaults: defaults)
+        let discovery = PrintQueueDiscovery(queues: [], defaultID: nil)
+
+        func printerPicker(in alert: NSAlert) -> NSPopUpButton? {
+            (alert.accessoryView as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Printer" }
+        }
+        func checkSubmission(_ destination: QuickPrint.Destination) throws -> [String] {
+            try ReaderUISmoke.wait("the confirmed CUPS submission") { recent.quickPrintFallback == destination }
+            if let sheet = workspace.window.attachedSheet {
+                workspace.window.endSheet(sheet)
+                waitForFileDialogToClose(workspace)
+            }
+            XCTAssertEqual(try Data(contentsOf: spooler.appendingPathExtension("pdf")), bytes)
+            return try String(contentsOf: spooler.appendingPathExtension("args"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
+        }
+
+        var afterDiscoveryError = false
+        workspace.discoverQuickPrintPrinters(executable: directory.file("unavailable-discovery")) { alert in
+            afterDiscoveryError = printerPicker(in: alert)?.itemTitles == ["System Default", "Other Printer…"]
+            return .alertSecondButtonReturn
+        }
+        try ReaderUISmoke.wait("the Quick Print fallback picker") { afterDiscoveryError }
+
+        workspace.choosePrintSettings(discovery: discovery, presentSettings: { alert in
+            XCTAssertEqual(printerPicker(in: alert)?.titleOfSelectedItem, "System Default")
+            return .alertFirstButtonReturn
+        }, quickPrintSpooler: spooler)
+        let systemArguments = try checkSubmission(.systemDefault)
+        XCTAssertFalse(systemArguments.contains("-d"))
+        XCTAssertEqual(systemArguments.last, "-")
+
+        var namePrompts = 0
+        let queue = "Lab-Color/duplex"
+        workspace.choosePrintSettings(discovery: discovery, presentSettings: { alert in
+            if let picker = printerPicker(in: alert) {
+                picker.selectItem(withTitle: "Other Printer…")
+            } else if let field = alert.accessoryView as? NSTextField {
+                namePrompts += 1
+                if namePrompts == 1 { field.stringValue = "   " }
+                else {
+                    XCTAssertTrue(alert.informativeText.contains("nonempty"))
+                    field.stringValue = " \(queue) "
+                }
+            } else {
+                XCTFail("Missing the CUPS queue name field.")
+                return .alertSecondButtonReturn
+            }
+            return .alertFirstButtonReturn
+        }, quickPrintSpooler: spooler)
+        let manualArguments = try checkSubmission(.manual(queue))
+        XCTAssertEqual(namePrompts, 2)
+        XCTAssertEqual(Array(manualArguments.prefix(2)), ["-d", queue])
+        XCTAssertEqual(manualArguments.last, "-")
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+
+        workspace.choosePrintSettings(discovery: discovery, presentSettings: { alert in
+            if let picker = printerPicker(in: alert) {
+                XCTAssertEqual(picker.titleOfSelectedItem, "Other Printer…")
+                return .alertFirstButtonReturn
+            }
+            XCTAssertEqual((alert.accessoryView as? NSTextField)?.stringValue, queue)
+            return .alertSecondButtonReturn
+        }, quickPrintSpooler: spooler)
+        XCTAssertEqual(recent.quickPrintFallback, .manual(queue))
+    }
+
     func testQuickPrintSpoolsOnlyDisjointPagesWithTheirOriginalVectorStreams() throws {
         let directory = try TestDirectory()
         let input = directory.file("selected.pdf")
@@ -1851,7 +1939,7 @@ final class ReaderTests: XCTestCase {
             """
         try Data(script.utf8).write(to: spooler)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spooler.path)
-        workspace.submitQuickPrint(job, to: "PrintFixture", among: [], spooler: spooler)
+        workspace.submitQuickPrint(job, to: .installed("PrintFixture"), among: [], spooler: spooler)
         tab.go(to: 6)
         XCTAssertEqual(tab.pageNumber, 6)
         let deadline = Date().addingTimeInterval(8)
@@ -1937,7 +2025,7 @@ final class ReaderTests: XCTestCase {
             try QuickPrint(opened: reviewed, pages: .all, fit: true, queue: "DPDFLifecycle", useSavedReviewState: true),
         ] {
             reply = nil
-            workspace.submitQuickPrint(preparing, to: "DPDFLifecycle", among: [], spooler: lp)
+            workspace.submitQuickPrint(preparing, to: .installed("DPDFLifecycle"), among: [], spooler: lp)
             wait { (try? String(contentsOf: helperReady, encoding: .utf8)).flatMap(Int32.init) != nil }
             let pid = try XCTUnwrap(Int32(String(contentsOf: helperReady, encoding: .utf8)))
             XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
@@ -1953,7 +2041,7 @@ final class ReaderTests: XCTestCase {
 
         reply = nil
         let submitting = try QuickPrint(opened: opened, pages: .all, fit: true, queue: "DPDFLifecycle")
-        workspace.submitQuickPrint(submitting, to: "DPDFLifecycle", among: [], spooler: lp)
+        workspace.submitQuickPrint(submitting, to: .installed("DPDFLifecycle"), among: [], spooler: lp)
         wait { FileManager.default.fileExists(atPath: spoolerReady.path) }
         XCTAssertEqual(workspace.requestQuit { reply = $0 }, .terminateLater)
         XCTAssertNil(reply)

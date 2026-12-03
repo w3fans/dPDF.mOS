@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m51 - 2026-12-03
+
+- Quick Print can use the CUPS system default or a manually entered queue, including when printer discovery cannot list any queues.
+
 ## 0.1.64-m50 - 2026-12-03
 
 - Check passwords in the background. Escape cancels an in-progress unlock, including the qpdf fallback for Unicode passwords. Match Fedora’s single-line password limit.

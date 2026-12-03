@@ -107,7 +107,13 @@ struct PrintQueue: Codable, Equatable, Sendable {
 
 struct RecentPrinter {
     private static let key = "LastSuccessfulPrinter"
+    private static let quickPrintFallbackKey = "LastQuickPrintFallback"
     var defaults = UserDefaults.standard
+
+    var quickPrintFallback: QuickPrint.Destination? {
+        guard let value = defaults.string(forKey: Self.quickPrintFallbackKey) else { return nil }
+        return value.isEmpty ? .systemDefault : .manual(value)
+    }
 
     func queue(among queues: [PrintQueue]) -> PrintQueue? {
         guard let saved = defaults.string(forKey: Self.key) else { return nil }
@@ -119,7 +125,21 @@ struct RecentPrinter {
 
     func submit(to queueID: String, among queues: [PrintQueue], deliver: () throws -> Void) throws {
         try deliver()
-        if queues.contains(where: { $0.id == queueID }) { defaults.set(queueID, forKey: Self.key) }
+        rememberQuickPrint(.installed(queueID), among: queues)
+    }
+
+    func rememberQuickPrint(_ destination: QuickPrint.Destination, among queues: [PrintQueue]) {
+        switch destination {
+        case .systemDefault:
+            defaults.set("", forKey: Self.quickPrintFallbackKey)
+        case .manual(let id):
+            defaults.set(id, forKey: Self.quickPrintFallbackKey)
+            defaults.set(id, forKey: Self.key)
+        case .installed(let id):
+            guard queues.contains(where: { $0.id == id }) else { return }
+            defaults.removeObject(forKey: Self.quickPrintFallbackKey)
+            defaults.set(id, forKey: Self.key)
+        }
     }
 }
 
