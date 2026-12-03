@@ -103,6 +103,31 @@ struct PageEdit {
             .publish(protecting: [])
     }
 
+    func validateSelection(pageCount: Int) throws {
+        _ = try primarySelection(pageCount: pageCount)
+    }
+
+    private func primarySelection(pageCount: Int) throws -> [Int] {
+        switch mode {
+        case .extract, .remove, .rotate, .rotateCounterclockwise:
+            let order = try Self.selectedPages(pages, count: pageCount, limit: Self.maximumPages)
+            if mode == .remove, Set(order).count == pageCount { throw PageEditError.allPagesRemoved }
+            return order
+        case .reorder:
+            return try Self.pageOrder(pages, count: pageCount).map { $0 - 1 }
+        case .insert:
+            guard let target = Int(pages.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (1...(pageCount + 1)).contains(target) else { throw PageEditError.invalidTarget }
+            return [target - 1]
+        case .replace:
+            guard let targets = try? Self.selectedPages(pages, count: pageCount, limit: 1), targets.count == 1
+            else { throw PageEditError.invalidTarget }
+            return targets
+        case .append:
+            return []
+        }
+    }
+
     func stage(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
                allowUnencryptedOutput: Bool = false, execution: PrintExecution? = nil) throws -> PDFStagedWrite {
         try execution?.checkPreparation()
@@ -115,14 +140,13 @@ struct PageEdit {
         let reviewed = ReviewRevisions.hasMetadata(in: document) ? document : nil
         if reviewed != nil, assembler == nil { throw PageEditError.reviewMetadata }
         let count = document.pageCount
+        let order = try primarySelection(pageCount: count)
 
         switch mode {
         case .extract, .remove, .rotate, .rotateCounterclockwise:
-            let order = try Self.selectedPages(pages, count: count, limit: Self.maximumPages)
             let selected = IndexSet(order)
             let all = IndexSet(integersIn: 0..<count)
             let retained = mode == .extract ? order : Array(mode == .remove ? all.subtracting(selected) : all)
-            guard !retained.isEmpty else { throw PageEditError.allPagesRemoved }
             if let assembler {
                 let copiedThreads: Set<Int> = mode == .extract && PageAssembly.hasAnnotationThreads(in: document, pages: selected)
                     ? [0] : []
@@ -150,16 +174,14 @@ struct PageEdit {
                 for index in selected.reversed() { document.removePage(at: index) }
             }
         case .reorder:
-            let order = try Self.pageOrder(pages, count: count)
             if let assembler {
-                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
+                return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order)],
                                               reviewedSource: reviewed, tool: assembler, to: destination, protecting: protected,
                                               execution: execution)
             }
             var originals = Array(0..<count)
             var positions = originals
-            for (output, page) in order.enumerated() {
-                let original = page - 1
+            for (output, original) in order.enumerated() {
                 let current = positions[original]
                 if current != output {
                     document.exchangePage(at: current, withPageAt: output)
@@ -169,19 +191,8 @@ struct PageEdit {
                 }
             }
         case .insert, .replace, .append:
-            var insertion = count
-            if mode == .replace {
-                guard inputs.count == 1,
-                      let targets = try? Self.selectedPages(pages, count: count, limit: 1), targets.count == 1 else {
-                    throw PageEditError.invalidTarget
-                }
-                insertion = targets[0]
-            } else if mode == .insert {
-                guard inputs.count == 1, let target = Int(pages.trimmingCharacters(in: .whitespacesAndNewlines)),
-                      (1...(count + 1)).contains(target) else { throw PageEditError.invalidTarget }
-                insertion = target - 1
-            }
-            guard !inputs.isEmpty else { throw PageEditError.invalidTarget }
+            guard mode == .append ? !inputs.isEmpty : inputs.count == 1 else { throw PageEditError.invalidTarget }
+            var insertion = order.first ?? count
             let photoSize: CGSize
             var imageUnit: CGFloat = 1
             if mode == .replace, case .image = inputs[0], let target = document.page(at: insertion) {

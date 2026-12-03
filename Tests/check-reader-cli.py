@@ -155,6 +155,11 @@ def check_password_smoke(binary, make_pdf, qpdf):
         def qcheck(*args, check=True):
             return subprocess.run([qpdf, *args], capture_output=True, timeout=15, check=check)
 
+        def raw_page_streams(pdf):
+            manifest = json.loads(qcheck("--json", "--json-key=pages", pdf).stdout)
+            return [tuple(qcheck("--show-object=" + ",".join(ref.split()[:2]), "--raw-stream-data", pdf).stdout
+                          for ref in page["contents"]) for page in manifest["pages"]]
+
         def encrypted(name, password, bits):
             output = root / name
             job = root / "synthetic job.json"
@@ -177,6 +182,7 @@ def check_password_smoke(binary, make_pdf, qpdf):
             original = source.read_bytes()
             copy = root / f"locked {label} copy.pdf"
             edited = root / f"edited {label}.pdf"
+            extracted = root / f"extracted {label}.pdf"
             snapshot = root / f"prompt {label}.ppm"
             env = dict(base, DPDF_SMOKE_PASSWORD_VALUE=password,
                        DPDF_SMOKE_PASSWORD_COPY=str(copy), DPDF_SMOKE_PASSWORD_EDITED_OUTPUT=str(edited),
@@ -190,20 +196,34 @@ def check_password_smoke(binary, make_pdf, qpdf):
                 assert source.read_bytes() == original
                 return result.stdout
 
-            log = invoke("unlock", DPDF_SMOKE_PASSWORD_SNAPSHOT=str(snapshot))
+            log = invoke("unlock", DPDF_SMOKE_PASSWORD_SNAPSHOT=str(snapshot),
+                         DPDF_SMOKE_PASSWORD_PAGES_OUTPUT=str(extracted))
             assert "incorrect-password retry succeeded" in log and "retains the printable stamp" in log
+            assert "invalid page range corrected before confirmation and ordered extraction" in log
             assert source.read_bytes() == copy.read_bytes()
             assert qcheck("--requires-password", copy, check=False).returncode == 0
             assert qcheck("--is-encrypted", edited, check=False).returncode == 2
             assert qcheck("--show-npages", edited).stdout.strip() == b"8"
             qcheck("--check", edited)
+            qcheck("--check", extracted)
+            assert qcheck("--is-encrypted", extracted, check=False).returncode == 2
+            secret = root / "synthetic password input"
+            decrypted = root / f"decrypted fixture {label}.pdf"
+            secret.touch(mode=0o600)
+            try:
+                secret.write_text(password + "\n", encoding="utf-8")
+                qcheck("--password-file=" + str(secret), "--decrypt", "--stream-data=preserve", source, decrypted)
+            finally:
+                secret.unlink()
+            streams = raw_page_streams(decrypted)
+            assert raw_page_streams(extracted) == [streams[7], streams[0], streams[7]]
             assert snapshot.read_bytes().startswith(b"P6\n")
             assert "Escape cancelled opening" in invoke("cancel")
             second = encrypted(f"queued {label}.pdf", password, bits)
             second_bytes = second.read_bytes()
             assert "queued prompts retained in-progress text" in invoke("queue", DPDF_SMOKE_PASSWORD_SECOND=str(second))
             assert second.read_bytes() == second_bytes
-    print("PASS: native password prompt retry, Escape, queued PDF open, encrypted copy and confirmed stamped output")
+    print("PASS: native password retry, queued open, encrypted copy, confirmed stamp and protected page extraction")
 
 
 def check_recovery_smoke(binary, make_pdf, qpdf):

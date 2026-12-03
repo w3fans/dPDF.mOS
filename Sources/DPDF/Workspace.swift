@@ -916,13 +916,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    @objc func editPages() {
+    @objc func editPages() { runPageEditor(choosing: choosePageEditDestination) }
+
+    func runPageEditor(choosing destination: (OpenedPDF) -> URL?) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         guard active.marks.isEmpty, !active.hasReviewDraft else {
             presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
             return
         }
         let original = active.opened
+        guard original.document.allowsDocumentAssembly else {
+            presentError("Could not edit pages", error: PageEditError.restricted)
+            return
+        }
         let current = active.pageNumber
         modalInProgress = true
         defer { modalInProgress = false }
@@ -949,9 +955,28 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         controls.frame.size = controls.fittingSize
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let mode = action.mode
-        var selectedPages = pages.stringValue
+        while alert.runModal() == .alertFirstButtonReturn {
+            let mode = action.mode
+            let range = pages.stringValue
+            if mode != .reorder || range != String(current) {
+                do {
+                    try PageEdit(mode: mode, pages: range, sourcePages: incoming.stringValue, inputs: [])
+                        .validateSelection(pageCount: original.document.pageCount)
+                } catch {
+                    alert.informativeText = error.localizedDescription
+                    continue
+                }
+            }
+            preparePageExport(of: active, mode: mode, range: range, sourcePages: incoming.stringValue,
+                              current: current, choosing: destination)
+            return
+        }
+    }
+
+    private func preparePageExport(of tab: ReaderTab, mode: PageEditMode, range: String, sourcePages: String,
+                                   current: Int, choosing destination: (OpenedPDF) -> URL?) {
+        let original = tab.opened
+        var selectedPages = range
         if mode == .reorder {
             let typed = selectedPages == String(current) ? nil : selectedPages
             guard let order = PageReorderPanel(document: original.document).run(currentPage: current, typedOrder: typed)
@@ -968,16 +993,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 guard panel.runModal() == .OK else { return }
                 inputs = try panel.urls.map { try PageInput(url: $0) }
             }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = original.url.deletingPathExtension().lastPathComponent + " edited.pdf"
-            guard panel.runModal() == .OK, let destination = panel.url else { return }
-            let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: incoming.stringValue, inputs: inputs)
-            writeEditedCopy(of: active, edit: edit, to: destination,
+            guard let destination = destination(original) else { return }
+            let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: sourcePages, inputs: inputs)
+            writeEditedCopy(of: tab, edit: edit, to: destination,
                             allowUnencryptedOutput: original.document.isEncrypted)
         } catch {
             presentError("Could not edit pages", error: error)
         }
+    }
+
+    private func choosePageEditDestination(of source: OpenedPDF) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = source.url.deletingPathExtension().lastPathComponent + " edited.pdf"
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     @objc func cancelPageExport() {

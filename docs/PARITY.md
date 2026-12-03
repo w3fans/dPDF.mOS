@@ -126,6 +126,10 @@ dialog on generated fixtures. It verifies retry and input clearing, Escape,
 queued opens, an exact encrypted Save As, and the confirmation and printable
 stamp in an unencrypted edited copy. The packaged suite tests AES-128 and
 AES-256, including a Unicode password with leading and trailing spaces.
+It also corrects an invalid page range before the unencrypted-copy warning,
+declines the export, then confirms a repeated and reordered extraction.
+The packaged check compares the stored page streams with a decrypted fixture
+and verifies the source ciphertext.
 When Core Graphics accepts a Unicode password that PDFKit rejects, qpdf
 prepares an encrypted reading copy with a temporary password, the same
 permission bits, and the same authenticated role. Save As writes the original

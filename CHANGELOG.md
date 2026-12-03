@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m41 - 2026-12-03
+
+- Validate page selections in the editor before asking for export confirmation or a destination. Correct the range in the same dialog.
+
 ## 0.1.64-m40 - 2026-12-03
 
 - Add a Search button to Find and cancel unfinished searches when switching document tabs. Completed results stay with their tabs.

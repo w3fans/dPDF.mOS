@@ -5,7 +5,7 @@ enum ReaderPasswordSmoke {
     static let options: Set<String> = [
         "DPDF_SMOKE_PASSWORD", "DPDF_SMOKE_PASSWORD_VALUE", "DPDF_SMOKE_PASSWORD_SECOND",
         "DPDF_SMOKE_PASSWORD_COPY", "DPDF_SMOKE_PASSWORD_EDITED_OUTPUT", "DPDF_SMOKE_PASSWORD_SNAPSHOT",
-        "DPDF_SMOKE_PLACEMENT_IMAGE",
+        "DPDF_SMOKE_PASSWORD_PAGES_OUTPUT", "DPDF_SMOKE_PLACEMENT_IMAGE",
     ]
 
     private enum Mode: String { case cancel, unlock, queue }
@@ -23,11 +23,12 @@ enum ReaderPasswordSmoke {
         let snapshot = file("DPDF_SMOKE_PASSWORD_SNAPSHOT", environment)
         let copy = mode == .unlock ? file("DPDF_SMOKE_PASSWORD_COPY", environment) : nil
         let edited = mode == .unlock ? file("DPDF_SMOKE_PASSWORD_EDITED_OUTPUT", environment) : nil
+        let extracted = mode == .unlock ? file("DPDF_SMOKE_PASSWORD_PAGES_OUTPUT", environment) : nil
         let imageURL = file("DPDF_SMOKE_PLACEMENT_IMAGE", environment)
         let image = try edited.flatMap { _ in try imageURL.map(ImagePageSource.init(url:)) }
         try ReaderUISmoke.require(edited == nil || image != nil, "An edited PDF smoke output requires DPDF_SMOKE_PLACEMENT_IMAGE.")
         let protected = [source.source] + [second?.source, image?.source].compactMap { $0 }
-        let destinations = [snapshot, copy, edited].compactMap { $0 }
+        let destinations = [snapshot, copy, edited, extracted].compactMap { $0 }
         try ReaderUISmoke.require(try Set(destinations.map { try $0.pdfCanonicalURL().path }).count == destinations.count,
                                   "Use separate smoke output paths.")
         for destination in destinations { try PDFSource.check(destination, against: protected) }
@@ -106,6 +107,9 @@ enum ReaderPasswordSmoke {
                                               "Save As did not retain the exact encrypted PDF bytes.")
                     print("password: Save As preserved the encrypted source bytes")
                 }
+                if let extracted {
+                    try extractProtectedPages(workspace, tab: tab, output: extracted)
+                }
                 if let edited, let image {
                     try saveEditedCopy(workspace, tab: tab, image: image, output: edited)
                 }
@@ -160,6 +164,55 @@ enum ReaderPasswordSmoke {
                                   && reopened.document.page(at: index)?.annotations.contains { $0.type == "Stamp" && $0.shouldPrint } == true,
                                   "The acknowledged edited copy lost its mark or page structure.")
         print("password: confirmed edited copy opens unencrypted and retains the printable stamp")
+    }
+
+    private static func extractProtectedPages(_ workspace: Workspace, tab: ReaderTab, output: URL) throws {
+        let count = tab.opened.document.pageCount
+        let selection = "\(count),1,\(count)"
+        func select(_ range: String, in dialog: Dialog) -> Bool {
+            guard let field = dialog.views.compactMap({ $0 as? NSTextField })
+                .first(where: { $0.accessibilityLabel() == "Page numbers or order" }) else { return false }
+            field.stringValue = range
+            field.currentEditor()?.string = range
+            return dialog.click("Continue")
+        }
+        var askedForDestination = false
+        let warning = "Save an unencrypted edited copy?"
+        try drive([
+            ("Edit Pages", { select("0", in: $0) }),
+            ("Edit Pages", { dialog in
+                guard dialog.hasText(PageEditError.invalidRange(count).localizedDescription) else { return false }
+                return select(selection, in: dialog)
+            }),
+            (warning, { $0.click("Cancel") }),
+        ]) {
+            workspace.runPageEditor { _ in
+                askedForDestination = true
+                return output
+            }
+        }
+        try ReaderUISmoke.require(!askedForDestination && workspace.active === tab,
+                                  "Declining the unencrypted page export requested a destination or switched tabs.")
+        try drive([
+            ("Edit Pages", { select(selection, in: $0) }),
+            (warning, { $0.click("Continue") }),
+        ]) {
+            workspace.runPageEditor { _ in
+                askedForDestination = true
+                return output
+            }
+        }
+        try ReaderUISmoke.require(askedForDestination, "Confirming the protected page export did not request a destination.")
+        try ReaderUISmoke.wait("the protected page extraction to reopen") { workspace.active?.opened.url == output }
+        guard let copy = workspace.active?.opened.document else { throw Failure(message: "The extracted PDF is missing.") }
+        try ReaderUISmoke.require(!copy.isEncrypted && copy.pageCount == 3,
+                                  "Confirmed extraction did not produce the expected unencrypted pages.")
+        for (index, sourceIndex) in [count - 1, 0, count - 1].enumerated() {
+            try ReaderUISmoke.require(copy.page(at: index)?.string == tab.opened.document.page(at: sourceIndex)?.string,
+                                      "The extracted page order does not match the selected range.")
+        }
+        workspace.select(tab)
+        print("password: invalid page range corrected before confirmation and ordered extraction")
     }
 
     struct Dialog {
