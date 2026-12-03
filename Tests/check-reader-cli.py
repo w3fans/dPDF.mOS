@@ -69,6 +69,7 @@ def main():
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
+        check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -132,6 +133,79 @@ def check_reader_modes(binary, make_pdf):
         assert viewport.stdout.splitlines()[-1] == "viewport: complete"
         assert fixture.read_bytes() == original
     print("PASS: native tab overflow, manual scroll and tab isolation, and twelve viewport configurations")
+
+
+def check_password_smoke(binary, make_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-password-") as directory:
+        root = Path(directory)
+        plain = root / "plain sample.pdf"
+        plain.write_bytes(make_pdf(8, cropped=True))
+        mark = root / "generated stamp.png"
+        mark.write_bytes(mark_png())
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        base["DPDF_QPDF_BINARY"] = str(qpdf)
+
+        def qcheck(*args, check=True):
+            return subprocess.run([qpdf, *args], capture_output=True, timeout=15, check=check)
+
+        def encrypted(name, password, bits):
+            output = root / name
+            job = root / "synthetic job.json"
+            job.write_text(json.dumps({
+                "inputFile": str(plain), "outputFile": str(output),
+                "encrypt": {"userPassword": password, "ownerPassword": "owner " + password,
+                            f"{bits}bit": {"useAes": "y"} if bits == 128 else {}},
+            }))
+            job.chmod(0o600)
+            try:
+                qcheck("--job-json-file=" + str(job))
+            finally:
+                job.unlink()
+            return output
+
+        for bits, password in ((128, "synthetic AES128"), (256, "  long \"$` fixture  ")):
+            source = encrypted(f"locked {bits}.pdf", password, bits)
+            original = source.read_bytes()
+            copy = root / f"locked {bits} copy.pdf"
+            edited = root / f"edited {bits}.pdf"
+            snapshot = root / f"prompt {bits}.ppm"
+            env = dict(base, DPDF_SMOKE_PASSWORD_VALUE=password,
+                       DPDF_SMOKE_PASSWORD_COPY=str(copy), DPDF_SMOKE_PASSWORD_EDITED_OUTPUT=str(edited),
+                       DPDF_SMOKE_PLACEMENT_IMAGE=str(mark))
+
+            def invoke(mode, **extra):
+                result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True, timeout=35,
+                                        env=dict(env, DPDF_SMOKE_PASSWORD=mode) | extra)
+                assert password not in result.stdout + result.stderr
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                assert source.read_bytes() == original
+                return result.stdout
+
+            log = invoke("unlock", DPDF_SMOKE_PASSWORD_SNAPSHOT=str(snapshot))
+            assert "incorrect-password retry succeeded" in log and "retains the printable stamp" in log
+            assert source.read_bytes() == copy.read_bytes()
+            assert qcheck("--requires-password", copy, check=False).returncode == 0
+            assert qcheck("--is-encrypted", edited, check=False).returncode == 2
+            assert qcheck("--show-npages", edited).stdout.strip() == b"8"
+            qcheck("--check", edited)
+            assert snapshot.read_bytes().startswith(b"P6\n")
+            assert "Escape cancelled opening" in invoke("cancel")
+            second = encrypted(f"queued {bits}.pdf", password, bits)
+            second_bytes = second.read_bytes()
+            assert "queued prompts retained in-progress text" in invoke("queue", DPDF_SMOKE_PASSWORD_SECOND=str(second))
+            assert second.read_bytes() == second_bytes
+
+        unicode_password = "  Žig čšž fixture  "
+        source = encrypted("Unicode AES-256.pdf", unicode_password, 256)
+        original = source.read_bytes()
+        result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True, timeout=20,
+                                env=dict(base, DPDF_SMOKE_PASSWORD="unlock", DPDF_SMOKE_PASSWORD_VALUE=unicode_password))
+        assert unicode_password not in result.stdout + result.stderr and source.read_bytes() == original
+        if result.returncode:
+            assert "The password is valid, but the macOS PDF reader cannot open this PDF with it." in result.stderr
+        else:
+            assert "incorrect-password retry succeeded" in result.stdout
+    print("PASS: native password prompt retry, Escape, queued PDF open, encrypted copy and confirmed stamped output")
 
 
 def check_about(binary):

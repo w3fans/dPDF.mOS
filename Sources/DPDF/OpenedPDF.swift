@@ -3,6 +3,9 @@ import Foundation
 import PDFKit
 
 final class OpenedPDF {
+    static let unsupportedNativePasswordMessage =
+        "The password is valid, but the macOS PDF reader cannot open this PDF with it."
+
     struct PrintSnapshot: Sendable {
         let bytes: Data
         let isEncrypted: Bool
@@ -58,6 +61,13 @@ final class OpenedPDF {
         guard document.unlock(withPassword: value) else { return false }
         password = value
         return true
+    }
+
+    func acceptsUnicodePasswordInCoreGraphics(_ value: String) -> Bool {
+        guard value.utf8.contains(where: { $0 >= 128 }),
+              !value.utf8.contains(0), let provider = CGDataProvider(data: snapshot as CFData),
+              let encrypted = CGPDFDocument(provider), encrypted.isEncrypted, !encrypted.isUnlocked else { return false }
+        return value.withCString { encrypted.unlockWithPassword($0) }
     }
 
     func prepareReaderPresentation() {

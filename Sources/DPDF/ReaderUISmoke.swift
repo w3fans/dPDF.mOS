@@ -10,11 +10,17 @@ enum ReaderUISmoke {
     static func run(_ input: URL) throws {
         let environment = ProcessInfo.processInfo.environment
         let modes = Set(environment.keys.filter { $0.hasPrefix("DPDF_SMOKE_") })
-        let unknown = modes.subtracting(["DPDF_SMOKE_TABS", "DPDF_SMOKE_TAB_SNAPSHOT", "DPDF_SMOKE_VIEWPORT"])
+        let password = environment["DPDF_SMOKE_PASSWORD"]
+        let readerOptions: Set<String> = ["DPDF_SMOKE_TABS", "DPDF_SMOKE_TAB_SNAPSHOT", "DPDF_SMOKE_VIEWPORT"]
+        let unknown = modes.subtracting(password == nil ? readerOptions : readerOptions.union(ReaderPasswordSmoke.options))
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
         let tabs = modes.contains("DPDF_SMOKE_TABS")
         let viewport = modes.contains("DPDF_SMOKE_VIEWPORT")
-        try require(!(tabs && viewport), "Choose one macOS smoke mode at a time.")
+        try require([tabs, viewport, password != nil].filter { $0 }.count <= 1, "Choose one macOS smoke mode at a time.")
+        if let password {
+            try ReaderPasswordSmoke.run(input, mode: password, environment: environment)
+            return
+        }
         let tabSnapshot = environment["DPDF_SMOKE_TAB_SNAPSHOT"].map { URL(fileURLWithPath: $0) }
         try require(tabs || tabSnapshot == nil, "A tab snapshot requires DPDF_SMOKE_TABS.")
         let source = try OpenedPDF(url: input)

@@ -87,6 +87,13 @@ The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a
 private AppKit pasteboard. Missing files and unsaved review drafts leave the
 pasteboard unchanged. The diagnostic observes the selected handoff URLs.
+`DPDF_SMOKE_PASSWORD=unlock|cancel|queue` drives the native secure password
+dialog on generated fixtures. It verifies retry and input clearing, Escape,
+queued opens, an exact encrypted Save As, and the confirmation and printable
+stamp in an unencrypted edited copy. The packaged suite tests AES-128 and
+AES-256, including leading and trailing spaces. A separate Unicode AES-256
+fixture verifies the native reader’s distinct limitation message when Core
+Graphics accepts a password that PDFKit rejects.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel

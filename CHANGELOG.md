@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m15 - 2026-12-03
+
+- Add native password workflow smoke modes for retry, Escape, and queued opens. Verify byte-identical encrypted Save As and explicit confirmation before writing an unencrypted marked copy.
+
 ## 0.1.64-m14 - 2026-12-03
 
 - Preserve manual tab-strip scrolling when labels refresh, and retain the page reading point during viewport resizing in single-page and facing views. Add the tab and viewport reader diagnostics.
