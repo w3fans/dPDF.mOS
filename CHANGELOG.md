@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m29 - 2026-12-03
+
+- Cancel pending reviewed print preparation when its source tab closes. Keep an in-flight CUPS submission running and wait for its result on Quit.
+
 ## 0.1.64-m28 - 2026-12-03
 
 - Discover Quick Print queues without blocking the PDF reader. Keep the printer choice tied to its source tab and stop discovery when that tab closes or the app quits.

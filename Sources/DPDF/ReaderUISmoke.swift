@@ -27,6 +27,7 @@ enum ReaderUISmoke {
                 supported.formUnion(["DPDF_SMOKE_PLACEMENT_IMAGE", "DPDF_SMOKE_PASSWORD_VALUE"])
             }
             if helper == "print-discovery" { supported.insert(ReaderPrinterDiscoverySmoke.executableOption) }
+            if ReaderReviewedPrintSmoke.modes.contains(helper) { supported.insert(ReaderReviewedPrintSmoke.spoolerOption) }
         }
         let unknown = modes.subtracting(supported)
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
@@ -38,6 +39,8 @@ enum ReaderUISmoke {
         if let helper {
             if helper == "print-discovery" {
                 try ReaderPrinterDiscoverySmoke.run(input, environment: environment)
+            } else if ReaderReviewedPrintSmoke.modes.contains(helper) {
+                try ReaderReviewedPrintSmoke.run(input, mode: helper, environment: environment)
             } else if ReaderDraftExportSmoke.modes.contains(helper) {
                 try ReaderDraftExportSmoke.run(input, mode: helper, environment: environment)
             } else {

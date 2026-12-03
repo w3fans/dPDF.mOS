@@ -126,6 +126,8 @@ final class PrintExecution: @unchecked Sendable {
     private var phase = Phase.preparing
     private var helper: Process?
 
+    var wasCancelled: Bool { lock.withLock { phase == .cancelled } }
+
     func cancelPreparation() {
         lock.withLock {
             guard phase == .preparing else { return }

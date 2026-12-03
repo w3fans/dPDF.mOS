@@ -106,7 +106,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var draftExports = 0
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
-    private weak var printerDiscoveryTab: ReaderTab?
+    private weak var printOwner: ReaderTab?
+    private var discoveringPrinters = false
+    private var recentPrinter: RecentPrinter { RecentPrinter(defaults: preferences ?? .standard) }
     private enum ExportKind { case pages, draft }
     private struct CopyExport {
         let tab: ReaderTab
@@ -541,7 +543,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if (!tab.marks.isEmpty || tab.hasReviewDraft),
            !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
         if tab === active { cancelPageGesture() }
-        if printerDiscoveryTab === tab { printExecution?.cancelPreparation() }
+        if printOwner === tab { printExecution?.cancelPreparation() }
         for job in copyExports.values where job.tab === tab { job.execution.cancelPreparation() }
         draftRecovery?.discard(tab.recoveryID)
         tab.presentationExecution?.cancelPreparation()
@@ -669,9 +671,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             presentError("Could not print", error: PrintError.unavailable)
             return
         }
-        printerDiscoveryTab = tab
-        performPrintWork({ try PrintQueueDiscovery.load(using: executable, execution: $0) }) { [weak tab] workspace, result, quitting in
-            workspace.printerDiscoveryTab = nil
+        performPrintWork(cancellingOnCloseOf: tab, discoveringPrinters: true, {
+            try PrintQueueDiscovery.load(using: executable, execution: $0)
+        }) { [weak tab] workspace, result, quitting in
             guard !quitting, let tab, workspace.active === tab else { return }
             do {
                 workspace.choosePrintSettings(discovery: try result.get(), presentSettings: presentSettings)
@@ -685,7 +687,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func choosePrintSettings(discovery: PrintQueueDiscovery? = nil,
                              presentSettings: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
-                             submit: ((NativePrint.Preparation) -> Void)? = nil) {
+                             submit: ((NativePrint.Preparation) -> Void)? = nil,
+                             presentNativePrint: ((NativePrint, [PDFSource]) throws -> Void)? = nil,
+                             quickPrintSpooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         guard active.marks.isEmpty, !active.hasReviewDraft else {
             presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
@@ -716,7 +720,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             queue.addItems(withTitles: queues.map { item in
                 names[item.displayName]?.count == 1 ? item.displayName : "\(item.displayName) (\(item.id))"
             })
-            let preferredID = RecentPrinter().queue(among: queues)?.id ?? discovery?.defaultID
+            let preferredID = recentPrinter.queue(among: queues)?.id ?? discovery?.defaultID
             if let index = queues.firstIndex(where: { $0.id == preferredID }) {
                 queue.selectItem(at: index)
             }
@@ -746,18 +750,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 let hasReview = active.hasReview
                 let reviewState = hasReview && active.reviewWasOpened ? try? active.review.get().state : nil
                 let useSavedReviewState = hasReview && !active.reviewWasOpened
+                let owner = hasReview ? active : nil
                 if quick {
                     guard queues.indices.contains(queue.indexOfSelectedItem) else { throw PrintError.unsupportedDestination }
                     let destination = queues[queue.indexOfSelectedItem]
                     let job = try QuickPrint(opened: active.opened, pages: pages, fit: fit, queue: destination.id,
                                              reviewState: reviewState, useSavedReviewState: useSavedReviewState)
                     rememberPrintScaling(fit: fit)
-                    submitQuickPrint(job, to: destination.id, among: queues)
+                    submitQuickPrint(job, to: destination.id, among: queues, spooler: quickPrintSpooler,
+                                     cancellingOnCloseOf: owner)
                     return
                 }
                 let job = try NativePrint.Preparation(opened: active.opened, pages: pages, fit: fit,
                                                       reviewState: reviewState, useSavedReviewState: useSavedReviewState)
-                if let submit { submit(job) } else { submitNativePrint(job) }
+                if let submit { submit(job) }
+                else { submitNativePrint(job, cancellingOnCloseOf: owner, present: presentNativePrint) }
                 return
             } catch let error as PrintError {
                 switch error {
@@ -775,20 +782,23 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func submitQuickPrint(_ job: QuickPrint, to queue: String, among queues: [PrintQueue],
-                          spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) {
-        performPrintWork({ try job.submit(execution: $0, spooler: spooler) }) { workspace, result, quitting in
+                          spooler: URL = URL(fileURLWithPath: "/usr/bin/lp"), cancellingOnCloseOf owner: ReaderTab? = nil) {
+        performPrintWork(cancellingOnCloseOf: owner, {
+            try job.submit(execution: $0, spooler: spooler)
+        }) { workspace, result, quitting in
             workspace.finishQuickPrint(result, to: queue, among: queues, quitting: quitting)
         }
     }
 
     func submitNativePrint(_ job: NativePrint.Preparation, info: NSPrintInfo = .shared,
+                           cancellingOnCloseOf owner: ReaderTab? = nil,
                            present: ((NativePrint, [PDFSource]) throws -> Void)? = nil) {
-        performPrintWork({ try job.prepare(execution: $0) }) { workspace, result, quitting in
+        performPrintWork(cancellingOnCloseOf: owner, { try job.prepare(execution: $0) }) { workspace, result, quitting in
             guard !quitting else { return }
             workspace.modalInProgress = true
             defer { workspace.modalInProgress = false }
             do {
-                let print = try NativePrint(prepared: result.get(), info: info, recentPrinter: RecentPrinter())
+                let print = try NativePrint(prepared: result.get(), info: info, recentPrinter: workspace.recentPrinter)
                 let sourcesAtDialog = [job.source] + workspace.tabs.map { $0.opened.source }
                 if let present {
                     try present(print, sourcesAtDialog)
@@ -803,17 +813,22 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                         return panel.runModal() == .OK ? panel.url : nil
                     }
                 }
+            } catch PrintError.cancelled {
+                return
             } catch {
                 workspace.presentError("Could not print", error: error)
             }
         }
     }
 
-    private func performPrintWork<Value: Sendable>(_ work: @escaping (PrintExecution) throws -> Value,
+    private func performPrintWork<Value: Sendable>(cancellingOnCloseOf owner: ReaderTab?, discoveringPrinters: Bool = false,
+                                                   _ work: @escaping (PrintExecution) throws -> Value,
                                                    completion: @escaping (Workspace, Result<Value, Error>, Bool) -> Void) {
         guard printExecution == nil else { return }
         let execution = PrintExecution()
         printExecution = execution
+        printOwner = owner
+        self.discoveringPrinters = discoveringPrinters
         activeSaves += 1
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -824,9 +839,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             CFRunLoopPerformBlock(runLoop, modes) { [weak self] in
                 guard let self else { return }
                 self.printExecution = nil
+                self.printOwner = nil
+                self.discoveringPrinters = false
                 self.activeSaves -= 1
                 self.refreshControls()
-                completion(self, result, self.helperQuitReply != nil)
+                completion(self, execution.wasCancelled ? .failure(PrintError.cancelled) : result, self.helperQuitReply != nil)
                 self.finishHelperQuit()
             }
             CFRunLoopWakeUp(runLoop)
@@ -836,7 +853,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func finishQuickPrint(_ result: Result<String, Error>, to queue: String, among queues: [PrintQueue], quitting: Bool) {
         do {
             let id = try result.get()
-            try RecentPrinter().submit(to: queue, among: queues) {}
+            try recentPrinter.submit(to: queue, among: queues) {}
             if !quitting {
                 let alert = NSAlert()
                 alert.messageText = "Print job submitted"
@@ -2050,7 +2067,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshReaderStatus() {
         statusBar.isHidden = active == nil
-        let message = activeSaves > 0 ? (printerDiscoveryTab === active && active != nil ? "Finding printers…" : "Working…") :
+        let message = activeSaves > 0 ? (discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…") :
             (active?.presentationExecution != nil ? "Preparing page sizes…" : navigationFeedback)
         messageStatus.stringValue = message ?? ""
         messageStatus.isHidden = message == nil

@@ -76,6 +76,7 @@ def main():
         check_review_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_physical_reader(binary, sample["write_pdf"], Path(qpdf).resolve())
         check_export_cancellation(binary, make_pdf, Path(qpdf).resolve())
+        check_reviewed_print_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -558,6 +559,68 @@ def check_export_cancellation(binary, make_pdf, qpdf):
             assert not list(scratch.glob("dpdf-assembly-*")) and not list(scratch.glob("dpdf-review-*"))
     print("PASS: native page exports cancel during assembly, metadata and unit restoration, and retry cleanly")
     print("PASS: native signature and review exports cancel reliably and preserve draft checkpoints through retry")
+
+
+def check_reviewed_print_cancellation(binary, make_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-reviewed-print-") as directory:
+        root = Path(directory)
+        input_pdf, reviewed, source = (root / name for name in ("contract.pdf", "reviewed.pdf", "source.pdf"))
+        input_pdf.write_bytes(make_pdf(50, cropped=True))
+        recipe = root / "review.json"
+        recipe.write_text(json.dumps({
+            "schema_version": 2, "workspace": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "revisions": [{"id": 1, "label": "Print fixture"}], "current": 1, "visible": True, "filter": "all",
+            "remarks": [{"id": 1, "page": 1, "revision": 1, "kind": "note", "text": "Reviewed print",
+                         "bounds": {"x": .2, "y": .4, "width": .05, "height": .05}}],
+        }))
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        subprocess.run([binary, "--review", "export", input_pdf, reviewed, recipe, "current"],
+                       env=dict(base, DPDF_QPDF_BINARY=str(qpdf)), check=True, capture_output=True, timeout=20)
+        structure = json.loads(subprocess.check_output([qpdf, "--json", "--json-stream-data=none", reviewed], timeout=10))
+        objects = structure["qpdf"][1]
+        page = objects["obj:" + structure["pages"][1]["object"]]["value"]
+        note, = page["/Annots"]
+        update = root / "flags.json"
+        objects["obj:" + note]["value"]["/F"] = 0
+        update.write_text(json.dumps({"qpdf": [{"jsonversion": 2}, {"obj:" + note: objects["obj:" + note]}]}))
+        subprocess.run([qpdf, reviewed, "--update-from-json=" + str(update), source],
+                       check=True, capture_output=True, timeout=10)
+        original = source.read_bytes()
+        for mode in ("print-review-close", "print-review-shutdown", "print-review-quick-close", "print-review-submitted"):
+            case = root / mode
+            case.mkdir()
+            arm, ready, helper, spooler, driver = (case / name for name in ("gate", "ready", "qpdf", "lp", "fixture.py"))
+            submitted = mode == "print-review-submitted"
+            driver.write_text(
+                "import os, sys, time\nfrom pathlib import Path\n"
+                f"arm, ready = Path({str(arm)!r}), Path({str(ready)!r})\n"
+                "kind, *args = sys.argv[1:]\n"
+                f"if kind == 'lp' or ({not submitted!r} and args[:1] == ['--json'] and args[-1].endswith('/source.pdf')):\n"
+                f"    marker = Path({str(spooler) + '.started'!r}) if kind == 'lp' else ready\n"
+                "    written = marker.with_suffix('.tmp')\n"
+                "    written.write_text(str(os.getpid()))\n"
+                "    written.replace(marker)\n"
+                "    while arm.is_file(): time.sleep(.025)\n"
+                "if kind == 'lp':\n"
+                "    assert args[:2] == ['-d', 'DPDFLifecycle'] and sys.stdin.buffer.read().startswith(b'%PDF-')\n"
+                "    print('request id is DPDFLifecycle-42 (1 file(s))')\n"
+                "else:\n"
+                f"    os.execv({str(qpdf)!r}, [{str(qpdf)!r}, *args])\n"
+            )
+            for entry in (helper, spooler):
+                entry.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} "
+                                 f"{entry.name} \"$@\"\n")
+                entry.chmod(0o700)
+            env = dict(base, DPDF_QPDF_BINARY=str(helper), DPDF_SMOKE_HELPER=mode, DPDF_SMOKE_HELPER_READY=str(ready),
+                       DPDF_SMOKE_HELPER_ARM=str(arm), DPDF_SMOKE_PRINT_SPOOLER=str(spooler))
+            try:
+                report = subprocess.run([binary, "--smoke-ui", source], env=env, text=True, capture_output=True, timeout=35)
+                assert report.returncode == 0, (mode, report.stdout, report.stderr)
+            finally:
+                arm.unlink(missing_ok=True)
+            assert "rendered page 25 while reviewed print helper remained stalled" in report.stdout
+            assert source.read_bytes() == original
+    print("PASS: reviewed print preparation cancels on tab close or Quit and preserves an in-flight CUPS submission")
 
 
 def check_printer_discovery(binary, make_pdf):
