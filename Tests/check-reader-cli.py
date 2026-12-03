@@ -64,6 +64,7 @@ def main():
     check_reader_ui(binary, make_pdf)
     check_about(binary)
     check_marks(binary)
+    check_mark_studio(binary)
     check_native_print(binary, make_pdf, sample["make_physical_unit_pdf"])
     qpdf = os.getenv("DPDF_TEST_QPDF") or os.getenv("DPDF_QPDF_BINARY") or shutil.which("qpdf")
     if qpdf:
@@ -279,6 +280,46 @@ def check_native_print(binary, make_pdf, make_physical_unit_pdf):
     print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
+def mark_png():
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff" * 48 + b"\x11\x33\x99\xff" * 12) * 16))
+            + chunk(b"IEND", b""))
+
+
+def check_mark_studio(binary):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-mark-studio-") as directory:
+        root = Path(directory)
+        fixture = root / "stamp image.png"
+        image = mark_png()
+        fixture.write_bytes(image)
+        args = [binary, "--smoke-marks", fixture]
+        base = {key: value for key, value in os.environ.items()
+                if key != "DPDF_DATA_DIR" and not key.startswith("DPDF_SMOKE_MARKS_")}
+        rejected = subprocess.run(args, env=base, capture_output=True, timeout=10)
+        assert rejected.returncode != 0 and b"explicit DPDF_DATA_DIR" in rejected.stderr
+        for mode in ("file", "clipboard"):
+            library = root / mode
+            snapshot = root / f"{mode}.ppm"
+            environment = dict(base, DPDF_DATA_DIR=str(library), DPDF_SMOKE_MARKS_SNAPSHOT=str(snapshot))
+            if mode == "clipboard":
+                environment["DPDF_SMOKE_MARKS_CLIPBOARD"] = "1"
+            result = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=45)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert result.stdout.splitlines()[-1] == "studio smoke: complete"
+            assert "Escape canceled the saved-mark picker" in result.stdout
+            assert ("pasteboard snapshot survived" in result.stdout) == (mode == "clipboard")
+            assert snapshot.read_bytes().startswith(b"P6\n")
+            entries = list((library / "marks").iterdir())
+            assert len(entries) == 1 and (entries[0] / "original.image").read_bytes() == image
+            assert fixture.read_bytes() == image
+            rejected = subprocess.run(args, env=environment, capture_output=True, timeout=10)
+            assert rejected.returncode != 0 and b"empty mark-library" in rejected.stderr
+    print("PASS: native Marks Studio crop, deskew, isolated image paste, default sizing and saved placement")
+
+
 def check_marks(binary):
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-marks-") as directory:
         root = Path(directory)
@@ -288,12 +329,7 @@ def check_marks(binary):
             return subprocess.run([binary, "--marks", *args], env=environment, capture_output=True,
                                   check=check, timeout=30)
 
-        def chunk(name, data):
-            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
-
-        original = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 16, 8, 6, 0, 0, 0))
-        original += chunk(b"IDAT", zlib.compress((b"\0" + b"\xff" * 48 + b"\x11\x33\x99\xff" * 12) * 16))
-        original += chunk(b"IEND", b"")
+        original = mark_png()
         source = root / "mark input.png"
         source.write_bytes(original)
         settings = root / "cleanup.json"

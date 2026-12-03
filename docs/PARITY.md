@@ -83,6 +83,12 @@ project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel
 and scrolled details as local captures without visiting a link. The component
 notice identifies AppKit and PDFKit as the Mac frameworks.
+`--smoke-marks IMAGE` drives native Marks Studio with a generated PNG or JPEG
+and an explicit, empty library under `DPDF_DATA_DIR`. It verifies crop, deskew,
+the captured original, saved dimensions, placement cancellation and reuse of
+the cleaned pixels in a PDF draft. `DPDF_SMOKE_MARKS_CLIPBOARD` exercises
+pasting from a private AppKit pasteboard. `DPDF_SMOKE_MARKS_SNAPSHOT` captures
+the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement

@@ -1,3 +1,4 @@
+import AppKit
 import PDFKit
 
 enum ReaderRaster {
@@ -83,5 +84,18 @@ enum ReaderRaster {
         }
         output.append(rgb)
         return output
+    }
+
+    static func ppm(view: NSView) throws -> Data {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw RasterError.pixels }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let image = bitmap.cgImage,
+              let raster = CGContext(data: nil, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
+                                     bitsPerComponent: 8, bytesPerRow: bitmap.pixelsWide * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw RasterError.allocation }
+        raster.draw(image, in: CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+        return try ppm(raster)
     }
 }

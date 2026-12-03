@@ -1,0 +1,272 @@
+import AppKit
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
+
+enum MarkStudioSmoke {
+    private struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static func run(_ fixture: URL) throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let dataDirectory = environment["DPDF_DATA_DIR"], !dataDirectory.isEmpty else {
+            throw Failure(message: "Studio smoke requires an explicit DPDF_DATA_DIR.")
+        }
+        let library = try MarkLibrary.local()
+        let files = FileManager.default
+        if files.fileExists(atPath: library.root.path) {
+            try require(try files.contentsOfDirectory(atPath: library.root.path).isEmpty,
+                        "Studio smoke requires an empty mark-library directory.")
+        }
+        let input = try ImagePageSource(url: fixture)
+        let image = try input.decodedImage()
+        try require(image.width >= 8 && image.height >= 8, "Use a generated image at least eight pixels wide and high.")
+        let scratch = files.temporaryDirectory.appendingPathComponent("dpdf-mark-smoke-" + UUID().uuidString)
+        try files.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: scratch) }
+        let copy = scratch.appendingPathComponent("working-image.png")
+        try input.bytes.write(to: copy)
+
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let workspace = Workspace()
+        workspace.markLibrary = library
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let fromClipboard = environment["DPDF_SMOKE_MARKS_CLIPBOARD"] != nil
+        if fromClipboard {
+            pasteboard.clearContents()
+            let format = CGImageSourceCreateWithData(input.bytes as CFData, nil).flatMap(CGImageSourceGetType)
+            let type = NSPasteboard.PasteboardType(format.map { $0 as String } ?? UTType.png.identifier)
+            try require(pasteboard.setData(input.bytes, forType: type), "Could not prepare the isolated image pasteboard.")
+        }
+
+        try drive("import, crop and save", steps: [
+            { $0.click(fromClipboard ? "Paste Image" : "Import Image…") },
+            { controls in
+                guard let preview = controls.view("Original image crop preview"),
+                      let kind = controls.view("Mark type") as? NSPopUpButton,
+                      let deskew = controls.field("Deskew (°)"), let name = controls.field("Mark name") else { return false }
+                try Data("changed after import".utf8).write(to: copy, options: .atomic)
+                if fromClipboard {
+                    pasteboard.clearContents()
+                    pasteboard.setString("Changed after image capture", forType: .string)
+                }
+                name.stringValue = "Studio fixture stamp"
+                kind.selectItem(withTitle: "Stamp")
+                controls.field("Mark notes")?.stringValue = "Generated diagnostic fixture"
+                controls.field("Width (mm)")?.stringValue = "60"
+                deskew.stringValue = "2"
+                try crop(preview, image: image, in: controls.window)
+                return true
+            },
+            { $0.click("Save New Asset") },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard, selectImage: { copy }) }
+
+        let imported = try loadOnlyMark(in: library)
+        try require(try library.original(for: imported)?.bytes == input.bytes, "Studio did not preserve the captured source image.")
+        guard let cleanup = imported.cleanup else { throw Failure(message: "Studio saved no cleanup settings.") }
+        try require(imported.kind == "Stamp" && imported.widthMM == 60 && imported.heightMM == nil
+                    && cleanup.crop.width < CGFloat(image.width) && cleanup.crop.height < CGFloat(image.height)
+                    && cleanup.deskew == 2, "The saved crop, type, deskew or physical size did not match the studio.")
+        print("studio smoke: crop drag, deskew and captured-source save passed")
+        if fromClipboard { print("studio smoke: isolated native pasteboard snapshot survived later changes") }
+
+        try drive("reopen and save default size", steps: [
+            selectSavedAsset,
+            { controls in
+                guard controls.button("Save New Asset") != nil, let width = controls.field("Width (mm)") else { return false }
+                try require(width.doubleValue == 60 && controls.field("Height (mm)")?.isEnabled == false,
+                            "Studio did not reopen at its saved size and locked aspect ratio.")
+                width.stringValue = "72"
+                return controls.click("Save Default Size")
+            },
+            { controls in
+                guard try loadOnlyMark(in: library).widthMM == 72 else { return false }
+                if let path = environment["DPDF_SMOKE_MARKS_SNAPSHOT"] {
+                    let output = URL(fileURLWithPath: path)
+                    try PDFSource.write(ReaderRaster.ppm(view: controls.root), to: output, protecting: [input.source])
+                }
+                return controls.click("Cancel")
+            },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard) }
+        let saved = try loadOnlyMark(in: library)
+        try require(saved.widthMM == 72 && saved.heightMM == nil && saved.cleanup == cleanup,
+                    "The preferred size or cleanup settings changed after reopening the library.")
+        print("studio smoke: preferred millimetres and aspect lock survived library reopen")
+
+        let url = scratch.appendingPathComponent("sample.pdf")
+        try makeSample(at: url)
+        let tab = try workspace.addTab(OpenedPDF(url: url))
+        workspace.fitPage()
+        try drive("reopen and arm placement", steps: [
+            selectSavedAsset,
+            { controls in
+                guard controls.button("Save New Asset") != nil, let width = controls.field("Width (mm)") else { return false }
+                try require(width.doubleValue == 72, "Studio did not reopen the updated default size.")
+                width.stringValue = "84"
+                return controls.click("Place on PDF…")
+            },
+        ]) { workspace.openMarksStudio(pasteboard: pasteboard) }
+        try require(tab.view.hasPendingMarkPlacement && tab.marks.isEmpty && loadOnlyMark(in: library).lastUsed == nil,
+                    "Arming placement changed the document or counted a mark as used.")
+        try sendEscape(to: workspace.window)
+        try require(!tab.view.hasPendingMarkPlacement && tab.marks.isEmpty, "Escape did not cancel the pending mark.")
+        print("studio smoke: arming a saved asset did not record page usage")
+
+        try drive("cancel saved-mark picker", steps: [
+            { controls in
+                guard controls.button("Place on PDF…") != nil else { return false }
+                try sendEscape(to: controls.window)
+                return true
+            },
+        ]) { workspace.placeSavedMark() }
+        try require(tab.marks.isEmpty && loadOnlyMark(in: library).lastUsed == nil, "Cancelling the picker changed mark usage.")
+        print("studio smoke: Escape canceled the saved-mark picker")
+
+        try drive("place saved mark", steps: [
+            { $0.click("Place on PDF…") },
+            { controls in
+                guard let width = controls.field("Width (mm)"), let add = controls.button("Add to Draft") else { return false }
+                try require(width.doubleValue == 72 && loadOnlyMark(in: library).lastUsed == nil,
+                            "Opening the placement panel changed saved dimensions or usage.")
+                add.performClick(nil)
+                return true
+            },
+        ]) { workspace.placeSavedMark() }
+        let cleaned = try library.image(for: saved).decodedImage(maxPixels: 8192)
+        guard tab.marks.count == 1, let draft = tab.marks.first else {
+            throw Failure(message: "Placement did not add exactly one draft to the active PDF.")
+        }
+        let placed = draft.placement.mark
+        let placedPixels = placed.image.dataProvider?.data.map { $0 as Data }
+        let savedPixels = cleaned.dataProvider?.data.map { $0 as Data }
+        try require(placed.widthMM == 72 && placed.heightMM == nil
+                    && placedPixels != nil && placedPixels == savedPixels
+                    && loadOnlyMark(in: library).lastUsed != nil, "Placement changed the saved PNG, size or asset usage.")
+        try require(try Data(contentsOf: url) == tab.opened.snapshot && Data(contentsOf: fixture) == input.bytes,
+                    "Studio smoke changed the source image or PDF.")
+        print("studio smoke: saved PNG and millimetre size reached the active PDF draft")
+        print("studio smoke: complete")
+    }
+
+    private static func selectSavedAsset(_ controls: Controls) throws -> Bool {
+        guard let picker = controls.view("Saved mark") as? NSPopUpButton,
+              let open = controls.button("Edit Saved Mark…") else { return false }
+        try require(picker.titleOfSelectedItem == "Choose a saved mark", "Saved mark picker skipped the selection prompt.")
+        picker.selectItem(at: 1)
+        open.performClick(nil)
+        return true
+    }
+
+    private static func loadOnlyMark(in library: MarkLibrary) throws -> SavedMark {
+        let entries = try library.entries(strict: true)
+        guard entries.count == 1, let entry = entries.first else {
+            throw Failure(message: "Expected exactly one saved smoke asset.")
+        }
+        return entry
+    }
+
+    private static func makeSample(at output: URL) throws {
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let pdf = CGContext(output as CFURL, mediaBox: &box, nil) else {
+            throw Failure(message: "Could not create the placement sample.")
+        }
+        pdf.beginPDFPage(nil)
+        pdf.setFillColor(NSColor.black.cgColor)
+        pdf.fill(CGRect(x: 70, y: 70, width: 130, height: 1))
+        pdf.endPDFPage()
+        pdf.closePDF()
+    }
+
+    private static func crop(_ preview: NSView, image: CGImage, in window: NSWindow) throws {
+        let size = preview.bounds.size
+        let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
+        let fitted = CGSize(width: scale * CGFloat(image.width), height: scale * CGFloat(image.height))
+        let left = (size.width - fitted.width) / 2
+        let top = (size.height - fitted.height) / 2
+        let first = CGPoint(x: left + 0.18 * fitted.width, y: top + 0.12 * fitted.height)
+        let last = CGPoint(x: left + 0.82 * fitted.width, y: top + 0.87 * fitted.height)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, first), (.leftMouseDragged, last), (.leftMouseUp, last)] {
+            guard let event = NSEvent.mouseEvent(with: type, location: preview.convert(point, to: nil), modifierFlags: [],
+                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                eventNumber: 0, clickCount: 1, pressure: 1) else {
+                throw Failure(message: "AppKit could not create the crop gesture.")
+            }
+            switch type {
+            case .leftMouseDown: preview.mouseDown(with: event)
+            case .leftMouseDragged: preview.mouseDragged(with: event)
+            default: preview.mouseUp(with: event)
+            }
+        }
+    }
+
+    private static func sendEscape(to window: NSWindow) throws {
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                            isARepeat: false, keyCode: 53) else {
+            throw Failure(message: "AppKit could not create the Escape event.")
+        }
+        window.sendEvent(escape)
+    }
+
+    private struct Controls {
+        let root: NSView
+        let window: NSWindow
+        let descendants: [NSView]
+
+        init(root: NSView, window: NSWindow) {
+            func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+            self.root = root
+            self.window = window
+            descendants = views(in: root)
+        }
+
+        func button(_ title: String) -> NSButton? {
+            descendants.compactMap { $0 as? NSButton }.first { $0.title == title && $0.isEnabled }
+        }
+
+        func view(_ label: String) -> NSView? { descendants.first { $0.accessibilityLabel() == label } }
+        func field(_ label: String) -> NSTextField? { view(label) as? NSTextField }
+
+        func click(_ title: String) -> Bool {
+            guard let button = button(title) else { return false }
+            button.performClick(nil)
+            return true
+        }
+    }
+
+    private static func drive(_ label: String, steps: [(Controls) throws -> Bool], run: () -> Void) throws {
+        let end = ProcessInfo.processInfo.systemUptime + 6
+        var step = 0
+        var failure: Error?
+        let timer = Timer(timeInterval: 0.06, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let window = NSApp.modalWindow, let root = window.contentView else { return }
+                do {
+                    if ProcessInfo.processInfo.systemUptime >= end {
+                        throw Failure(message: "Studio smoke timed out during \(label), step \(step + 1).")
+                    }
+                    if step < steps.count, try steps[step](Controls(root: root, window: window)) { step += 1 }
+                } catch {
+                    failure = error
+                    timer.invalidate()
+                    NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        run()
+        if let failure { throw failure }
+        try require(step == steps.count, "Studio smoke stopped during \(label), step \(step + 1).")
+    }
+
+    private static func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+        guard try condition() else { throw Failure(message: message) }
+    }
+}

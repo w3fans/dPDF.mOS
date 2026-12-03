@@ -20,6 +20,7 @@ enum ReaderCommand {
         case renderTiles = "--check-render-tiles"
         case smokeUI = "--smoke-ui"
         case smokeAbout = "--smoke-about"
+        case smokeMarks = "--smoke-marks"
 
         var usage: String {
             switch self {
@@ -39,13 +40,14 @@ enum ReaderCommand {
             case .renderTiles: return rawValue + " PDF PAGE WIDTH HEIGHT ROTATION [REFERENCE.ppm]"
             case .smokeUI: return rawValue + " SAMPLE.pdf"
             case .smokeAbout: return rawValue + " OUTPUT.ppm [dark]"
+            case .smokeMarks: return rawValue + " IMAGE (requires an explicit DPDF_DATA_DIR)"
             }
         }
 
         var argumentCount: ClosedRange<Int> {
             switch self {
             case .help, .version: return 0...0
-            case .probe, .smokeUI: return 1...1
+            case .probe, .smokeUI, .smokeMarks: return 1...1
             case .page, .search: return 2...2
             case .select: return 6...6
             case .render: return 3...4
@@ -125,6 +127,9 @@ enum ReaderCommand {
                 throw Failure(message: "Usage: dPDF " + command.usage)
             }
             try AboutPanel.smoke(output: URL(fileURLWithPath: arguments[0]), dark: arguments.count == 2)
+            return
+        case .smokeMarks:
+            try MarkStudioSmoke.run(URL(fileURLWithPath: arguments[0]))
             return
         case .renderTiles:
             guard let width = Int(arguments[2]), let height = Int(arguments[3]), let turn = Int(arguments[4]) else {

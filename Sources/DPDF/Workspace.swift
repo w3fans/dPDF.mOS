@@ -864,7 +864,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func placeMark() {
-        runMarkPlacement(load: importMarkImage)
+        runMarkPlacement { try importMarkImage() }
     }
 
     @objc func pasteMark() {
@@ -883,11 +883,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func marksStudio() { openMarksStudio(pasteboard: .general) }
 
-    func openMarksStudio(pasteboard: NSPasteboard) {
+    func openMarksStudio(pasteboard: NSPasteboard, selectImage: (() -> URL?)? = nil) {
         guard !modalInProgress, activeSaves == 0 else { return }
         cancelPageGesture()
         do {
-            if let (tab, mark, input) = try prepareStudioPlacement(pasteboard: pasteboard), active === tab {
+            if let (tab, mark, input) = try prepareStudioPlacement(pasteboard: pasteboard, selectImage: selectImage),
+               active === tab {
                 try armMarkPlacement(mark, in: tab, protecting: input.sources, saved: input.saved)
             }
         } catch {
@@ -895,7 +896,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    private func prepareStudioPlacement(pasteboard: NSPasteboard) throws -> (ReaderTab, PDFMark, MarkPlacementInput)? {
+    private func prepareStudioPlacement(pasteboard: NSPasteboard,
+                                        selectImage: (() -> URL?)?) throws -> (ReaderTab, PDFMark, MarkPlacementInput)? {
         modalInProgress = true
         defer { modalInProgress = false }
         let library = try markLibrary ?? MarkLibrary.local()
@@ -915,7 +917,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
         let input: MarkPlacementInput?
         switch alert.runModal() {
-        case .alertFirstButtonReturn: input = try importMarkImage()
+        case .alertFirstButtonReturn: input = try importMarkImage(selectImage: selectImage)
         case .alertThirdButtonReturn: input = try pasteMarkImage(from: pasteboard)
         case editResponse:
             let index = picker.indexOfSelectedItem - 1
@@ -1030,14 +1032,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                                   sources: [image.source] + (original.map { [$0.source] } ?? []), saved: saved)
     }
 
-    private func importMarkImage() throws -> MarkPlacementInput? {
-        let input = NSOpenPanel()
-        input.title = "Choose a Signature or Stamp Image"
-        input.allowedContentTypes = [.png, .jpeg]
-        guard input.runModal() == .OK, let imageURL = input.url else { return nil }
+    private func importMarkImage(selectImage: (() -> URL?)? = nil) throws -> MarkPlacementInput? {
+        let selected = selectImage ?? chooseMarkImage
+        guard let imageURL = selected() else { return nil }
         let image = try ImagePageSource(url: imageURL)
         return MarkPlacementInput(prepared: try image.decodedImage(), archived: nil, originalBytes: image.bytes,
                                   sources: [image.source], saved: nil)
+    }
+
+    private func chooseMarkImage() -> URL? {
+        let input = NSOpenPanel()
+        input.title = "Choose a Signature or Stamp Image"
+        input.allowedContentTypes = [.png, .jpeg]
+        return input.runModal() == .OK ? input.url : nil
     }
 
     private func saveMarkToLibrary(_ mark: PDFMark, adjustments: MarkImageAdjustments,

@@ -171,19 +171,7 @@ final class AboutPanel: NSObject {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
         scroll.reflectScrolledClipView(scroll.contentView)
         panel.displayIfNeeded()
-        guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-            throw SnapshotError.unavailable
-        }
-        content.cacheDisplay(in: content.bounds, to: bitmap)
-        guard let image = bitmap.cgImage,
-              let raster = CGContext(data: nil, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
-                                     bitsPerComponent: 8, bytesPerRow: bitmap.pixelsWide * 4,
-                                     space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw SnapshotError.unavailable
-        }
-        raster.draw(image, in: CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
-        return try ReaderRaster.ppm(raster)
+        return try ReaderRaster.ppm(view: content)
     }
 
     private enum SnapshotError: LocalizedError {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m12 - 2026-12-03
+
+- Add a native Marks Studio diagnostic for imported and pasted images, crop and deskew, stored default size, cancellation and saved-mark placement.
+
 ## 0.1.64-m11 - 2026-12-03
 
 - Add a native About window with project links, local license and notices, and a support QR code. Add the Fedora-compatible About rendering diagnostic.
