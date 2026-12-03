@@ -91,7 +91,10 @@ anchor recovery and immediate navigation with the original tolerances.
 `DPDF_SMOKE_PHYSICAL` checks mixed page units at 100%, Fit Page and Fit Width
 with rotated crops, malformed review metadata, an unavailable helper and an
 invalid page unit. Its restart scenarios compare physical stamp geometry and
-original page streams after export. Other Fedora reader smoke modes remain open.
+original page streams after export. A gated qpdf fixture verifies that the native
+reader stays interactive during mixed-unit preparation and restores its viewport,
+selected text and Find state when the new geometry arrives. It also checks that
+closing the tab cancels its helper. Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a
 private AppKit pasteboard. Missing files and unsaved review drafts leave the

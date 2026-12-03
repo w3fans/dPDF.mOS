@@ -2,7 +2,10 @@ import AppKit
 import PDFKit
 
 enum ReaderPhysicalSmoke {
-    static let options: Set<String> = ["DPDF_SMOKE_PHYSICAL", "DPDF_SMOKE_PHYSICAL_EXPORT", "DPDF_SMOKE_PLACEMENT_IMAGE"]
+    static let options: Set<String> = [
+        "DPDF_SMOKE_PHYSICAL", "DPDF_SMOKE_PHYSICAL_EXPORT", "DPDF_SMOKE_PLACEMENT_IMAGE",
+        "DPDF_SMOKE_PHYSICAL_GATE", "DPDF_SMOKE_PHYSICAL_READY", "DPDF_SMOKE_PHYSICAL_OTHER",
+    ]
 
     private enum Mode: String {
         case normal
@@ -12,13 +15,14 @@ enum ReaderPhysicalSmoke {
         case invalidUnit = "invalid-unit"
         case write = "recovery-write"
         case read = "recovery-read"
+        case background
     }
 
     private typealias Failure = ReaderUISmoke.Failure
 
     static func run(_ input: URL, mode rawMode: String, environment: [String: String]) throws {
         guard let mode = Mode(rawValue: rawMode) else {
-            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write or recovery-read.")
+            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write, recovery-read or background.")
         }
         let bytes = try Data(contentsOf: input)
         let workspace = Workspace()
@@ -56,6 +60,11 @@ enum ReaderPhysicalSmoke {
             tab = active
         }
         workspace.show()
+        if mode == .background {
+            try verifyBackgroundPreparation(tab, input: input, in: workspace, environment: environment)
+        } else {
+            try ReaderUISmoke.wait("mixed page preparation") { tab.presentationExecution == nil }
+        }
         let raw = try tab.opened.documentForAnnotationPreview()
         try ReaderUISmoke.require(raw.pageCount == 3 && tab.opened.snapshot == bytes,
                                   "Use the three-page mixed physical fixture.")
@@ -88,6 +97,78 @@ enum ReaderPhysicalSmoke {
             print("physical: page units, Fit Page, Fit Width and 100% passed")
         }
         try ReaderUISmoke.require(try Data(contentsOf: input) == bytes, "The physical diagnostic changed the source PDF.")
+    }
+
+    private static func verifyBackgroundPreparation(_ tab: ReaderTab, input: URL, in workspace: Workspace,
+                                                    environment: [String: String]) throws {
+        guard let gatePath = environment["DPDF_SMOKE_PHYSICAL_GATE"],
+              let readyPath = environment["DPDF_SMOKE_PHYSICAL_READY"],
+              let otherPath = environment["DPDF_SMOKE_PHYSICAL_OTHER"] else {
+            throw Failure(message: "The background fixture needs a helper gate, readiness marker and second PDF.")
+        }
+        let files = FileManager.default
+        let gate = URL(fileURLWithPath: gatePath)
+        let ready = URL(fileURLWithPath: readyPath)
+        defer { try? files.removeItem(at: gate) }
+        try ReaderUISmoke.wait("a first reader frame with the helper still gated") {
+            files.fileExists(atPath: readyPath) && tab.presentationExecution != nil && !tab.view.visiblePages.isEmpty
+        }
+        try ReaderUISmoke.require(tab.opened.presentationUnits.isEmpty, "The fixture missed provisional reader geometry.")
+        do {
+            try workspace.armMarkPlacement(fixtureMark(environment), in: tab, protecting: [])
+            throw Failure(message: "Mark placement used unverified page geometry.")
+        } catch PDFMarkError.preparingPageUnits {}
+
+        tab.setLayout(.singlePage)
+        tab.setZoom(1.5)
+        workspace.showFind()
+        workspace.searchField.stringValue = "Physical"
+        workspace.submitFind()
+        try ReaderUISmoke.wait("search with the helper still gated") { !tab.search.searching && tab.search.matches.count == 3 }
+        tab.search.step(1)
+        guard let rawPage = tab.opened.document.page(at: 1), let selection = tab.search.matches[1].pages.first?.selection(
+            for: NSRange(location: 0, length: 8)) else { throw Failure(message: "Missing provisional text selection.") }
+        tab.view.setCurrentSelection(selection, animate: false)
+        let rawCrop = rawPage.bounds(for: .cropBox)
+        tab.view.placeViewport(on: rawPage, anchor: CGPoint(x: rawCrop.midX, y: rawCrop.midY))
+        let before = tab.readingPosition(on: 2)
+        try files.removeItem(at: gate)
+        try ReaderUISmoke.wait("background physical geometry and restored search") {
+            tab.presentationExecution == nil && !tab.search.searching && tab.search.matches.count == 3
+        }
+        let after = tab.readingPosition(on: 2)
+        try ReaderUISmoke.require(tab.opened.presentationUnits == [2, 0.5, 1]
+                                  && before.page == after.page && tab.pageNumber == 2
+                                  && abs(tab.zoomFactor - 1.5) < 0.001 && tab.search.index == 1
+                                  && tab.view.currentSelection?.string == selection.string,
+                                  "Physical reflow lost the page, zoom, selected text or active search match.")
+        guard let previous = before.anchor, let current = after.anchor else {
+            throw Failure(message: "Physical reflow lost its reading anchor.")
+        }
+        try ReaderUISmoke.require(abs(previous.y - current.y) < 0.02,
+                                  "Physical reflow changed the page-relative reading position.")
+
+        try files.removeItem(at: ready)
+        try Data().write(to: gate)
+        workspace.openFiles([input])
+        guard let background = workspace.active, background !== tab else {
+            throw Failure(message: "The second mixed-unit tab did not open.")
+        }
+        workspace.openFiles([URL(fileURLWithPath: otherPath)])
+        guard let other = workspace.active, other !== background else {
+            throw Failure(message: "The ordinary PDF did not open while the helper was gated.")
+        }
+        try ReaderUISmoke.wait("the background tab’s gated helper") { files.fileExists(atPath: readyPath) }
+        guard let pid = Int32(try String(contentsOf: ready, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw Failure(message: "The fixture did not report its helper process.")
+        }
+        workspace.close(background)
+        try ReaderUISmoke.wait("the closed tab’s helper to exit") { kill(pid, 0) != 0 }
+        try ReaderUISmoke.require(workspace.active === other && other.pageNumber == 1
+                                  && !workspace.tabs.contains(where: { $0 === background }),
+                                  "A closed tab’s preparation changed the active reader.")
+        workspace.select(tab)
+        print("physical: provisional reading, anchored reflow, restored search and closed-tab cancellation passed")
     }
 
     private static func verifyGeometry(_ tab: ReaderTab, in workspace: Workspace, size: CGSize,

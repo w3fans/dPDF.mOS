@@ -393,7 +393,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             do {
                 let opened = try OpenedPDF(url: url)
                 guard unlock(opened) else { continue }
-                try addTab(opened)
+                try addTab(opened, prepareInBackground: true)
             } catch {
                 presentError("Could not open \(url.lastPathComponent)", error: error)
             }
@@ -403,11 +403,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     @discardableResult
     func addTab(_ opened: OpenedPDF, recoveryID: UUID = UUID(),
                 recoveredMarks: [(PlacedPDFMark, [PDFSource])] = [], recoveredReview: Data? = nil,
-                readingPosition: ReaderTab.ReadingPosition? = nil, selectOnOpen: Bool = true) throws -> ReaderTab {
+                readingPosition: ReaderTab.ReadingPosition? = nil, selectOnOpen: Bool = true,
+                prepareInBackground: Bool = false) throws -> ReaderTab {
         guard !opened.document.isLocked, opened.document.pageCount > 0 else {
             throw PDFError.invalidDocument
         }
-        let tab = ReaderTab(opened, recoveryID: recoveryID)
+        // Recovery restores drafts onto the final coordinate system before a tab becomes editable.
+        let deferPresentation = prepareInBackground && recoveredMarks.isEmpty && recoveredReview == nil
+        let tab = ReaderTab(opened, recoveryID: recoveryID, preparePresentation: !deferPresentation)
+        if deferPresentation { preparePresentation(for: tab) }
         if tab.view.displayMode != preferredLayout { tab.setLayout(preferredLayout) }
         tab.pendingReadingPosition = readingPosition
         if !recoveredMarks.isEmpty { try tab.restoreMarks(recoveredMarks) }
@@ -450,6 +454,37 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tabs.append(tab)
         if selectOnOpen { select(tab) } else { rebuildTabs() }
         return tab
+    }
+
+    private static let presentationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "si.idz.dpdf.macos.reader-presentation"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
+
+    private func preparePresentation(for tab: ReaderTab) {
+        let execution = PrintExecution()
+        guard let work = tab.opened.readerPresentationWork(execution: execution) else { return }
+        tab.presentationExecution = execution
+        Self.presentationQueue.addOperation { [weak self, weak tab] in
+            let presentation = work()
+            RunLoop.main.perform(inModes: [.default]) { [weak self, weak tab] in
+                guard let self, let tab, tab.presentationExecution === execution,
+                      tabs.contains(where: { $0 === tab }) else { return }
+                tab.presentationExecution = nil
+                if let presentation, tab.marks.isEmpty, !tab.hasReviewDraft {
+                    if active === tab { thumbnails.pdfView = nil }
+                    tab.installReaderPresentation(presentation)
+                    if active === tab {
+                        outline.reloadData()
+                        updateThumbnails()
+                    }
+                }
+                if active === tab { refreshControls() }
+            }
+        }
     }
 
     func show() {
@@ -499,6 +534,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
            !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
         if tab === active { cancelPageGesture() }
         draftRecovery?.discard(tab.recoveryID)
+        tab.presentationExecution?.cancelPreparation()
+        tab.presentationExecution = nil
         tab.search.cancel()
         tabs.remove(at: index)
         if active === tab {
@@ -936,7 +973,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let settings = input.saved?.cleanup ?? MarkImageAdjustments(image: original)
         let studio = MarkStudioPanel(image: original, settings: settings)
         let tab = active
-        let canPlace = tab?.opened.document.allowsCommenting == true
+        let canPlace = tab?.opened.document.allowsCommenting == true && tab?.presentationExecution == nil
         let mark = studio.runAsset(saved: input.saved, canPlace: canPlace, save: { mark, name, notes, settings in
             try library.save(mark, name: name, notes: notes, original: input.originalBytes.map { ($0, settings) })
         }, saveSize: { saved, width, height in
@@ -948,6 +985,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func armMarkPlacement(_ mark: PDFMark, in tab: ReaderTab, protecting sources: [PDFSource],
                           saved: SavedMark? = nil) throws {
+        guard tab.presentationExecution == nil else { throw PDFMarkError.preparingPageUnits }
         let source = try tab.opened.documentForAnnotationPreview()
         tab.view.armPageClick(isMark: true) { [weak self, weak tab] page, point in
             guard let self, let tab, active === tab else { return }
@@ -1085,7 +1123,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func runMarkPlacement(load: () throws -> MarkPlacementInput?) {
-        guard let active, !modalInProgress, activeSaves == 0 else { return }
+        guard let active, active.presentationExecution == nil, !modalInProgress, activeSaves == 0 else { return }
         modalInProgress = true
         defer { modalInProgress = false }
         let opened = active.opened
@@ -1351,7 +1389,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private func withReview(errorTitle: String = "Could not work with review",
                             allowNew: Bool = false,
                             _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
-        guard let tab = active, !modalInProgress, !draftEditingIsBusy, allowNew || tab.hasReview else { return }
+        guard let tab = active, tab.presentationExecution == nil,
+              !modalInProgress, !draftEditingIsBusy, allowNew || tab.hasReview else { return }
         cancelPageGesture()
         modalInProgress = true
         defer {
@@ -1433,9 +1472,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func confirmQuit() -> Bool {
-        guard tabs.contains(where: { !$0.marks.isEmpty || $0.hasReviewDraft }) else { return true }
-        guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
-        for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
+        if tabs.contains(where: { !$0.marks.isEmpty || $0.hasReviewDraft }) {
+            guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
+            for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
+        }
+        for tab in tabs { tab.presentationExecution?.cancelPreparation() }
         return true
     }
 
@@ -1846,7 +1887,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         guard !reviewSidebar.isHidden else { return }
         let review = active.flatMap { $0.hasReview || $0.reviewWasOpened ? try? $0.review.get() : nil }
         reviewSidebar.show(review, in: active?.recoveryID, canEdit: active?.opened.document.allowsCommenting == true,
-                           isBusy: draftEditingIsBusy)
+                           isBusy: draftEditingIsBusy || active?.presentationExecution != nil)
     }
 
     @objc private func viewDidChange(_ notification: Notification) {
@@ -1926,7 +1967,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshReaderStatus() {
         statusBar.isHidden = active == nil
-        let message = activeSaves > 0 ? "Working…" : navigationFeedback
+        let message = activeSaves > 0 ? "Working…" :
+            (active?.presentationExecution != nil ? "Preparing page sizes…" : navigationFeedback)
         messageStatus.stringValue = message ?? ""
         messageStatus.isHidden = message == nil
         messageStatus.toolTip = message
@@ -1956,14 +1998,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             menuItem.state = sidebarVisible ? .on : .off
             return active != nil
         case #selector(exportReviewCopy):
-            return !modalInProgress && activeSaves == 0 && active?.hasReview == true
+            return !modalInProgress && activeSaves == 0 && active?.hasReview == true && active?.presentationExecution == nil
         case #selector(reviewRevisions), #selector(goToReviewRemark):
-            return !modalInProgress && !draftEditingIsBusy && active?.hasReview == true
+            return !modalInProgress && !draftEditingIsBusy && active?.hasReview == true && active?.presentationExecution == nil
         case #selector(newReviewRevision), #selector(addReviewRemark), #selector(editReviewRemark):
             return !modalInProgress && !draftEditingIsBusy && active.map {
                 let document = $0.opened.document
                 return (menuItem.action != #selector(editReviewRemark) || $0.hasReview)
-                    && !document.isLocked && document.allowsCommenting
+                    && $0.presentationExecution == nil && !document.isLocked && document.allowsCommenting
             } == true
         case #selector(undoReviewEdit), #selector(redoReviewEdit):
             guard !modalInProgress, !draftEditingIsBusy, let tab = active, tab.reviewWasOpened,
@@ -1981,10 +2023,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
         case #selector(removeLastMark), #selector(editDraftMarks):
             return !modalInProgress && active?.marks.isEmpty == false
+        case #selector(placeMark), #selector(pasteMark), #selector(placeSavedMark):
+            return active != nil && active?.presentationExecution == nil && activeSaves == 0 && !modalInProgress
         case #selector(savePanel), #selector(sharePDF), #selector(revealSavedFile), #selector(copySavedFilePath),
              #selector(printDocument), #selector(quickPrintDocument),
-             #selector(editPages), #selector(placeMark),
-             #selector(pasteMark), #selector(placeSavedMark):
+             #selector(editPages):
             return active != nil && activeSaves == 0 && !modalInProgress
         default: return active != nil
         }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m24 - 2026-12-03
+
+- Display mixed-unit PDFs while page sizes are prepared in the background. Preserve the reading position, zoom, selected text and Find match when the physical layout is ready. Cancel preparation when its tab closes.
+
 ## 0.1.64-m23 - 2026-12-03
 
 - Refuse physical-size marks on pages with invalid PDF scale values. Verify Fit Page, Fit Width, 100% zoom, and recovered stamp geometry on mixed-unit PDFs.

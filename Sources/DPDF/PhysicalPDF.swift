@@ -4,8 +4,16 @@ import PDFKit
 // A presentation PDF has physical points on every page. All document writes
 // still use the original snapshot, with the original page coordinate system.
 enum PhysicalPDF {
-    static func prepare(_ bytes: Data, document: PDFDocument, tool: URL, password: String?) throws
+    static func hasMixedUnits(_ document: PDFDocument) -> Bool {
+        guard let source = document.documentRef, source.numberOfPages > 1 else { return false }
+        let first = unit(of: source.page(at: 1))
+        return (2...source.numberOfPages).contains { unit(of: source.page(at: $0)) != first }
+    }
+
+    static func prepare(_ bytes: Data, document: PDFDocument, tool: URL, password: String?,
+                        execution: PrintExecution? = nil) throws
         -> (PDFDocument, [CGFloat])? {
+        try execution?.checkPreparation()
         guard !document.isLocked, let original = document.documentRef else { return nil }
         let units = (0..<original.numberOfPages).map { unit(of: original.page(at: $0 + 1)) }
         guard let first = units.first, units.contains(where: { $0 != first }) else { return nil }
@@ -20,13 +28,14 @@ enum PhysicalPDF {
         let jsonBytes: Data
         try write(bytes, to: source)
         if document.isEncrypted {
-            jsonBytes = try ProtectedPDF.run(tool, arguments: inspect, password: password ?? "", outputLimit: jsonLimit)
+            jsonBytes = try ProtectedPDF.run(tool, arguments: inspect, password: password ?? "", outputLimit: jsonLimit,
+                                             execution: execution)
         } else {
             let structure = scratch.appendingPathComponent("structure.json")
             try write(Data(), to: structure)
             let handle = try FileHandle(forWritingTo: structure)
             defer { try? handle.close() }
-            try PageAssembly.run(tool, arguments: inspect, stdout: handle)
+            try PageAssembly.run(tool, arguments: inspect, stdout: handle, execution: execution)
             let size = try structure.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard (1...jsonLimit).contains(size) else { throw PageEditError.assemblyFailed }
             jsonBytes = try Data(contentsOf: structure)
@@ -44,6 +53,7 @@ enum PhysicalPDF {
         var editor = Editor(objects: qpdf[1], nextObject: maxObject + 1,
                             pageUnits: Dictionary(uniqueKeysWithValues: zip(references, units)))
         for index in units.indices where units[index] != 1 {
+            try execution?.checkPreparation()
             guard let page = original.page(at: index + 1) else { throw PageEditError.assemblyFailed }
             try editor.scalePage(references[index], page: page, unit: units[index])
         }
@@ -55,10 +65,11 @@ enum PhysicalPDF {
         let update = [source.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
                       "--object-streams=preserve", result.path]
         if document.isEncrypted {
-            _ = try ProtectedPDF.run(tool, arguments: update, password: password ?? "", outputLimit: 0)
+            _ = try ProtectedPDF.run(tool, arguments: update, password: password ?? "", outputLimit: 0, execution: execution)
         } else {
-            try PageAssembly.run(tool, arguments: update)
+            try PageAssembly.run(tool, arguments: update, execution: execution)
         }
+        try execution?.checkPreparation()
         guard let presentation = PDFDocument(data: try Data(contentsOf: result)),
               presentation.isEncrypted == document.isEncrypted else { throw PageEditError.assemblyFailed }
         if presentation.isLocked {

@@ -3,6 +3,8 @@ import Foundation
 import PDFKit
 
 final class OpenedPDF {
+    typealias ReaderPresentation = (document: PDFDocument, units: [CGFloat])
+
     static let unsupportedNativePasswordMessage =
         "The password is valid, but the macOS PDF reader cannot open this PDF with it."
 
@@ -89,8 +91,25 @@ final class OpenedPDF {
                                                       password: readerCopy?.password ?? password) else {
             return
         }
-        document = prepared.0
-        presentationUnits = prepared.1
+        installReaderPresentation(prepared)
+    }
+
+    func readerPresentationWork(execution: PrintExecution) -> (() -> ReaderPresentation?)? {
+        guard !attemptedPresentation, !document.isLocked, let tool = assemblyTool,
+              PhysicalPDF.hasMixedUnits(document) else { return nil }
+        attemptedPresentation = true
+        let bytes = readerCopy?.bytes ?? snapshot
+        let secret = readerCopy?.password ?? password
+        return {
+            guard (try? execution.checkPreparation()) != nil,
+                  let source = try? Self.unlockedDocument(from: bytes, password: secret) else { return nil }
+            return try? PhysicalPDF.prepare(bytes, document: source, tool: tool, password: secret, execution: execution)
+        }
+    }
+
+    func installReaderPresentation(_ presentation: ReaderPresentation) {
+        document = presentation.document
+        presentationUnits = presentation.units
     }
 
     private func unlockedSnapshot() throws -> PDFDocument {

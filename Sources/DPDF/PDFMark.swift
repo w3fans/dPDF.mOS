@@ -6,6 +6,7 @@ enum PDFMarkError: LocalizedError {
     case invalidClipboard
     case invalidPlacement
     case invalidPageUnit
+    case preparingPageUnits
     case outputUnavailable
     case draftsRequireExport
     case draftsTooLarge
@@ -16,6 +17,7 @@ enum PDFMarkError: LocalizedError {
         case .invalidClipboard: return "Copy a PNG, JPEG or TIFF image up to 64 MiB and 32 megapixels."
         case .invalidPlacement: return "Choose positive dimensions that fit on the page and opacity from 0 to 100 percent."
         case .invalidPageUnit: return "This page has an invalid PDF scale. dPDF cannot place a mark at a physical size."
+        case .preparingPageUnits: return "Wait for dPDF to finish preparing the page sizes before placing a mark."
         case .outputUnavailable: return "The marked PDF could not be saved with a printable image appearance."
         case .draftsRequireExport: return "Export the PDF drafts before printing or editing pages."
         case .draftsTooLarge: return "The draft image limit is 64 MiB per document. Export the current draft or use a smaller image."

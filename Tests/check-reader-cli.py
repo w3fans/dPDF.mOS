@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import re
 import runpy
+import shlex
 import shutil
 import struct
 import subprocess
@@ -390,14 +391,15 @@ def check_physical_reader(binary, write_pdf, qpdf):
         def qcheck(*args):
             return subprocess.check_output([qpdf, *args], timeout=20)
 
-        for mode in ("normal", "rotated-crop", "bad-review", "missing-helper", "invalid-unit", "recovery-write", "recovery-read"):
+        for mode in ("normal", "rotated-crop", "bad-review", "missing-helper", "invalid-unit",
+                     "recovery-write", "recovery-read", "background"):
             case = root / ("recovery" if mode.startswith("recovery-") else mode)
             case.mkdir(exist_ok=True)
             source = case / "mixed.pdf"
             review = "/dPDFReview (not-json)" if mode == "bad-review" else ""
             objects = [f"<< /Type /Catalog /Pages 2 0 R {review} >>".encode(),
                        b"<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>"]
-            content = b"20 20 40 20 re 0.5 g f\n"
+            content = b"20 20 40 20 re 0.5 g f BT /F1 14 Tf 40 260 Td (Physical reader) Tj ET\n"
             for index, unit in enumerate((2, .5, 1)):
                 width, height = 612 / unit, 792 / unit
                 if mode == "rotated-crop":
@@ -406,7 +408,8 @@ def check_physical_reader(binary, write_pdf, qpdf):
                     boxes = f"/MediaBox [0 0 {width} {height}]"
                 if mode == "invalid-unit" and index == 2:
                     unit = 75001
-                objects += [f"<< /Type /Page /Parent 2 0 R {boxes} /UserUnit {unit} /Resources << >> "
+                objects += [f"<< /Type /Page /Parent 2 0 R {boxes} /UserUnit {unit} "
+                            "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
                             f"/Contents {4+index*2} 0 R >>".encode(),
                             f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"endstream"]
             original = write_pdf(objects)
@@ -416,6 +419,26 @@ def check_physical_reader(binary, write_pdf, qpdf):
                            DPDF_SMOKE_PHYSICAL_EXPORT=str(output), DPDF_SMOKE_PLACEMENT_IMAGE=str(mark))
             if mode.startswith("recovery-"):
                 options["DPDF_SMOKE_RECOVERY"] = mode.removeprefix("recovery-")
+            if mode == "background":
+                gate, ready, helper, other = (case / name for name in ("gate", "ready", "qpdf", "ordinary.pdf"))
+                gate.touch()
+                other.write_bytes(write_pdf([objects[0], objects[1], *[
+                    item.replace(b"/UserUnit 2 ", b"/UserUnit 1 ").replace(b"/UserUnit 0.5 ", b"/UserUnit 1 ")
+                    for item in objects[2:]
+                ]]))
+                quote = lambda path: shlex.quote(str(path))
+                helper.write_text("\n".join((
+                    "#!/bin/sh",
+                    f"if [ -e {quote(gate)} ]; then",
+                    f"    echo \"$$\" > {quote(ready)}",
+                    f"    while [ -e {quote(gate)} ]; do /bin/sleep .05; done",
+                    "fi",
+                    f"exec {quote(qpdf)} \"$@\"",
+                    "",
+                )))
+                helper.chmod(0o700)
+                options.update(DPDF_QPDF_BINARY=str(helper), DPDF_SMOKE_PHYSICAL_GATE=str(gate),
+                               DPDF_SMOKE_PHYSICAL_READY=str(ready), DPDF_SMOKE_PHYSICAL_OTHER=str(other))
             result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True,
                                     env=options, timeout=35)
             assert result.returncode == 0, (mode, result.stdout, result.stderr)
@@ -423,6 +446,8 @@ def check_physical_reader(binary, write_pdf, qpdf):
                         "recovery-write": "custom-unit mark checkpoint committed",
                         "recovery-read": "custom-unit recovery retains a mark beyond raw coordinate bounds"}
             assert expected.get(mode, "page units, Fit Page, Fit Width and 100% passed") in result.stdout
+            if mode == "background":
+                assert "provisional reading, anchored reflow, restored search and closed-tab cancellation passed" in result.stdout
             assert source.read_bytes() == original
             if mode == "recovery-read":
                 qcheck("--check", output)

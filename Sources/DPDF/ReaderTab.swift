@@ -34,12 +34,18 @@ final class ReaderTab {
     let view = ReaderPageView()
     let search: DocumentSearch
     var savedCopy: URL?
-    private(set) lazy var review = Result {
-        let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
-                                         presentationUnits: opened.presentationUnits)
-        observeReview(review)
-        review.apply(review.state, to: view)
-        return review
+    private var cachedReview: Result<ReviewRevisions, Error>?
+    var review: Result<ReviewRevisions, Error> {
+        if let cachedReview { return cachedReview }
+        let result = Result {
+            let review = try ReviewRevisions(document: opened.document, newWorkspace: UUID(),
+                                             presentationUnits: opened.presentationUnits)
+            observeReview(review)
+            review.apply(review.state, to: view)
+            return review
+        }
+        cachedReview = result
+        return result
     }
     private(set) var reviewWasOpened = false
     private lazy var savedReviewStatus = ReviewRevisions.savedStatusSummary(in: opened.document)
@@ -63,6 +69,7 @@ final class ReaderTab {
     var recoveryAttempt = UUID()
     var checkpointState: DraftRecovery.CheckpointState?
     var didChangeDraft: (() -> Void)?
+    var presentationExecution: PrintExecution?
     private var markUndo: [[DraftMark]] = []
     private var markRedo: [[DraftMark]] = []
 
@@ -77,10 +84,11 @@ final class ReaderTab {
     func restoreReview(_ checkpoint: Data) throws {
         let restored = try ReviewRevisions.restoreCheckpoint(checkpoint, in: view, presentationUnits: opened.presentationUnits)
         observeReview(restored)
-        review = .success(restored)
+        cachedReview = .success(restored)
     }
 
     func addMark(_ mark: PDFMark, pageIndex: Int, sourcePage: PDFPage, protecting sources: [PDFSource]) throws {
+        guard presentationExecution == nil else { throw PDFMarkError.preparingPageUnits }
         let draft = try makeDraft(mark, pageIndex: pageIndex, sourcePage: sourcePage, protecting: sources)
         try commitMarks(marks + [draft])
     }
@@ -192,8 +200,8 @@ final class ReaderTab {
         return opened.document.index(for: page) + 1
     }
 
-    init(_ opened: OpenedPDF, recoveryID: UUID = UUID()) {
-        opened.prepareReaderPresentation()
+    init(_ opened: OpenedPDF, recoveryID: UUID = UUID(), preparePresentation: Bool = true) {
+        if preparePresentation { opened.prepareReaderPresentation() }
         self.opened = opened
         self.recoveryID = recoveryID
         self.search = DocumentSearch(document: opened.document)
@@ -209,6 +217,41 @@ final class ReaderTab {
         view.didRequestZoom = { [weak self] factor, point in
             guard let self else { return }
             self.setZoom(self.zoomFactor * factor, at: point)
+        }
+    }
+
+    func installReaderPresentation(_ presentation: OpenedPDF.ReaderPresentation) {
+        let position = pendingReadingPosition ?? readingPosition(on: pageNumber)
+        let oldReview = reviewWasOpened ? try? review.get().state : nil
+        let selectedRanges = view.currentSelection.map { selection in
+            selection.pages.map { page in
+                (opened.document.index(for: page), (0..<selection.numberOfTextRanges(on: page)).map {
+                    selection.range(at: $0, on: page)
+                })
+            }
+        } ?? []
+        view.cancelViewportAnchors()
+        opened.installReaderPresentation(presentation)
+        uniformUnit = nil
+        displayRotation = 0
+        cachedReview = nil
+        reviewWasOpened = false
+        highlightedQueryFirst = nil
+        highlightedIndex = nil
+        highlightedMatches = []
+        view.document = opened.document
+        view.documentView?.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
+        if let oldReview, let updated = try? review.get() { updated.apply(oldReview, to: view) }
+        search.replaceDocument(opened.document)
+        pendingReadingPosition = position
+        if view.window != nil { restorePendingReadingPosition() }
+        let selections = selectedRanges.flatMap { index, ranges -> [PDFSelection] in
+            guard let page = opened.document.page(at: index) else { return [] }
+            return ranges.compactMap { page.selection(for: $0) }
+        }
+        if let selection = selections.first {
+            selection.add(Array(selections.dropFirst()))
+            view.setCurrentSelection(selection, animate: false)
         }
     }
 
