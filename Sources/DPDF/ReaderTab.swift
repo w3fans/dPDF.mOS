@@ -392,11 +392,8 @@ final class ReaderTab {
         let width = sizes.reduce(0) { $0 + $1.width }
         let height = sizes.map(\.height).max() ?? 0
         guard width > 0, height > 0 else { return }
-        let widthScale = (viewport.width - 24) / width
-        let heightScale = (viewport.height - 22) / height
-        let factor = zoomMode == .width ? widthScale : min(widthScale, heightScale)
         updateZoomLimits(for: zoomUnit)
-        view.scale(to: factor)
+        view.scaleToFit(pageSize: CGSize(width: width, height: height), fitHeight: zoomMode == .page)
     }
 
     func reveal(_ selection: PDFSelection) {
@@ -747,6 +744,26 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         let candidate = min(maxScaleFactor, max(minScaleFactor, factor))
         guard candidate.isFinite, abs(scaleFactor - candidate) > 0.0001 else { return }
         preservingViewport(at: location) { scaleFactor = candidate }
+    }
+
+    func scaleToFit(pageSize: CGSize, fitHeight: Bool) {
+        func fittedScale() -> CGFloat {
+            let viewport = readingViewport
+            let width = (viewport.width - 24) / pageSize.width
+            let height = (viewport.height - 22) / pageSize.height
+            return min(maxScaleFactor, max(minScaleFactor, fitHeight ? min(width, height) : width))
+        }
+        layoutSubtreeIfNeeded()
+        let initial = fittedScale()
+        guard initial.isFinite, abs(scaleFactor - initial) > 0.0001 else { return }
+        preservingViewport {
+            scaleFactor = initial
+            // Legacy scrollers can change the clipped viewport as this scale takes effect.
+            documentView?.enclosingScrollView?.tile()
+            layoutSubtreeIfNeeded()
+            let updated = fittedScale()
+            if updated.isFinite, abs(scaleFactor - updated) > 0.0001 { scaleFactor = updated }
+        }
     }
 
     func preservingViewport(on preferredPage: PDFPage? = nil, at location: NSPoint? = nil,

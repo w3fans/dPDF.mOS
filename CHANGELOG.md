@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m27 - 2026-12-03
+
+- Recalculate page fit when legacy scrollbars change the clipped viewport. Check both scrollbar styles when opening and recovering mixed-unit PDFs.
+
 ## 0.1.64-m26 - 2026-12-03
 
 - Cancel pending signature, stamp and review exports without publishing a partial copy. Keep the saved draft available for retry when cancelling from the File menu or staying in the app after Quit.

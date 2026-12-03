@@ -189,6 +189,18 @@ enum ReaderPhysicalSmoke {
             }
         }
         tab.setLayout(.singlePage)
+        guard let scroll = tab.view.documentView?.enclosingScrollView else {
+            throw Failure(message: "The physical reader scroll view is missing.")
+        }
+        for style in [NSScroller.Style.overlay, .legacy] {
+            scroll.scrollerStyle = style
+            scroll.tile()
+            workspace.window.displayIfNeeded()
+            try verifyFitModes(tab, in: workspace, style: style)
+        }
+    }
+
+    private static func verifyFitModes(_ tab: ReaderTab, in workspace: Workspace, style: NSScroller.Style) throws {
         for pageNumber in [1, 3] {
             tab.go(to: pageNumber)
             guard let page = tab.opened.document.page(at: pageNumber - 1) else {
@@ -201,8 +213,9 @@ enum ReaderPhysicalSmoke {
                                       && tab.pageNumber == pageNumber, "Fit Page cropped or changed the requested page.")
             workspace.fitWidth()
             let width = tab.view.convert(page.bounds(for: .cropBox), from: page).width
-            try ReaderUISmoke.require(abs(width - (tab.view.readingViewport.width - 24)) < 1
-                                      && tab.pageNumber == pageNumber, "Fit Width lost the page or used the wrong crop width.")
+            let target = tab.view.readingViewport.width - 24
+            try ReaderUISmoke.require(abs(width - target) < 1 && tab.pageNumber == pageNumber,
+                                      "Fit Width on page \(pageNumber) with scrollbar style \(style.rawValue) measured \(width) points for \(target), current page \(tab.pageNumber).")
         }
     }
 
