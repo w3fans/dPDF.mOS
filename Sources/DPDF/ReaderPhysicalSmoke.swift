@@ -17,13 +17,14 @@ enum ReaderPhysicalSmoke {
         case read = "recovery-read"
         case cancelRecovery = "recovery-cancel"
         case background
+        case retry
     }
 
     private typealias Failure = ReaderUISmoke.Failure
 
     static func run(_ input: URL, mode rawMode: String, environment: [String: String]) throws {
         guard let mode = Mode(rawValue: rawMode) else {
-            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write, recovery-read, recovery-cancel or background.")
+            throw Failure(message: "Choose normal, rotated-crop, bad-review, missing-helper, invalid-unit, recovery-write, recovery-read, recovery-cancel, background or retry.")
         }
         let bytes = try Data(contentsOf: input)
         if mode == .cancelRecovery {
@@ -68,8 +69,8 @@ enum ReaderPhysicalSmoke {
             tab = active
         }
         workspace.show()
-        if mode == .background {
-            try verifyBackgroundPreparation(tab, input: input, in: workspace, environment: environment)
+        if mode == .background || mode == .retry {
+            try verifyBackgroundPreparation(tab, input: input, in: workspace, environment: environment, retry: mode == .retry)
         } else {
             try ReaderUISmoke.wait("mixed page preparation") { tab.presentationExecution == nil }
         }
@@ -173,7 +174,7 @@ enum ReaderPhysicalSmoke {
     }
 
     private static func verifyBackgroundPreparation(_ tab: ReaderTab, input: URL, in workspace: Workspace,
-                                                    environment: [String: String]) throws {
+                                                    environment: [String: String], retry: Bool) throws {
         guard let gatePath = environment["DPDF_SMOKE_PHYSICAL_GATE"],
               let readyPath = environment["DPDF_SMOKE_PHYSICAL_READY"],
               let otherPath = environment["DPDF_SMOKE_PHYSICAL_OTHER"] else {
@@ -205,7 +206,17 @@ enum ReaderPhysicalSmoke {
         let rawCrop = rawPage.bounds(for: .cropBox)
         tab.view.placeViewport(on: rawPage, anchor: CGPoint(x: rawCrop.midX, y: rawCrop.midY))
         let before = tab.readingPosition(on: 2)
-        try files.removeItem(at: gate)
+        if retry {
+            guard let oldPID = Int32(try String(contentsOf: ready, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)),
+                  oldPID > 1, kill(oldPID, 0) == 0 else { throw Failure(message: "The original geometry helper did not stall.") }
+            let item = NSMenuItem(title: "Retry Page Size Preparation", action: #selector(Workspace.retryPageSizes), keyEquivalent: "")
+            try ReaderUISmoke.require(workspace.validateMenuItem(item), "The pending geometry could not be retried.")
+            workspace.retryPageSizes()
+            try ReaderUISmoke.wait("the replaced geometry helper to exit") { kill(oldPID, 0) != 0 }
+            try files.removeItem(at: gate)
+        } else {
+            try files.removeItem(at: gate)
+        }
         try ReaderUISmoke.wait("background physical geometry and restored search") {
             tab.presentationExecution == nil && !tab.search.searching && tab.search.matches.count == 3
         }
@@ -235,13 +246,23 @@ enum ReaderPhysicalSmoke {
         guard let pid = Int32(try String(contentsOf: ready, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) else {
             throw Failure(message: "The fixture did not report its helper process.")
         }
-        workspace.close(background)
-        try ReaderUISmoke.wait("the closed tab’s helper to exit") { kill(pid, 0) != 0 }
-        try ReaderUISmoke.require(workspace.active === other && other.pageNumber == 1
-                                  && !workspace.tabs.contains(where: { $0 === background }),
-                                  "A closed tab’s preparation changed the active reader.")
+        if retry {
+            var reply: Bool?
+            try ReaderUISmoke.require(workspace.requestQuit { reply = $0 } == .terminateLater,
+                                      "Quit did not wait for the background geometry helper.")
+            try ReaderUISmoke.wait("the geometry helper to exit before Quit") { kill(pid, 0) != 0 && reply != nil }
+            try ReaderUISmoke.require(reply == true && workspace.active === other && background.opened.presentationUnits.isEmpty,
+                                      "Quit applied an abandoned layout or changed the active reader.")
+            print("physical: retry replaced a stalled geometry helper and Quit waited for cancellation")
+        } else {
+            workspace.close(background)
+            try ReaderUISmoke.wait("the closed tab’s helper to exit") { kill(pid, 0) != 0 }
+            try ReaderUISmoke.require(workspace.active === other && other.pageNumber == 1
+                                      && !workspace.tabs.contains(where: { $0 === background }),
+                                      "A closed tab’s preparation changed the active reader.")
+            print("physical: provisional reading, anchored reflow, restored search and closed-tab cancellation passed")
+        }
         workspace.select(tab)
-        print("physical: provisional reading, anchored reflow, restored search and closed-tab cancellation passed")
     }
 
     private static func verifyGeometry(_ tab: ReaderTab, in workspace: Workspace, size: CGSize,

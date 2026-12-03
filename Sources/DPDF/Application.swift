@@ -133,6 +133,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         add("Fit Width", to: view, action: #selector(Workspace.fitWidth), key: "0", target: workspace)
         add("Fit Page", to: view, action: #selector(Workspace.fitPage), target: workspace)
+        add("Retry Page Size Preparation", to: view, action: #selector(Workspace.retryPageSizes), target: workspace)
         add("Actual Size", to: view, action: #selector(Workspace.actualSize), key: "1", target: workspace)
         add("Zoom In", to: view, action: #selector(Workspace.zoomIn), key: "=", target: workspace)
         add("Zoom Out", to: view, action: #selector(Workspace.zoomOut), key: "-", target: workspace)

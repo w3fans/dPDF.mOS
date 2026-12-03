@@ -396,7 +396,7 @@ def check_physical_reader(binary, write_pdf, qpdf, make_pdf):
 
         checkpoint = None
         for mode in ("normal", "rotated-crop", "bad-review", "missing-helper", "invalid-unit",
-                     "recovery-write", "recovery-cancel", "recovery-read", "background"):
+                     "recovery-write", "recovery-cancel", "recovery-read", "background", "retry"):
             case = root / ("recovery" if mode.startswith("recovery-") else mode)
             case.mkdir(exist_ok=True)
             source = case / "mixed.pdf"
@@ -423,22 +423,23 @@ def check_physical_reader(binary, write_pdf, qpdf, make_pdf):
                            DPDF_SMOKE_PHYSICAL_EXPORT=str(output), DPDF_SMOKE_PLACEMENT_IMAGE=str(mark))
             if mode.startswith("recovery-"):
                 options["DPDF_SMOKE_RECOVERY"] = mode.removeprefix("recovery-")
-            if mode in ("background", "recovery-cancel"):
+            if mode in ("background", "retry", "recovery-cancel"):
                 gate, ready, helper, other = (case / name for name in ("gate", "ready", "qpdf", "ordinary.pdf"))
-                if mode == "background":
+                if mode in ("background", "retry"):
                     gate.touch()
                 other.write_bytes(make_pdf(50))
-                quote = lambda path: shlex.quote(str(path))
-                helper.write_text("\n".join((
-                    "#!/bin/sh",
-                    f"if [ -e {quote(gate)} ]; then",
-                    f"    echo \"$$\" > {quote(ready.with_suffix('.tmp'))}",
-                    f"    /bin/mv {quote(ready.with_suffix('.tmp'))} {quote(ready)}",
-                    f"    while [ -e {quote(gate)} ]; do /bin/sleep .05; done",
-                    "fi",
-                    f"exec {quote(qpdf)} \"$@\"",
-                    "",
-                )))
+                driver = case / "helper.py"
+                driver.write_text(
+                    "import os, sys, time\nfrom pathlib import Path\n"
+                    f"gate, ready = Path({str(gate)!r}), Path({str(ready)!r})\n"
+                    f"if gate.is_file() and (not {mode == 'retry'!r} or not ready.exists()):\n"
+                    "    written = ready.with_suffix('.tmp')\n"
+                    "    written.write_text(str(os.getpid()))\n"
+                    "    written.replace(ready)\n"
+                    "    while gate.is_file(): time.sleep(.025)\n"
+                    f"os.execv({str(qpdf)!r}, [{str(qpdf)!r}, *sys.argv[1:]])\n"
+                )
+                helper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} \"$@\"\n")
                 helper.chmod(0o700)
                 options.update(DPDF_QPDF_BINARY=str(helper), DPDF_SMOKE_PHYSICAL_GATE=str(gate),
                                DPDF_SMOKE_PHYSICAL_READY=str(ready), DPDF_SMOKE_PHYSICAL_OTHER=str(other))
@@ -452,6 +453,8 @@ def check_physical_reader(binary, write_pdf, qpdf, make_pdf):
             assert expected.get(mode, "page units, Fit Page, Fit Width and 100% passed") in result.stdout
             if mode == "background":
                 assert "provisional reading, anchored reflow, restored search and closed-tab cancellation passed" in result.stdout
+            if mode == "retry":
+                assert "retry replaced a stalled geometry helper and Quit waited for cancellation" in result.stdout
             assert source.read_bytes() == original
             archives = list((case / "data" / "recovery").glob("*.draft"))
             if mode == "recovery-write":

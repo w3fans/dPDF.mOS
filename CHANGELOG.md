@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m31 - 2026-12-03
+
+- Retry stalled or failed mixed-unit page preparation from the View menu. Cancel older work and wait for pending page-size helpers to exit on Quit.
+
 ## 0.1.64-m30 - 2026-12-03
 
 - Prepare mixed-unit draft geometry in the background. Cancel recovery from the File menu or wait for its helper to exit on Quit. A cancelled recovery leaves the checkpoint available for retry.

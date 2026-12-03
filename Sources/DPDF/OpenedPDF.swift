@@ -35,6 +35,8 @@ final class OpenedPDF {
     private(set) var document: PDFDocument
     private(set) var presentationUnits: [CGFloat] = []
     private var attemptedPresentation = false
+    private lazy var mixedPageUnits = PhysicalPDF.hasMixedUnits(document)
+    var needsReaderPresentation: Bool { !document.isLocked && presentationUnits.isEmpty && mixedPageUnits }
     let snapshot: Data
     let source: PDFSource
     private var password: String?
@@ -94,9 +96,8 @@ final class OpenedPDF {
         installReaderPresentation(prepared)
     }
 
-    func readerPresentationWork(execution: PrintExecution) -> (() -> ReaderPresentation?)? {
-        guard !attemptedPresentation, !document.isLocked, let tool = assemblyTool,
-              PhysicalPDF.hasMixedUnits(document) else { return nil }
+    func readerPresentationWork(execution: PrintExecution, retry: Bool = false) -> (() -> ReaderPresentation?)? {
+        guard !attemptedPresentation || retry, needsReaderPresentation, let tool = assemblyTool else { return nil }
         attemptedPresentation = true
         let bytes = readerCopy?.bytes ?? snapshot
         let secret = readerCopy?.password ?? password

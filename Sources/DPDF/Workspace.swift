@@ -107,6 +107,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
     private var recoveryExecution: PrintExecution?
+    private var presentationJobs: [ObjectIdentifier: PrintExecution] = [:]
     private weak var printOwner: ReaderTab?
     private var discoveringPrinters = false
     private var recentPrinter: RecentPrinter { RecentPrinter(defaults: preferences ?? .standard) }
@@ -475,17 +476,25 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         return queue
     }()
 
-    private func preparePresentation(for tab: ReaderTab) {
+    private func preparePresentation(for tab: ReaderTab, retry: Bool = false) {
         let execution = PrintExecution()
-        guard let work = tab.opened.readerPresentationWork(execution: execution) else { return }
+        guard let work = tab.opened.readerPresentationWork(execution: execution, retry: retry) else { return }
+        tab.presentationExecution?.cancelPreparation()
         tab.presentationExecution = execution
+        let id = ObjectIdentifier(execution)
+        presentationJobs[id] = execution
         Self.presentationQueue.addOperation { [weak self, weak tab] in
             let presentation = work()
-            RunLoop.main.perform(inModes: [.default]) { [weak self, weak tab] in
-                guard let self, let tab, tab.presentationExecution === execution,
+            let runLoop = CFRunLoopGetMain()
+            let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+            CFRunLoopPerformBlock(runLoop, modes) { [weak self, weak tab] in
+                guard let self else { return }
+                self.presentationJobs.removeValue(forKey: id)
+                defer { self.finishHelperQuit() }
+                guard let tab, tab.presentationExecution === execution,
                       tabs.contains(where: { $0 === tab }) else { return }
                 tab.presentationExecution = nil
-                if let presentation, tab.marks.isEmpty, !tab.hasReviewDraft {
+                if let presentation, !execution.wasCancelled, tab.marks.isEmpty, !tab.hasReviewDraft {
                     if active === tab { thumbnails.pdfView = nil }
                     tab.installReaderPresentation(presentation)
                     if active === tab {
@@ -495,7 +504,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
                 if active === tab { refreshControls() }
             }
+            CFRunLoopWakeUp(runLoop)
         }
+    }
+
+    @objc func retryPageSizes() {
+        guard let tab = active, canRetryPageSizes(in: tab) else { return }
+        cancelPageGesture()
+        preparePresentation(for: tab, retry: true)
+        refreshReaderStatus()
+    }
+
+    private func canRetryPageSizes(in tab: ReaderTab) -> Bool {
+        !modalInProgress && helperQuitReply == nil && activeSaves == 0 &&
+            tab.marks.isEmpty && !tab.hasReviewDraft && tab.opened.needsReaderPresentation && tab.opened.assemblyTool != nil
     }
 
     func show() {
@@ -1531,7 +1553,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
-        guard printExecution != nil || recoveryExecution != nil || !copyExports.isEmpty else {
+        guard printExecution != nil || recoveryExecution != nil || !copyExports.isEmpty || !presentationJobs.isEmpty else {
             return confirmQuit() ? .terminateNow : .terminateCancel
         }
         if helperQuitReply == nil {
@@ -1539,12 +1561,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             printExecution?.cancelPreparation()
             recoveryExecution?.cancelPreparation()
             for job in copyExports.values { job.execution.cancelPreparation() }
+            for job in presentationJobs.values { job.cancelPreparation() }
         }
         return .terminateLater
     }
 
     private func finishHelperQuit() {
-        guard printExecution == nil, recoveryExecution == nil, copyExports.isEmpty, let reply = helperQuitReply else { return }
+        guard printExecution == nil, recoveryExecution == nil, copyExports.isEmpty, presentationJobs.isEmpty,
+              let reply = helperQuitReply else { return }
         helperQuitReply = nil
         reply(confirmQuit())
     }
@@ -1554,7 +1578,6 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
             for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
         }
-        for tab in tabs { tab.presentationExecution?.cancelPreparation() }
         return true
     }
 
@@ -2119,9 +2142,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshReaderStatus() {
         statusBar.isHidden = active == nil
-        let message = activeSaves > 0 ? (discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…") :
-            (recoveryExecution != nil ? "Recovering PDF draft…" :
-                (active?.presentationExecution != nil ? "Preparing page sizes…" : navigationFeedback))
+        let message: String?
+        if activeSaves > 0 { message = discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…" }
+        else if recoveryExecution != nil { message = "Recovering PDF draft…" }
+        else if active?.presentationExecution != nil { message = "Preparing page sizes…" }
+        else if let navigationFeedback { message = navigationFeedback }
+        else { message = active?.opened.needsReaderPresentation == true ? "Page sizes unavailable" : nil }
         messageStatus.stringValue = message ?? ""
         messageStatus.isHidden = message == nil
         messageStatus.toolTip = message
@@ -2150,6 +2176,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(toggleSidebar):
             menuItem.state = sidebarVisible ? .on : .off
             return active != nil
+        case #selector(retryPageSizes):
+            return active.map(canRetryPageSizes(in:)) == true
         case #selector(exportReviewCopy):
             return !modalInProgress && activeSaves == 0 && active?.hasReview == true && active?.presentationExecution == nil
         case #selector(reviewRevisions), #selector(goToReviewRemark):

@@ -96,7 +96,9 @@ legacy and overlay scrollbars, including after draft recovery. Page fit uses
 the clipped viewport after AppKit lays out legacy scrollbars. A gated qpdf fixture verifies that the native
 reader stays interactive during mixed-unit preparation and restores its viewport,
 selected text and Find state when the new geometry arrives. It also checks that
-closing the tab cancels its helper. Recovery prepares mixed page units before
+closing the tab cancels its helper. View → Retry Page Size Preparation replaces
+a stalled helper without accepting its result. Quit waits for cancelled
+page-size preparation before exiting. Recovery prepares mixed page units before
 opening the restored draft, while another PDF remains readable. File → Cancel
 Draft Recovery and Quit reap the helper and preserve the original checkpoint.
 The page export diagnostic gates the qpdf
