@@ -82,7 +82,9 @@ keyboard wrap, tab-local search and numeric fields, and closure and reopening.
 `DPDF_SMOKE_TAB_SNAPSHOT` captures the selected overflow tab. With
 `DPDF_SMOKE_VIEWPORT`, the window checks page-relative reading position during
 zoom, toggling Find and the sidebar, and resizing across three layouts, two
-zoom modes, and two rotations. The viewport applies one follow-up correction
+zoom modes, and two rotations with both native scrollbar styles. When the
+viewport center falls in a margin or gap, the nearest page edge keeps its
+relative viewport position, subject to the scroll bounds. The viewport applies one follow-up correction
 after a deferred PDFKit layout and drops obsolete corrections on navigation
 or input. A native regression displaces the clip view after zoom and checks
 anchor recovery and immediate navigation with the original tolerances.

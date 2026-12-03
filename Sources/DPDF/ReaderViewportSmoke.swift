@@ -92,33 +92,13 @@ extension ReaderUISmoke {
         try require(document.pageCount >= 38, "Use a sample PDF with at least 38 pages for the viewport diagnostic.")
         let window = workspace.window
         let size = window.contentView?.bounds.size ?? window.frame.size
-        for layout: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp] {
-            for mode: ZoomMode in [.fixed, .width] {
-                for rotation in [0, 90] {
-                    tab.setLayout(layout)
-                    tab.go(to: 7)
-                    for _ in 0..<4 where tab.readingPosition(on: 7).rotation != rotation { workspace.rotate() }
-                    try require(tab.readingPosition(on: 7).rotation == rotation, "The reader did not apply the requested rotation.")
-                    if mode == .fixed { tab.setZoom(2) } else { workspace.fitWidth() }
-                    settle(workspace)
-                    guard let page = document.page(at: 6) else { throw Failure(message: "The reading fixture lost page 7.") }
-                    let crop = page.bounds(for: .cropBox)
-                    view.placeViewport(on: page, anchor: CGPoint(x: crop.minX + crop.width * 0.6,
-                                                                 y: crop.minY + crop.height * 0.56))
-                    try verifyAnchor(in: workspace, tab: tab, change: "zoom in") { workspace.zoomIn() }
-                    try verifyAnchor(in: workspace, tab: tab, change: "zoom out") { workspace.zoomOut() }
-                    if mode == .width { workspace.fitWidth(); settle(workspace) }
-                    try verifyAnchor(in: workspace, tab: tab, change: "sidebar close") { workspace.toggleSidebar() }
-                    try verifyAnchor(in: workspace, tab: tab, change: "Find open") { workspace.showFind() }
-                    try verifyAnchor(in: workspace, tab: tab, change: "window resize") {
-                        window.setContentSize(NSSize(width: size.width + 140, height: max(window.contentMinSize.height, size.height - 70)))
-                    }
-                    try verifyAnchor(in: workspace, tab: tab, change: "window restore") { window.setContentSize(size) }
-                    try verifyAnchor(in: workspace, tab: tab, change: "sidebar open") { workspace.toggleSidebar() }
-                    try verifyAnchor(in: workspace, tab: tab, change: "Find close") { workspace.hideFind() }
-                    print("viewport: layout=\(layout.rawValue) zoom=\(mode) rotation=\(rotation) retained the reading point")
-                }
-            }
+        settle(workspace)
+        guard let scroll = view.documentView?.enclosingScrollView else { throw Failure(message: "Missing reader scroll view.") }
+        for style in [NSScroller.Style.overlay, .legacy] {
+            scroll.scrollerStyle = style
+            scroll.tile()
+            settle(workspace)
+            try verifyViewportLayouts(tab: tab, workspace: workspace, windowSize: size)
         }
         let oldZoom = tab.zoomFactor
         try require(!workspace.zoomField.visibleRect.isEmpty, "The numeric zoom field is clipped.")
@@ -150,25 +130,75 @@ extension ReaderUISmoke {
         print("viewport: complete")
     }
 
+    private static func verifyViewportLayouts(tab: ReaderTab, workspace: Workspace, windowSize size: CGSize) throws {
+        let view = tab.view
+        let window = workspace.window
+        let document = tab.opened.document
+        for layout: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp] {
+            for mode: ZoomMode in [.fixed, .width] {
+                for rotation in [0, 90] {
+                    tab.setLayout(layout)
+                    tab.go(to: 7)
+                    for _ in 0..<4 where tab.readingPosition(on: 7).rotation != rotation { workspace.rotate() }
+                    try require(tab.readingPosition(on: 7).rotation == rotation, "The reader did not apply the requested rotation.")
+                    if mode == .fixed { tab.setZoom(2) } else { workspace.fitWidth() }
+                    settle(workspace)
+                    guard let page = document.page(at: 6) else { throw Failure(message: "The reading fixture lost page 7.") }
+                    let crop = page.bounds(for: .cropBox)
+                    view.placeViewport(on: page, anchor: CGPoint(x: crop.minX + crop.width * 0.6,
+                                                                 y: crop.minY + crop.height * 0.56))
+                    if layout == .twoUp && mode == .fixed {
+                        let frame = view.convert(crop, from: page).standardized
+                        let gap = CGPoint(x: frame.maxX + 3, y: frame.midY)
+                        view.placeViewport(on: page, anchor: view.convert(gap, to: page))
+                    }
+                    settle(workspace)
+                    try verifyAnchor(in: workspace, tab: tab, change: "zoom in") { workspace.zoomIn() }
+                    try verifyAnchor(in: workspace, tab: tab, change: "zoom out") { workspace.zoomOut() }
+                    if mode == .width { workspace.fitWidth(); settle(workspace) }
+                    try verifyAnchor(in: workspace, tab: tab, change: "sidebar close") { workspace.toggleSidebar() }
+                    try verifyAnchor(in: workspace, tab: tab, change: "Find open") { workspace.showFind() }
+                    try verifyAnchor(in: workspace, tab: tab, change: "window resize") {
+                        window.setContentSize(NSSize(width: size.width + 140, height: max(window.contentMinSize.height, size.height - 70)))
+                    }
+                    try verifyAnchor(in: workspace, tab: tab, change: "window restore") { window.setContentSize(size) }
+                    try verifyAnchor(in: workspace, tab: tab, change: "sidebar open") { workspace.toggleSidebar() }
+                    try verifyAnchor(in: workspace, tab: tab, change: "Find close") { workspace.hideFind() }
+                    print("viewport: layout=\(layout.rawValue) zoom=\(mode) rotation=\(rotation) retained the reading point")
+                }
+            }
+        }
+    }
+
     private static func verifyAnchor(in workspace: Workspace, tab: ReaderTab, change: String, perform: () -> Void) throws {
         let view = tab.view
         guard let page = view.page(for: view.viewportCenter, nearest: true) ?? view.currentPage else {
             throw Failure(message: "No page at the viewport during \(change).")
         }
-        let anchor = view.convert(view.viewportCenter, to: page)
+        let before = view.readingViewport
+        let crop = page.bounds(for: view.displayBox)
+        let center = view.convert(view.viewportCenter, to: page)
+        let anchor = CGPoint(x: min(max(center.x, crop.minX), crop.maxX),
+                             y: min(max(center.y, crop.minY), crop.maxY))
+        let edge = view.convert(anchor, from: page)
+        let relative = CGPoint(x: min(max((edge.x - before.minX) / before.width, 0), 1),
+                               y: min(max((edge.y - before.minY) / before.height, 0), 1))
         perform()
         settle(workspace)
         guard let clip = view.documentView?.enclosingScrollView?.contentView else {
             throw Failure(message: "Missing scroll viewport after \(change).")
         }
         let current = clip.convert(view.convert(anchor, from: page), from: view)
-        let target = clip.convert(view.viewportCenter, from: view)
+        let after = view.readingViewport
+        let target = clip.convert(CGPoint(x: after.minX + after.width * relative.x,
+                                          y: after.minY + after.height * relative.y), from: view)
         var proposed = clip.bounds
         proposed.origin.x += current.x - target.x
         proposed.origin.y += current.y - target.y
         let expected = clip.constrainBoundsRect(proposed).origin
         let error = hypot(expected.x - clip.bounds.minX, expected.y - clip.bounds.minY)
-        try require(error <= 3, "The reading point moved \(Int(error.rounded())) screen points during \(change) (layout \(view.displayMode.rawValue), \(tab.zoomMode), page \(tab.pageNumber)).")
+        let errorDescription = String(format: "%.2f", Double(error))
+        try require(error <= 3, "The reading point moved \(errorDescription) screen points during \(change) (layout \(view.displayMode.rawValue), \(tab.zoomMode), page \(tab.pageNumber), anchor \(anchor), viewport \(before.size) → \(after.size), origin \(clip.bounds.origin), expected \(expected)).")
     }
 
     private static func assertTabVisible(_ tab: ReaderTab, workspace: Workspace) throws {

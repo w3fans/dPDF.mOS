@@ -129,10 +129,10 @@ def check_reader_modes(binary, make_pdf):
         viewport = subprocess.run(args, text=True, capture_output=True, timeout=30,
                                   env=dict(base, DPDF_SMOKE_VIEWPORT="1"))
         assert viewport.returncode == 0, (viewport.stdout, viewport.stderr)
-        assert viewport.stdout.count("retained the reading point") == 12
+        assert viewport.stdout.count("retained the reading point") == 24
         assert viewport.stdout.splitlines()[-1] == "viewport: complete"
         assert fixture.read_bytes() == original
-    print("PASS: native tab overflow, manual scroll and tab isolation, and twelve viewport configurations")
+    print("PASS: native tabs and twelve viewport configurations with both scrollbar styles")
 
 
 def check_password_smoke(binary, make_pdf, qpdf):

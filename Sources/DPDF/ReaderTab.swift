@@ -390,6 +390,26 @@ final class ReaderTab {
 }
 
 final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
+    private enum ViewportTarget {
+        case point(CGPoint)
+        case fraction(CGPoint)
+
+        func point(in viewport: CGRect) -> CGPoint {
+            switch self {
+            case .point(let point): return point
+            case .fraction(let fraction):
+                return CGPoint(x: viewport.minX + viewport.width * fraction.x,
+                               y: viewport.minY + viewport.height * fraction.y)
+            }
+        }
+    }
+
+    private struct ViewportAnchor {
+        let page: PDFPage
+        let point: CGPoint
+        let target: ViewportTarget
+    }
+
     private struct PageGesture {
         enum Action {
             case click((PDFPage, CGPoint) -> Void)
@@ -418,7 +438,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var gestureOutline: CALayer?
     private weak var rectangularSelection: PDFSelection?
     private var resizePending = false
-    private var resizeAnchor: (page: PDFPage, point: CGPoint)?
+    private var resizeAnchor: ViewportAnchor?
     private var viewportCorrection: UUID?
     override var acceptsFirstResponder: Bool { true }
 
@@ -618,9 +638,8 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         if scheduleResize {
             viewportCorrection = nil
             resizePending = true
-            if window != nil, bounds.width > 30, bounds.height > 30,
-               let page = viewportPage(at: viewportCenter) {
-                resizeAnchor = (page, convert(viewportCenter, to: page))
+            if window != nil, bounds.width > 30, bounds.height > 30 {
+                resizeAnchor = captureViewport()
             }
         }
         super.setFrameSize(newSize)
@@ -633,7 +652,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                 resizePending = false
                 didResize?(anchor?.page)
                 if let anchor, window != nil, anchor.page.document === document {
-                    placeViewport(on: anchor.page, anchor: anchor.point)
+                    placeViewport(anchor)
                 }
             }
         }
@@ -684,28 +703,15 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     func scale(to factor: CGFloat, at location: NSPoint? = nil) {
         let candidate = min(maxScaleFactor, max(minScaleFactor, factor))
         guard candidate.isFinite, abs(scaleFactor - candidate) > 0.0001 else { return }
-        let point = location ?? viewportCenter
-        guard let page = viewportPage(at: point) else {
-            scaleFactor = candidate
-            return
-        }
-        let frame = convert(page.bounds(for: displayBox), from: page).standardized
-        let target = CGPoint(x: min(max(point.x, frame.minX), frame.maxX),
-                             y: min(max(point.y, frame.minY), frame.maxY))
-        let anchorLocation = location == nil && target == point ? nil : target
-        preservingViewport(on: page, at: anchorLocation) { scaleFactor = candidate }
+        preservingViewport(at: location) { scaleFactor = candidate }
     }
 
     func preservingViewport(on preferredPage: PDFPage? = nil, at location: NSPoint? = nil,
                             changing change: () -> Void) {
-        let point = location ?? viewportCenter
-        let page = preferredPage ?? viewportPage(at: point)
-        let anchor = page.map { convert(point, to: $0) }
-
+        layoutSubtreeIfNeeded()
+        let anchor = captureViewport(on: preferredPage, at: location)
         change()
-
-        guard let page, let anchor else { return }
-        placeViewport(on: page, anchor: anchor, at: location)
+        if let anchor { placeViewport(anchor) }
     }
 
     var readingViewport: CGRect {
@@ -751,38 +757,64 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         }.min { $0.distance < $1.distance }?.page ?? currentPage
     }
 
+    private func captureViewport(on preferredPage: PDFPage? = nil, at location: CGPoint? = nil) -> ViewportAnchor? {
+        let viewport = readingViewport
+        guard viewport.width > 0, viewport.height > 0 else { return nil }
+        let point = location ?? CGPoint(x: viewport.midX, y: viewport.midY)
+        guard let page = preferredPage ?? viewportPage(at: point) else { return nil }
+        let frame = convert(page.bounds(for: displayBox), from: page).standardized
+        guard !frame.isEmpty else { return nil }
+        // A center in a margin or a spread gap anchors the nearest visible edge.
+        let edge = CGPoint(x: min(max(point.x, frame.minX), frame.maxX),
+                           y: min(max(point.y, frame.minY), frame.maxY))
+        let target: ViewportTarget
+        if location != nil {
+            target = .point(edge)
+        } else {
+            target = .fraction(CGPoint(x: min(max((edge.x - viewport.minX) / viewport.width, 0), 1),
+                                       y: min(max((edge.y - viewport.minY) / viewport.height, 0), 1)))
+        }
+        return ViewportAnchor(page: page, point: convert(edge, to: page), target: target)
+    }
+
     func placeViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint? = nil) {
+        placeViewport(ViewportAnchor(page: page, point: anchor,
+                                     target: point.map(ViewportTarget.point) ?? .fraction(CGPoint(x: 0.5, y: 0.5))))
+    }
+
+    private func placeViewport(_ anchor: ViewportAnchor) {
         viewportCorrection = nil
-        adjustViewport(on: page, anchor: anchor, at: point)
+        adjustViewport(anchor)
         guard window != nil else { return }
         let correction = UUID()
         viewportCorrection = correction
         // PDFKit can update the page frame after its synchronous scale or
         // layout pass. Reapply the same anchor once the run loop settles.
-        RunLoop.main.perform(inModes: [.common]) { [weak self, weak page] in
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
             guard let self, viewportCorrection == correction else { return }
             viewportCorrection = nil
-            guard let page, window != nil, page.document === document else { return }
-            adjustViewport(on: page, anchor: anchor, at: point)
+            guard window != nil, anchor.page.document === document else { return }
+            adjustViewport(anchor)
         }
     }
 
-    private func adjustViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint?) {
+    private func adjustViewport(_ anchor: ViewportAnchor) {
+        layoutSubtreeIfNeeded()
         guard let scroll = documentView?.enclosingScrollView else { return }
         scroll.layoutSubtreeIfNeeded()
         let clip = scroll.contentView
         // Some PDFKit versions adjust the document view during the first scroll
         // after changing scale. Measure the remaining error from the new layout.
         for _ in 0..<3 {
-            let newPoint = clip.convert(convert(anchor, from: page), from: self)
-            let target = clip.convert(point ?? viewportCenter, from: self)
+            let newPoint = clip.convert(convert(anchor.point, from: anchor.page), from: self)
+            let target = clip.convert(anchor.target.point(in: readingViewport), from: self)
             let dx = newPoint.x - target.x
             let dy = newPoint.y - target.y
             guard abs(dx) > 0.25 || abs(dy) > 0.25 else { break }
             let bounds = clip.bounds
             let origin = clip.constrainBoundsRect(bounds.offsetBy(dx: dx, dy: dy)).origin
             guard origin != bounds.origin else { break }
-            clip.scroll(to: origin)
+            clip.setBoundsOrigin(origin)
             scroll.reflectScrolledClipView(clip)
             scroll.layoutSubtreeIfNeeded()
         }

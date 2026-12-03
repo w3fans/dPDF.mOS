@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m17 - 2026-12-03
+
+- Keep the nearest page edge at the same relative viewport position when zooming or resizing from a margin or spread gap. Verify the anchor with legacy and overlay scrollbars.
+
 ## 0.1.64-m16 - 2026-12-03
 
 - Restore the reading anchor after PDFKit finishes a deferred layout pass. Discard pending corrections when the reader navigates or interacts with a newer view.
