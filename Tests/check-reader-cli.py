@@ -62,6 +62,7 @@ def main():
     check_benchmark(binary, make_pdf)
     check_tiles(binary, make_pdf)
     check_reader_ui(binary, make_pdf)
+    check_reader_modes(binary, make_pdf)
     check_about(binary)
     check_marks(binary)
     check_mark_studio(binary)
@@ -109,6 +110,28 @@ def check_reader_ui(binary, make_pdf):
         invalid = subprocess.run([binary, "--smoke-ui", bad_fixture], text=True, capture_output=True, timeout=10)
         assert invalid.returncode == 1 and "at least two pages" in invalid.stderr
     print("PASS: native reader UI selection, Find, tabs, view changes and byte-identical Save As")
+
+
+def check_reader_modes(binary, make_pdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-reader-modes-") as directory:
+        root = Path(directory)
+        fixture = root / "sample contract.pdf"
+        original = make_pdf(50, cropped=True)
+        fixture.write_bytes(original)
+        args = [binary, "--smoke-ui", fixture]
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        snapshot = root / "tabs.ppm"
+        tabs = subprocess.run(args, text=True, capture_output=True, timeout=30,
+                              env=dict(base, DPDF_SMOKE_TABS="1", DPDF_SMOKE_TAB_SNAPSHOT=str(snapshot)))
+        assert tabs.returncode == 0, (tabs.stdout, tabs.stderr)
+        assert tabs.stdout.splitlines()[-1] == "tabs: complete" and snapshot.read_bytes().startswith(b"P6\n")
+        viewport = subprocess.run(args, text=True, capture_output=True, timeout=30,
+                                  env=dict(base, DPDF_SMOKE_VIEWPORT="1"))
+        assert viewport.returncode == 0, (viewport.stdout, viewport.stderr)
+        assert viewport.stdout.count("retained the reading point") == 12
+        assert viewport.stdout.splitlines()[-1] == "viewport: complete"
+        assert fixture.read_bytes() == original
+    print("PASS: native tab overflow, manual scroll and tab isolation, and twelve viewport configurations")
 
 
 def check_about(binary):

@@ -3,6 +3,8 @@ import AppKit
 final class TabStrip: NSScrollView {
     private let tabList = NSView()
     private weak var selectedGroup: NSView?
+    private weak var selectedTab: ReaderTab?
+    private var viewportWidth: CGFloat = 0
 
     init() {
         super.init(frame: .zero)
@@ -20,6 +22,8 @@ final class TabStrip: NSScrollView {
     func update(_ tabs: [ReaderTab], active: ReaderTab?, select: @escaping (ReaderTab) -> Void,
                 close: @escaping (ReaderTab) -> Void) {
         let previousOrigin = contentView.bounds.origin
+        let selectionChanged = selectedTab !== active
+        selectedTab = active
         tabList.subviews.forEach { $0.removeFromSuperview() }
         selectedGroup = nil
         var x: CGFloat = 12
@@ -54,7 +58,7 @@ final class TabStrip: NSScrollView {
         }
         tabList.setFrameSize(NSSize(width: tabs.isEmpty ? 0 : x + 6, height: contentView.bounds.height))
         centerTabButtons()
-        revealSelection(from: previousOrigin)
+        positionTabs(from: previousOrigin, revealSelection: selectionChanged)
     }
 
     override func tile() {
@@ -64,7 +68,10 @@ final class TabStrip: NSScrollView {
             tabList.setFrameSize(NSSize(width: tabList.frame.width, height: height))
             centerTabButtons()
         }
-        revealSelection(from: contentView.bounds.origin)
+        let width = contentView.bounds.width
+        let widthChanged = width != viewportWidth
+        viewportWidth = width
+        positionTabs(from: contentView.bounds.origin, revealSelection: widthChanged)
     }
 
     private func centerTabButtons() {
@@ -73,10 +80,10 @@ final class TabStrip: NSScrollView {
         }
     }
 
-    private func revealSelection(from origin: NSPoint) {
+    private func positionTabs(from origin: NSPoint, revealSelection: Bool) {
         var visible = contentView.bounds
         visible.origin.x = origin.x
-        if let selectedGroup, visible.width > 0 {
+        if revealSelection, let selectedGroup, visible.width > 0 {
             if selectedGroup.frame.minX < visible.minX { visible.origin.x = selectedGroup.frame.minX }
             if selectedGroup.frame.maxX > visible.maxX { visible.origin.x = selectedGroup.frame.maxX - visible.width }
         }

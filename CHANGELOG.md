@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m14 - 2026-12-03
+
+- Preserve manual tab-strip scrolling when labels refresh, and retain the page reading point during viewport resizing in single-page and facing views. Add the tab and viewport reader diagnostics.
+
 ## 0.1.64-m13 - 2026-12-03
 
 - Resolve saved PDF links before sharing, revealing a file in Finder, or copying its path. Extend the reader smoke test to cover choosing an original or saved copy, Escape, missing files, and unsaved review drafts.

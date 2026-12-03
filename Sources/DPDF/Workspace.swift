@@ -65,7 +65,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private let root = NSStackView()
     private let empty = FileDropView()
     private let reader = NSStackView()
-    private let tabStrip = TabStrip()
+    let tabStrip = TabStrip()
     private let canvas = NSView()
     private let sidebar = NSStackView()
     private let pageActions = NSView()

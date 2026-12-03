@@ -615,7 +615,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         let scheduleResize = frame.size != newSize && !resizePending && didResize != nil
         if scheduleResize {
             resizePending = true
-            if window != nil, displayMode == .singlePageContinuous, bounds.width > 30, bounds.height > 30,
+            if window != nil, bounds.width > 30, bounds.height > 30,
                let page = viewportPage(at: viewportCenter) {
                 resizeAnchor = (page, convert(viewportCenter, to: page))
             }
@@ -629,8 +629,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                 resizeAnchor = nil
                 resizePending = false
                 didResize?(anchor?.page)
-                if let anchor, window != nil, displayMode == .singlePageContinuous,
-                   anchor.page.document === document {
+                if let anchor, window != nil, anchor.page.document === document {
                     placeViewport(on: anchor.page, anchor: anchor.point)
                 }
             }

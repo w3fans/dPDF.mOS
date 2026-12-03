@@ -2,24 +2,25 @@ import AppKit
 import PDFKit
 
 enum ReaderUISmoke {
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
     }
 
     static func run(_ input: URL) throws {
-        let optionalModes = ProcessInfo.processInfo.environment.keys.filter { $0.hasPrefix("DPDF_SMOKE_") }.sorted()
-        try require(optionalModes.isEmpty, "Unsupported macOS smoke options: \(optionalModes.joined(separator: ", ")).")
+        let environment = ProcessInfo.processInfo.environment
+        let modes = Set(environment.keys.filter { $0.hasPrefix("DPDF_SMOKE_") })
+        let unknown = modes.subtracting(["DPDF_SMOKE_TABS", "DPDF_SMOKE_TAB_SNAPSHOT", "DPDF_SMOKE_VIEWPORT"])
+        try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
+        let tabs = modes.contains("DPDF_SMOKE_TABS")
+        let viewport = modes.contains("DPDF_SMOKE_VIEWPORT")
+        try require(!(tabs && viewport), "Choose one macOS smoke mode at a time.")
+        let tabSnapshot = environment["DPDF_SMOKE_TAB_SNAPSHOT"].map { URL(fileURLWithPath: $0) }
+        try require(tabs || tabSnapshot == nil, "A tab snapshot requires DPDF_SMOKE_TABS.")
         let source = try OpenedPDF(url: input)
         let document = source.document
         try require(!document.isLocked && document.allowsCopying && document.pageCount >= 2,
                     "Use an unlocked, copy-enabled sample PDF with at least two pages.")
-        guard let page = document.page(at: 0), let text = page.string,
-              let payment = text.range(of: "payment"), text.contains("Authorized signature:"),
-              let selection = page.selection(for: NSRange(payment, in: text)) else {
-            throw Failure(message: "Use the shared sample contract PDF for reader smoke testing.")
-        }
-
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-ui-smoke-" + UUID().uuidString)
@@ -30,6 +31,20 @@ enum ReaderUISmoke {
         let tab = try workspace.addTab(source)
         workspace.show()
         defer { workspace.window.orderOut(nil) }
+        if tabs {
+            try verifyTabs(tab: tab, workspace: workspace, directory: directory, snapshot: tabSnapshot)
+            return
+        }
+        if viewport {
+            try verifyViewport(tab: tab, workspace: workspace)
+            return
+        }
+
+        guard let page = document.page(at: 0), let text = page.string,
+              let payment = text.range(of: "payment"), text.contains("Authorized signature:"),
+              let selection = page.selection(for: NSRange(payment, in: text)) else {
+            throw Failure(message: "Use the shared sample contract PDF for reader smoke testing.")
+        }
 
         tab.setLayout(.singlePage)
         workspace.fitPage()
@@ -322,7 +337,7 @@ enum ReaderUISmoke {
         print("smoke: macOS print dialog opened and cancelled without a print job")
     }
 
-    private static func wait(_ step: String, until ready: () -> Bool) throws {
+    static func wait(_ step: String, until ready: () -> Bool) throws {
         let deadline = ProcessInfo.processInfo.systemUptime + 5
         while !ready() {
             try require(ProcessInfo.processInfo.systemUptime < deadline, "Timed out waiting for \(step).")
@@ -330,7 +345,7 @@ enum ReaderUISmoke {
         }
     }
 
-    private static func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+    static func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
         guard try condition() else { throw Failure(message: message) }
     }
 }
