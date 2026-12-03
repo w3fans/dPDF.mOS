@@ -74,6 +74,7 @@ def main():
         check_recovery_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_review_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_physical_reader(binary, sample["write_pdf"], Path(qpdf).resolve())
+        check_page_export_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -467,6 +468,65 @@ def check_physical_reader(binary, write_pdf, qpdf):
                                 for ref in record["contents"]]
                     assert streams(source, before) == streams(output, after)
     print("PASS: native physical reader fits, invalid unit refusal and cross-process physical stamp export")
+
+
+def check_page_export_cancellation(binary, make_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-page-export-") as directory:
+        root = Path(directory)
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        photo = root / "input.png"
+        donor = root / "donor.pdf"
+        photo.write_bytes(mark_png())
+        donor.write_bytes(make_pdf(4))
+        donors_before = (photo.read_bytes(), donor.read_bytes())
+        for mode, stage in (("pages-save", "assembly"), ("pages-retry", "assembly"),
+                            ("image-preflight", "metadata"), ("image-unit-write", "units"), ("image-save", "assembly")):
+            case = root / mode
+            case.mkdir()
+            source, output = (case / "source.pdf", case / "existing.pdf")
+            source_bytes = make_pdf(50, user_unit=2 if mode.startswith("image-") else 1)
+            source.write_bytes(source_bytes)
+            prior = b"Preexisting destination survives cancellation."
+            output.write_bytes(prior)
+            arm, ready, helper, driver, scratch = (case / name for name in ("armed", "ready", "qpdf", "helper.py", "tmp"))
+            scratch.mkdir()
+            driver.write_text(
+                "import os, sys, time\nfrom pathlib import Path\n"
+                f"arm, ready = Path({str(arm)!r}), Path({str(ready)!r})\n"
+                f"stage = {stage!r}\n"
+                "args = sys.argv[1:]\n"
+                "blocked = (stage == 'assembly' and any(a.startswith('--job-json-file=') for a in args)\n"
+                "           or stage == 'metadata' and args[0:1] == ['--json']\n"
+                "           or stage == 'units' and any(a.startswith('--update-from-json=') and a.endswith('/bookmark-update.json') for a in args))\n"
+                "if arm.is_file() and blocked:\n"
+                "    ready.write_text(str(os.getpid()))\n"
+                "    while arm.is_file(): time.sleep(.025)\n"
+                f"os.execv({str(qpdf)!r}, [{str(qpdf)!r}, *args])\n"
+            )
+            helper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} \"$@\"\n")
+            helper.chmod(0o700)
+            inputs = [photo, donor] if mode == "pages-retry" else [photo] if mode.startswith("image-") else []
+            env = dict(base, DPDF_QPDF_BINARY=str(helper), DPDF_SMOKE_HELPER=mode, DPDF_SMOKE_HELPER_ARM=str(arm),
+                       DPDF_SMOKE_HELPER_READY=str(ready), DPDF_SMOKE_HELPER_DESTINATION=str(output),
+                       DPDF_SMOKE_HELPER_PAGE_INPUTS=json.dumps([str(path) for path in inputs]), TMPDIR=str(scratch))
+            try:
+                result = subprocess.run([binary, "--smoke-ui", source], env=env, text=True, capture_output=True, timeout=30)
+                assert result.returncode == 0, (mode, result.stdout, result.stderr)
+            finally:
+                # Releasing the gate also lets a fixture process exit if the app crashed.
+                arm.unlink(missing_ok=True)
+            assert "rendered page 25 while page export helper remained stalled" in result.stdout
+            if mode == "pages-retry":
+                assert "page export retry published 55 pages" in result.stdout
+                subprocess.run([qpdf, "--check", output], check=True, capture_output=True, timeout=10)
+                assert subprocess.check_output([qpdf, "--show-npages", output], timeout=10).strip() == b"55"
+            else:
+                message = "quit waited for the page export" if mode == "image-save" else "tab close cancelled page export"
+                assert message in result.stdout and output.read_bytes() == prior
+            assert source.read_bytes() == source_bytes
+            assert (photo.read_bytes(), donor.read_bytes()) == donors_before
+            assert not list(case.glob(".dpdf-*")) and not list(scratch.glob("dpdf-assembly-*"))
+    print("PASS: native page exports cancel during assembly, metadata and unit restoration, and retry cleanly")
 
 
 def check_about(binary):

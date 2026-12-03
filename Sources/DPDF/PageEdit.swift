@@ -17,6 +17,7 @@ enum PageEditError: LocalizedError {
     case outputUnavailable
     case assemblyFailed
     case invalidBookmarkCoordinate
+    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -33,6 +34,7 @@ enum PageEditError: LocalizedError {
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         case .invalidBookmarkCoordinate: return "An unsupported bookmark coordinate prevents preserving the page destination."
+        case .cancelled: return "The page export was cancelled."
         }
     }
 }
@@ -104,10 +106,12 @@ struct PageEdit {
     }
 
     func stage(_ source: OpenedPDF, to destination: URL, protecting additional: [PDFSource],
-               allowUnencryptedOutput: Bool = false) throws -> PDFStagedWrite {
+               allowUnencryptedOutput: Bool = false, execution: PrintExecution? = nil) throws -> PDFStagedWrite {
+        try execution?.checkPreparation()
         let protected = [source.source] + inputs.map(\.source) + additional
         try PDFSource.check(destination, against: protected)
-        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput)
+        let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
+                                                  execution: execution)
         var document = snapshot.document
         let assembler = source.assemblyTool
         let reviewed = ReviewRevisions.hasMetadata(in: document) ? document : nil
@@ -128,7 +132,7 @@ struct PageEdit {
                                               rotation: mode.rotationDegrees.map { (pages: selected, degrees: $0) },
                                               preserveCatalog: mode != .extract, reviewedSource: reviewed,
                                               copiedThreads: copiedThreads, tool: assembler,
-                                              to: destination, protecting: protected)
+                                              to: destination, protecting: protected, execution: execution)
             }
             if mode == .extract {
                 let extracted = PDFDocument()
@@ -151,7 +155,8 @@ struct PageEdit {
             let order = try Self.pageOrder(pages, count: count)
             if let assembler {
                 return try PageAssembly.stage(sources: [snapshot.bytes], selections: [.init(source: 0, pages: order.map { $0 - 1 })],
-                                              reviewedSource: reviewed, tool: assembler, to: destination, protecting: protected)
+                                              reviewedSource: reviewed, tool: assembler, to: destination, protecting: protected,
+                                              execution: execution)
             }
             var originals = Array(0..<count)
             var positions = originals
@@ -204,6 +209,7 @@ struct PageEdit {
             var remainingPages = Self.maximumPages - count + (mode == .replace ? 1 : 0)
             let preserveWithQPDF = assembler != nil
             for input in inputs {
+                try execution?.checkPreparation()
                 let prepared = try input.editingSnapshot(photoSize: photoSize, photoUnit: imageUnit,
                                                          allowReviewMetadata: preserveWithQPDF)
                 let other = prepared.document
@@ -233,11 +239,12 @@ struct PageEdit {
                 return try PageAssembly.stage(sources: inputSnapshots, selections: selection, replacement: replacement,
                                               reviewedSource: reviewed, reviewedDonors: reviewedDonors,
                                               copiedThreads: copiedThreads, tool: assembler,
-                                              to: destination, protecting: protected)
+                                              to: destination, protecting: protected, execution: execution)
             }
             if mode == .replace { document.removePage(at: insertion) }
         }
 
+        try execution?.checkPreparation()
         guard let bytes = document.dataRepresentation(),
               let result = PDFDocument(data: bytes), result.pageCount == document.pageCount else {
             throw PageEditError.outputUnavailable

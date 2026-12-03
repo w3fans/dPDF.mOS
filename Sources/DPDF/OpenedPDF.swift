@@ -149,7 +149,7 @@ final class OpenedPDF {
     var assemblyTool: URL? { protectedPDFTool ?? ProtectedPDF.installedTool }
 
     func editingSnapshot(allowReviewMetadata: Bool = false, allowEncrypted: Bool = false,
-                         requiresAssembly: Bool = true) throws -> (document: PDFDocument, bytes: Data) {
+                         requiresAssembly: Bool = true, execution: PrintExecution? = nil) throws -> (document: PDFDocument, bytes: Data) {
         let copy = try requiresAssembly ? unlockedSnapshot() : documentForAnnotationPreview()
         guard !copy.isLocked, !copy.isEncrypted || allowEncrypted,
               !requiresAssembly || copy.allowsDocumentAssembly else { throw PageEditError.restricted }
@@ -159,7 +159,7 @@ final class OpenedPDF {
             throw PageEditError.reviewMetadata
         }
         if !copy.isEncrypted { return (copy, snapshot) }
-        let bytes = try ProtectedPDF.decrypt(snapshot, password: password ?? "", tool: protectedPDFTool)
+        let bytes = try ProtectedPDF.decrypt(snapshot, password: password ?? "", tool: protectedPDFTool, execution: execution)
         guard let unencrypted = PDFDocument(data: bytes), !unencrypted.isEncrypted,
               unencrypted.pageCount == copy.pageCount, copy.pageCount > 0 else {
             throw ProtectedPDFError.decryptionFailed
@@ -242,7 +242,9 @@ final class PDFStagedWrite: Sendable {
         self.sources = sources
     }
 
-    deinit { _ = unlink(temporary) }
+    deinit { discard() }
+
+    func discard() { _ = unlink(temporary) }
 
     func pageCount() throws -> Int {
         guard let document = PDFDocument(url: URL(fileURLWithPath: temporary)),

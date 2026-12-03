@@ -106,7 +106,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var draftExports = 0
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
-    private var printQuitReply: ((Bool) -> Void)?
+    private var pageExport: (tab: ReaderTab, execution: PrintExecution)?
+    private var helperQuitReply: ((Bool) -> Void)?
     private var pendingFiles: [URL] = []
     private var openingFiles = false
 
@@ -533,6 +534,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if (!tab.marks.isEmpty || tab.hasReviewDraft),
            !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
         if tab === active { cancelPageGesture() }
+        if pageExport?.tab === tab { pageExport?.execution.cancelPreparation() }
         draftRecovery?.discard(tab.recoveryID)
         tab.presentationExecution?.cancelPreparation()
         tab.presentationExecution = nil
@@ -786,13 +788,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
             CFRunLoopPerformBlock(runLoop, modes) { [weak self] in
                 guard let self else { return }
-                let quit = self.printQuitReply
-                self.printQuitReply = nil
                 self.printExecution = nil
                 self.activeSaves -= 1
                 self.refreshControls()
-                completion(self, result, quit != nil)
-                if let quit { quit(self.confirmQuit()) }
+                completion(self, result, self.helperQuitReply != nil)
+                self.finishHelperQuit()
             }
             CFRunLoopWakeUp(runLoop)
         }
@@ -884,6 +884,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         } catch {
             presentError("Could not edit pages", error: error)
         }
+    }
+
+    @objc func cancelPageExport() {
+        guard pageExport?.tab === active else { return }
+        pageExport?.execution.cancelPreparation()
     }
 
     func confirmEditedCopy(of source: OpenedPDF) -> Bool {
@@ -1461,14 +1466,21 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func requestQuit(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
-        guard let execution = printExecution else {
+        guard printExecution != nil || pageExport != nil else {
             return confirmQuit() ? .terminateNow : .terminateCancel
         }
-        if printQuitReply == nil {
-            printQuitReply = reply
-            execution.cancelPreparation()
+        if helperQuitReply == nil {
+            helperQuitReply = reply
+            printExecution?.cancelPreparation()
+            pageExport?.execution.cancelPreparation()
         }
         return .terminateLater
+    }
+
+    private func finishHelperQuit() {
+        guard printExecution == nil, pageExport == nil, let reply = helperQuitReply else { return }
+        helperQuitReply = nil
+        reply(confirmQuit())
     }
 
     private func confirmQuit() -> Bool {
@@ -1694,11 +1706,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    func writeEditedCopy(of tab: ReaderTab, edit: PageEdit, to url: URL, allowUnencryptedOutput: Bool = false) {
+    func writeEditedCopy(of tab: ReaderTab, edit: PageEdit, to url: URL, allowUnencryptedOutput: Bool = false,
+                         completion: ((Result<Void, Error>) -> Void)? = nil) {
+        guard pageExport == nil else { return }
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
-        publishCopy(of: tab, to: url, reopen: true) {
-            try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput)
+        let execution = PrintExecution()
+        pageExport = (tab, execution)
+        publishCopy(of: tab, to: url, reopen: true, pageExecution: execution, completion: completion) {
+            try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput,
+                           execution: execution)
         }
     }
 
@@ -1717,6 +1734,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func publishCopy(of tab: ReaderTab, to url: URL, reopen: Bool, isDraftExport: Bool = false,
+                             pageExecution: PrintExecution? = nil,
                              didPublish: ((Workspace) throws -> Void)? = nil,
                              completion: ((Result<Void, Error>) -> Void)? = nil,
                              prepare: @escaping () throws -> PDFStagedWrite) {
@@ -1725,21 +1743,38 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         refreshControls()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try prepare() }
-            DispatchQueue.main.async { [weak self] in
+            let finish = { [weak self] in
                 guard let self else { return }
-                activeSaves -= 1
-                if isDraftExport { draftExports -= 1 }
-                refreshControls()
+                self.activeSaves -= 1
+                if isDraftExport { self.draftExports -= 1 }
+                if pageExecution != nil { self.pageExport = nil }
+                self.refreshControls()
+                defer { if pageExecution != nil { self.finishHelperQuit() } }
                 do {
-                    try result.get().publish(protecting: tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources))
+                    if let pageExecution, (try? pageExecution.checkPreparation()) == nil {
+                        (try? result.get())?.discard()
+                        throw PageEditError.cancelled
+                    }
+                    try result.get().publish(protecting: self.tabs.map { $0.opened.source } + tab.marks.flatMap(\.sources))
                     tab.savedCopy = url
-                    if reopen { openFiles([url]) }
+                    if reopen { self.openFiles([url]) }
                     try didPublish?(self)
                     completion?(.success(()))
+                } catch PageEditError.cancelled {
+                    completion?(.failure(PageEditError.cancelled))
                 } catch {
                     if let completion { completion(.failure(error)) }
-                    else { presentError("Could not save \(url.lastPathComponent)", error: error) }
+                    else { self.presentError("Could not save \(url.lastPathComponent)", error: error) }
                 }
+            }
+            if pageExecution != nil {
+                // During Quit, AppKit services the modal-panel run loop.
+                let runLoop = CFRunLoopGetMain()
+                let modes = [RunLoop.Mode.default.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+                CFRunLoopPerformBlock(runLoop, modes, finish)
+                CFRunLoopWakeUp(runLoop)
+            } else {
+                DispatchQueue.main.async(execute: finish)
             }
         }
     }
@@ -2019,6 +2054,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         case #selector(openPanel): return true
         case #selector(marksStudio): return !modalInProgress && activeSaves == 0
         case #selector(closeDocument): return !modalInProgress
+        case #selector(cancelPageExport):
+            return pageExport?.tab === active && pageExport.map { (try? $0.execution.checkPreparation()) != nil } == true
         case #selector(undoMark): return !modalInProgress && active?.canUndoMark == true
         case #selector(redoMark): return !modalInProgress && active?.canRedoMark == true
         case #selector(removeLastMark), #selector(editDraftMarks):

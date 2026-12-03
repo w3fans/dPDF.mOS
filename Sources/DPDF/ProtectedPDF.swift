@@ -69,11 +69,11 @@ enum ProtectedPDF {
         password.utf8.count <= 4096 && !password.utf8.contains { [0, 10, 13].contains($0) }
     }
 
-    static func decrypt(_ encrypted: Data, password: String, tool: URL?) throws -> Data {
+    static func decrypt(_ encrypted: Data, password: String, tool: URL?, execution: PrintExecution? = nil) throws -> Data {
         guard let executable = tool ?? installedTool else { throw ProtectedPDFError.toolUnavailable }
         return try withInput(encrypted) { input in
             let result = try run(executable, arguments: ["--decrypt", "--stream-data=preserve", input.path, "-"],
-                                 password: password, outputLimit: limit)
+                                 password: password, outputLimit: limit, execution: execution)
             guard result.starts(with: Data("%PDF-".utf8)) else { throw ProtectedPDFError.decryptionFailed }
             return result
         }

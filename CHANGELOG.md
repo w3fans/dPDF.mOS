@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m25 - 2026-12-03
+
+- Cancel pending page exports from the File menu, on tab close, or on Quit. Stop qpdf before an abandoned export can replace its destination, then allow a fresh export.
+
 ## 0.1.64-m24 - 2026-12-03
 
 - Display mixed-unit PDFs while page sizes are prepared in the background. Preserve the reading position, zoom, selected text and Find match when the physical layout is ready. Cancel preparation when its tab closes.

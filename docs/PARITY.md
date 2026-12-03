@@ -94,7 +94,11 @@ invalid page unit. Its restart scenarios compare physical stamp geometry and
 original page streams after export. A gated qpdf fixture verifies that the native
 reader stays interactive during mixed-unit preparation and restores its viewport,
 selected text and Find state when the new geometry arrives. It also checks that
-closing the tab cancels its helper. Other Fedora reader smoke modes remain open.
+closing the tab cancels its helper. The page export diagnostic gates the qpdf
+assembly, image replacement metadata and unit rewrite separately. It checks
+that the reader can navigate, closing or quitting reaps the helper without
+publishing a copy, and File → Cancel Page Export allows a successful retry.
+Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a
 private AppKit pasteboard. Missing files and unsaved review drafts leave the

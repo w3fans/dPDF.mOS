@@ -284,8 +284,8 @@ extension PageAssembly {
     }
 
     static func restoreReplacementMetadata(from primary: URL, in assembled: URL, page: Int, unit: CGFloat,
-                                           temporary: URL, tool: URL) throws -> URL {
-        let original = try DocumentMetadata(from: primary, into: temporary.appendingPathComponent("source-metadata.json"), tool: tool)
+                                           temporary: URL, tool: URL, execution: PrintExecution?) throws -> URL {
+        let original = try DocumentMetadata(from: primary, into: temporary.appendingPathComponent("source-metadata.json"), tool: tool, execution: execution)
         let targets = try original.targets(for: page)
         let links = try original.linkTargets(for: page)
         guard original.pages.indices.contains(page), let originalPage = original.pages[page]["object"] as? String else {
@@ -293,7 +293,7 @@ extension PageAssembly {
         }
         let named = try original.namedDestinations().destinations.filter { $0.value.first as? String == originalPage }
         guard unit != 1 || !targets.isEmpty || !links.isEmpty || !named.isEmpty else { return assembled }
-        let edited = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("result-metadata.json"), tool: tool)
+        let edited = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("result-metadata.json"), tool: tool, execution: execution)
         guard edited.pages.indices.contains(page), let ref = edited.pages[page]["object"] as? String else {
             throw PageEditError.assemblyFailed
         }
@@ -325,8 +325,8 @@ extension PageAssembly {
         var arguments = [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
                          "--object-streams=preserve"]
         if unit != 1 { arguments.append("--min-version=1.6") }
-        try run(tool, arguments: arguments + [patched.path])
-        let verified = try DocumentMetadata(from: patched, into: temporary.appendingPathComponent("verified-bookmarks.json"), tool: tool)
+        try run(tool, arguments: arguments + [patched.path], execution: execution)
+        let verified = try DocumentMetadata(from: patched, into: temporary.appendingPathComponent("verified-bookmarks.json"), tool: tool, execution: execution)
         for target in targets {
             let node = try verified.outline(at: target.route)
             guard node["title"] as? String == target.title, node["destpageposfrom1"] as? Int == page + 1 else {
@@ -355,9 +355,9 @@ extension PageAssembly {
     }
 
     static func restoreCopiedAnnotationThreads(from sources: [URL], copiedThreads: Set<Int>, selections: [Selection],
-                                               in assembled: URL, temporary: URL, tool: URL) throws -> URL {
+                                               in assembled: URL, temporary: URL, tool: URL, execution: PrintExecution?) throws -> URL {
         let output = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("assembled-annots.json"),
-                                          tool: tool)
+                                          tool: tool, execution: execution)
         var changes: [String: [String: [String: Any]]] = [:]
         var outputPage = 0
         for selection in selections {
@@ -365,7 +365,7 @@ extension PageAssembly {
             guard copiedThreads.contains(selection.source) else { continue }
             let source = try DocumentMetadata(from: sources[selection.source],
                                               into: temporary.appendingPathComponent("source-\(selection.source)-annots.json"),
-                                              tool: tool)
+                                              tool: tool, execution: execution)
             // qpdf may copy a linked annotation separately from its copy in /Annots.
             var imported: [String: [String]] = [:]
             for (offset, page) in selection.pages.enumerated() {
@@ -402,17 +402,17 @@ extension PageAssembly {
         let patched = temporary.appendingPathComponent("copied-threads.pdf")
         try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
         try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
-                                  "--object-streams=preserve", patched.path])
+                                  "--object-streams=preserve", patched.path], execution: execution)
         return patched
     }
 
     static func renameReviewAnnotations(in donor: URL, document: PDFDocument, prefix: String,
-                                        index: Int, temporary: URL, tool: URL) throws -> URL {
+                                        index: Int, temporary: URL, tool: URL, execution: PrintExecution?) throws -> URL {
         let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(prefix) }
         guard !owned.isEmpty else { return donor }
         let replacement = "dpdf-review:" + UUID().uuidString.lowercased() + ":"
         let structure = try DocumentMetadata(from: donor,
-                                             into: temporary.appendingPathComponent("donor-\(index)-structure.json"), tool: tool)
+                                             into: temporary.appendingPathComponent("donor-\(index)-structure.json"), tool: tool, execution: execution)
         let names = Set(owned.map(\.owner))
         var changes: [String: [String: [String: Any]]] = [:]
         for (reference, entry) in structure.objects where reference.hasPrefix("obj:") {
@@ -428,7 +428,7 @@ extension PageAssembly {
         let patched = temporary.appendingPathComponent("donor-\(index)-renamed.pdf")
         try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
         try run(tool, arguments: [donor.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
-                                  "--object-streams=preserve", patched.path])
+                                  "--object-streams=preserve", patched.path], execution: execution)
         guard let reopened = PDFDocument(url: patched),
               try ReviewAnnotationGraph.owned(in: reopened, matching: { $0.hasPrefix(prefix) }).isEmpty else {
             throw PageEditError.reviewMetadata
@@ -445,11 +445,11 @@ extension PageAssembly {
     }
 
     static func restoreReviewMetadata(from original: PDFDocument, review: ReviewRevisions, pageOrder: [Int?],
-                                      in assembled: URL, temporary: URL, tool: URL) throws -> URL {
+                                      in assembled: URL, temporary: URL, tool: URL, execution: PrintExecution?) throws -> URL {
         guard let document = PDFDocument(url: assembled) else { throw PageEditError.assemblyFailed }
         let bytes = try review.reconciledPageAssembly(from: original, to: document, pageOrder: pageOrder)
         let structure = try DocumentMetadata(from: assembled, into: temporary.appendingPathComponent("review-structure.json"),
-                                             tool: tool)
+                                             tool: tool, execution: execution)
         guard let trailer = structure.objects["trailer"] as? [String: Any],
               let value = trailer["value"] as? [String: Any], let root = value["/Root"] as? String,
               var catalog = try structure.object(root) as? [String: Any], catalog["/dPDFReview"] != nil else {
@@ -461,7 +461,7 @@ extension PageAssembly {
         let patched = temporary.appendingPathComponent("reviewed.pdf")
         try JSONSerialization.data(withJSONObject: ["qpdf": [["jsonversion": 2], changes]]).write(to: patch)
         try run(tool, arguments: [assembled.path, "--update-from-json=" + patch.path, "--stream-data=preserve",
-                                  "--object-streams=preserve", patched.path])
+                                  "--object-streams=preserve", patched.path], execution: execution)
         guard let reopened = PDFDocument(url: patched), let catalog = reopened.documentRef?.catalog else {
             throw ReviewError.outputUnavailable
         }

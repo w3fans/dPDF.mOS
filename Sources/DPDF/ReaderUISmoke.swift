@@ -14,18 +14,25 @@ enum ReaderUISmoke {
         let recovery = environment["DPDF_SMOKE_RECOVERY"]
         let review = environment["DPDF_SMOKE_REVIEW"]
         let physical = environment["DPDF_SMOKE_PHYSICAL"]
+        let helper = environment["DPDF_SMOKE_HELPER"]
         let readerOptions: Set<String> = ["DPDF_SMOKE_TABS", "DPDF_SMOKE_TAB_SNAPSHOT", "DPDF_SMOKE_VIEWPORT"]
         var supported = readerOptions
         if password != nil { supported.formUnion(ReaderPasswordSmoke.options) }
         if recovery != nil { supported.formUnion(ReaderRecoverySmoke.options) }
         if review != nil { supported.formUnion(ReaderReviewSmoke.options) }
         if physical != nil { supported.formUnion(ReaderPhysicalSmoke.options) }
+        if helper != nil { supported.formUnion(ReaderPageExportSmoke.options) }
         let unknown = modes.subtracting(supported)
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
         let tabs = modes.contains("DPDF_SMOKE_TABS")
         let viewport = modes.contains("DPDF_SMOKE_VIEWPORT")
-        try require([tabs, viewport, physical != nil, password != nil || physical == nil && recovery != nil || review != nil].filter { $0 }.count <= 1,
+        try require([tabs, viewport, physical != nil, helper != nil,
+                     password != nil || physical == nil && recovery != nil || review != nil].filter { $0 }.count <= 1,
                     "Choose one macOS smoke mode at a time.")
+        if let helper {
+            try ReaderPageExportSmoke.run(input, mode: helper, environment: environment)
+            return
+        }
         if let physical {
             try require(recovery == nil || physical == "recovery-" + (recovery ?? ""),
                         "A physical diagnostic requires its matching recovery mode.")
