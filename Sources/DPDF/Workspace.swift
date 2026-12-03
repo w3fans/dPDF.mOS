@@ -567,7 +567,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         }
     }
 
-    func saveCopy(chooseDestination: (NSSavePanel, @escaping (URL?) -> Void) -> Void) {
+    func saveCopy(completion: ((Result<Void, Error>) -> Void)? = nil,
+                  chooseDestination: (NSSavePanel, @escaping (URL?) -> Void) -> Void) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         let hasReviewDraft = active.hasReviewDraft
         let savingDraft = hasReviewDraft || !active.marks.isEmpty
@@ -587,12 +588,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             modalInProgress = false
             guard let url = destination else { return }
             if !savingDraft {
-                writeCopy(of: active, to: url)
+                writeCopy(of: active, to: url, completion: completion)
             } else {
                 do {
-                    try writeMarkedCopy(of: active, to: url, allowUnencryptedOutput: active.opened.document.isEncrypted)
+                    try writeMarkedCopy(of: active, to: url, allowUnencryptedOutput: active.opened.document.isEncrypted,
+                                        completion: completion)
                 } catch {
-                    presentError("Could not save \(url.lastPathComponent)", error: error)
+                    if let completion { completion(.failure(error)) }
+                    else { presentError("Could not save \(url.lastPathComponent)", error: error) }
                 }
             }
         }
@@ -602,7 +605,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func quickPrintDocument() { choosePrintSettings(quick: true) }
 
-    private func choosePrintSettings(quick: Bool) {
+    func choosePrintSettings(quick: Bool, presentSettings: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
+                             submit: ((NativePrint.Preparation) -> Void)? = nil) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         guard active.marks.isEmpty, !active.hasReviewDraft else {
             presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
@@ -650,7 +654,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         settings.addButton(withTitle: quick ? "Print" : "Continue")
         settings.addButton(withTitle: "Cancel")
 
-        while settings.runModal() == .alertFirstButtonReturn {
+        while presentSettings(settings) == .alertFirstButtonReturn {
             let pages: PDFPageSelection
             switch scope.indexOfSelectedItem {
             case 1: pages = .current(active.pageNumber)
@@ -673,7 +677,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
                 let job = try NativePrint.Preparation(opened: active.opened, pages: pages, fit: fit,
                                                       reviewState: reviewState, useSavedReviewState: useSavedReviewState)
-                submitNativePrint(job)
+                if let submit { submit(job) } else { submitNativePrint(job) }
                 return
             } catch let error as PrintError {
                 switch error {
@@ -1614,10 +1618,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         return target
     }
 
-    func writeCopy(of tab: ReaderTab, to url: URL) {
+    func writeCopy(of tab: ReaderTab, to url: URL, completion: ((Result<Void, Error>) -> Void)? = nil) {
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
-        publishCopy(of: tab, to: url, reopen: false) {
+        publishCopy(of: tab, to: url, reopen: false, completion: completion) {
             try opened.stageCopy(to: url, protecting: protected)
         }
     }

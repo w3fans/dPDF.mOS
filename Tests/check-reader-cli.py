@@ -90,6 +90,9 @@ def check_reader_ui(binary, make_pdf):
             "native tab switching and continuous navigation ready",
             "page entry reached the last page (clamped) and page 1",
             "Save As after view changes wrote byte-identical PDF",
+            "invalid Save As destinations refused; open documents and earlier copy intact",
+            "invalid/out-of-bounds print ranges refused without submitting a job",
+            "macOS print dialog opened and cancelled without a print job",
         ):
             assert marker in result.stdout, result.stdout
         assert result.stdout.splitlines()[-1] == "smoke: complete", result.stdout

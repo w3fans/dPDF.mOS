@@ -43,12 +43,9 @@ enum ReaderUISmoke {
         try verifySearch(tab: tab, workspace: workspace)
         try verifyNavigation(tab: tab, workspace: workspace, directory: directory)
 
-        let saved = directory.appendingPathComponent("saved copy Ω.pdf")
-        workspace.saveCopy { _, choose in choose(saved) }
-        try wait("Save As") { tab.savedCopy == saved }
-        try require(try Data(contentsOf: saved) == source.snapshot, "Save As changed the original PDF bytes.")
+        try verifySaveAs(tab: tab, workspace: workspace, directory: directory)
+        try verifyPrint(tab: tab, workspace: workspace)
         try require(try Data(contentsOf: input) == source.snapshot, "The smoke run changed the PDF input.")
-        print("smoke: Save As after view changes wrote byte-identical PDF")
         print("smoke: complete")
     }
 
@@ -139,6 +136,90 @@ enum ReaderUISmoke {
         workspace.jumpToPage()
         try require(tab.pageNumber == 1, "Page entry did not return to page 1.")
         print("smoke: page entry reached the last page (clamped) and page 1")
+    }
+
+    private static func verifySaveAs(tab: ReaderTab, workspace: Workspace, directory: URL) throws {
+        func save(to destination: URL) throws -> Result<Void, Error> {
+            var result: Result<Void, Error>?
+            workspace.saveCopy(completion: { result = $0 }) { _, choose in choose(destination) }
+            try wait("Save As") { result != nil }
+            guard let result else { throw Failure(message: "Save As did not return a result.") }
+            return result
+        }
+
+        let saved = directory.appendingPathComponent("saved copy Ω.pdf")
+        try save(to: saved).get()
+        try require(try Data(contentsOf: saved) == tab.opened.snapshot, "Save As changed the original PDF bytes.")
+        print("smoke: Save As after view changes wrote byte-identical PDF")
+
+        let secondURL = directory.appendingPathComponent("second tab.pdf")
+        let second = try workspace.addTab(OpenedPDF(url: secondURL), selectOnOpen: false)
+        defer { workspace.close(second) }
+        let refusedSource = try save(to: secondURL)
+        guard case .failure(let sourceError) = refusedSource, case PDFError.protectedSource = sourceError else {
+            throw Failure(message: "Save As did not protect the other open PDF.")
+        }
+        let missing = directory.appendingPathComponent("missing folder")
+        let refusedMissing = try save(to: missing.appendingPathComponent("out.pdf"))
+        guard case .failure(let missingError) = refusedMissing, (missingError as? POSIXError)?.code == .ENOENT else {
+            throw Failure(message: "Save As did not report the missing destination folder.")
+        }
+        let folder = directory.appendingPathComponent("existing folder.pdf", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let refusedFolder = try save(to: folder)
+        guard case .failure(let folderError) = refusedFolder, case PDFError.invalidDestination = folderError else {
+            throw Failure(message: "Save As did not refuse a directory destination.")
+        }
+        try require(try Data(contentsOf: secondURL) == second.opened.snapshot
+                    && Data(contentsOf: saved) == tab.opened.snapshot && tab.savedCopy == saved,
+                    "A refused Save As changed the open PDF or the earlier copy.")
+        try require(!FileManager.default.fileExists(atPath: missing.path)
+                    && (try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                    "A refused Save As changed a destination folder.")
+        print("smoke: invalid Save As destinations refused; open documents and earlier copy intact")
+    }
+
+    private static func verifyPrint(tab: ReaderTab, workspace: Workspace) throws {
+        let count = tab.opened.document.pageCount
+        let invalid = ["0", "3-1", String(count + 1), "1-3;7", "a", "1-2-3"]
+        var responses = 0
+        var submitted = false
+        var issue: String?
+        workspace.choosePrintSettings(quick: false, presentSettings: { settings in
+            let step = responses
+            responses += 1
+            if step > 0, settings.informativeText != PrintError.invalidRange(count).localizedDescription {
+                issue = "Print settings did not explain the invalid range \(invalid[step - 1])."
+                return .alertSecondButtonReturn
+            }
+            guard step < invalid.count else { return .alertSecondButtonReturn }
+            guard let controls = settings.accessoryView as? NSStackView,
+                  let scope = controls.arrangedSubviews.first as? NSPopUpButton,
+                  let ranges = controls.arrangedSubviews.compactMap({ $0 as? NSTextField }).first,
+                  let rangeItem = scope.item(withTitle: "Page Ranges") else {
+                issue = "Print settings did not show the page range controls."
+                return .alertSecondButtonReturn
+            }
+            scope.select(rangeItem)
+            ranges.stringValue = invalid[step]
+            return .alertFirstButtonReturn
+        }, submit: { _ in submitted = true })
+        if let issue { throw Failure(message: issue) }
+        try require(!submitted && responses == invalid.count + 1, "An invalid range reached print submission.")
+        print("smoke: invalid/out-of-bounds print ranges refused without submitting a job")
+
+        let job = try NativePrint(opened: tab.opened, pages: .current(1), fit: true)
+        var observedDialog = false
+        let timer = Timer(timeInterval: 0.4, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                observedDialog = NSApp.modalWindow != nil
+                NSApp.stopModal(withCode: .cancel)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        try require(!job.chooseDestination() && observedDialog, "The macOS print dialog did not open and cancel.")
+        print("smoke: macOS print dialog opened and cancelled without a print job")
     }
 
     private static func wait(_ step: String, until ready: () -> Bool) throws {
