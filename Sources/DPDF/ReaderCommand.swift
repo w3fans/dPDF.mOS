@@ -215,10 +215,7 @@ enum ReaderCommand {
             try PageInput(url: URL(fileURLWithPath: path), protectedPDFTool: tool)
         }
         let edit = PageEdit(mode: mode, pages: arguments[3], sourcePages: arguments[4], inputs: inputs)
-        if PDFSignatures.hasSignedFields(in: source.document) || inputs.contains(where: {
-            if case .pdf(let pdf) = $0 { return PDFSignatures.hasSignedFields(in: pdf.document) }
-            return false
-        }) {
+        if PDFSignatures.hasSignedFields(in: source.document) || !edit.signedInputNames.isEmpty {
             FileHandle.standardError.write(Data("Page assembly can invalidate existing digital signatures in the edited copy.\n".utf8))
         }
         let staged = try edit.stage(source, to: destination, protecting: [])

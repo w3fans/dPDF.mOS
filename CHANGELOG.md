@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m52 - 2026-12-03
+
+- Warn before publishing page edits that import pages from a digitally signed PDF. Cancel preserves the originals and any existing export file.
+
 ## 0.1.64-m51 - 2026-12-03
 
 - Quick Print can use the CUPS system default or a manually entered queue, including when printer discovery cannot list any queues.

@@ -146,6 +146,71 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), signed)
     }
 
+    func testPageExportWarnsBeforePublishingPagesFromASignedDonor() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let tool = try qpdfTool()
+        let source = directory.file("contract.pdf")
+        let donor = directory.file("signed attachment.pdf")
+        let output = directory.file("existing-output.pdf")
+        let original = fixture(pages: 2)
+        let signed = fixture(pages: 1, repeats: 4, catalogEntries: " /Perms << /DocMDP 8 0 R >>", extraObjects: [
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 40 56 50] /Contents <30010203> >>",
+        ])
+        let prior = fixture(pages: 4)
+        try original.write(to: source)
+        try signed.write(to: donor)
+        try prior.write(to: output)
+        XCTAssertTrue(PDFSignatures.hasSignedFields(in: try XCTUnwrap(PDFDocument(url: donor))))
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        let tab = try workspace.addTab(OpenedPDF(url: source, protectedPDFTool: tool))
+        let cancelExport = NSMenuItem(title: "Cancel Page Export", action: #selector(Workspace.cancelPageExport), keyEquivalent: "")
+
+        func export(responding response: String) throws {
+            try ReaderPasswordSmoke.drive([
+                ("Edit Pages", { dialog in
+                    guard let operation = dialog.views.compactMap({ $0 as? NSPopUpButton })
+                        .first(where: { $0.item(withTitle: PageEditMode.append.rawValue) != nil }) else { return false }
+                    operation.selectItem(withTitle: PageEditMode.append.rawValue)
+                    return dialog.click("Continue")
+                }),
+                ("Existing digital signatures in page inputs", { dialog in
+                    XCTAssertTrue(dialog.views.compactMap { $0 as? NSTextField }
+                        .contains { $0.stringValue.contains(donor.lastPathComponent) })
+                    XCTAssertEqual(try Data(contentsOf: output), prior)
+                    XCTAssertNil(tab.savedCopy)
+                    XCTAssertTrue(workspace.validateMenuItem(cancelExport))
+                    return dialog.click(response)
+                }),
+            ]) {
+                workspace.runPageEditor(choosingInputs: { mode in
+                    XCTAssertEqual(mode, .append)
+                    return [donor]
+                }) { _ in output }
+                try ReaderUISmoke.wait("the signed page export decision") { !workspace.validateMenuItem(cancelExport) }
+            }
+        }
+
+        try export(responding: "Cancel")
+        XCTAssertEqual(try Data(contentsOf: output), prior)
+        XCTAssertTrue(workspace.active === tab)
+        XCTAssertNil(tab.savedCopy)
+        XCTAssertEqual(tab.pendingPageEditorSettings?.mode, .append)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.url.path)
+            .contains { $0.hasPrefix(".dpdf-") })
+
+        try export(responding: "Continue")
+        XCTAssertEqual(tab.savedCopy, output)
+        XCTAssertNil(tab.pendingPageEditorSettings)
+        XCTAssertEqual(workspace.active?.opened.url, output)
+        XCTAssertEqual(workspace.active?.opened.document.pageCount, 3)
+        let expected = try rawStreams(at: source, in: directory, tool: tool) + rawStreams(at: donor, in: directory, tool: tool)
+        XCTAssertEqual(try rawStreams(at: output, in: directory, tool: tool), expected)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertEqual(try Data(contentsOf: donor), signed)
+    }
+
     func testProtectedPageEditingUsesUnlockedSnapshotAndChecksPermissions() throws {
         let directory = try TestDirectory()
         let tool = try qpdfTool()

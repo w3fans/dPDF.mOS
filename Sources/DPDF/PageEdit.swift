@@ -72,6 +72,13 @@ struct PageEdit {
     let sourcePages: String
     let inputs: [PageInput]
 
+    var signedInputNames: [String] {
+        inputs.compactMap { input in
+            guard case .pdf(let pdf) = input, PDFSignatures.hasSignedFields(in: pdf.document) else { return nil }
+            return pdf.url.lastPathComponent
+        }
+    }
+
     static func pageOrder(_ text: String, count: Int) throws -> [Int] {
         guard let order = try? selectedPages(text, count: count, limit: count),
               order.count == count, Set(order).count == count else {

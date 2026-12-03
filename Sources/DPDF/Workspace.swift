@@ -118,6 +118,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let kind: ExportKind
         let execution: PrintExecution
     }
+
+    private struct PreparedCopy {
+        let staged: PDFStagedWrite
+        let signedInputs: [String]
+
+        init(_ staged: PDFStagedWrite, signedInputs: [String] = []) {
+            self.staged = staged
+            self.signedInputs = signedInputs
+        }
+    }
     private var copyExports: [ObjectIdentifier: CopyExport] = [:]
     private var helperQuitReply: ((Bool) -> Void)?
     private struct OpenRequest {
@@ -1122,17 +1132,30 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let encrypted = source.document.isEncrypted
         let signed = PDFSignatures.hasSignedFields(in: source.document)
         guard encrypted || signed else { return true }
-        let alert = NSAlert()
         if signed {
-            alert.messageText = "Existing digital signatures"
-            alert.informativeText = "Edits can invalidate existing digital signatures in the copy. The original PDF is preserved."
+            var message = "Edits can invalidate existing digital signatures in the copy. The original PDF is preserved."
             if encrypted {
-                alert.informativeText += " The edited copy will open without a password."
+                message += " The edited copy will open without a password."
             }
-        } else {
-            alert.messageText = "Save an unencrypted edited copy?"
-            alert.informativeText = "The edited PDF will open without a password. The original keeps its password protection."
+            return confirmCopyWarning("Existing digital signatures", message: message)
         }
+        return confirmCopyWarning("Save an unencrypted edited copy?",
+                                  message: "The edited PDF will open without a password. The original keeps its password protection.")
+    }
+
+    private func confirmSignedPageInputs(_ names: [String]) -> Bool {
+        let subject = names.count == 1 ? "“\(names[0])”" : "\(names.count) selected PDFs"
+        return confirmCopyWarning("Existing digital signatures in page inputs",
+                                  message: "Importing pages from \(subject) can invalidate digital signatures in the edited copy. The input PDFs are preserved.")
+    }
+
+    private func confirmCopyWarning(_ title: String, message: String) -> Bool {
+        let wasModal = modalInProgress
+        modalInProgress = true
+        defer { modalInProgress = wasModal }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -2015,7 +2038,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
         publishCopy(of: tab, to: url, reopen: false, completion: completion) {
-            try opened.stageCopy(to: url, protecting: protected)
+            PreparedCopy(try opened.stageCopy(to: url, protecting: protected))
         }
     }
 
@@ -2034,8 +2057,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         let job = CopyExport(tab: tab, kind: .pages, execution: execution)
         publishCopy(of: tab, to: url, reopen: true, export: job, completion: completion) {
             let edit = try prepareEdit(execution)
-            return try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput,
-                           execution: execution)
+            let signedInputs = edit.signedInputNames
+            let staged = try edit.stage(opened, to: url, protecting: protected,
+                                        allowUnencryptedOutput: allowUnencryptedOutput, execution: execution)
+            return PreparedCopy(staged, signedInputs: signedInputs)
         }
     }
 
@@ -2051,13 +2076,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 try workspace.addTab(opened, readingPosition: readingPosition,
                                      selectOnOpen: workspace.active == nil || workspace.active === tab)
             }
-        }, completion: completion, prepare: prepare)
+        }, completion: completion) {
+            PreparedCopy(try prepare())
+        }
     }
 
     private func publishCopy(of tab: ReaderTab, to url: URL, reopen: Bool, export: CopyExport? = nil,
                              didPublish: ((Workspace) throws -> Void)? = nil,
                              completion: ((Result<Void, Error>) -> Void)? = nil,
-                             prepare: @escaping () throws -> PDFStagedWrite) {
+                             prepare: @escaping () throws -> PreparedCopy) {
         activeSaves += 1
         if let export { copyExports[ObjectIdentifier(export.execution)] = export }
         if export?.kind == .draft { draftExports += 1 }
@@ -2066,17 +2093,29 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let result = Result { try prepare() }
             let finish = { [weak self] in
                 guard let self else { return }
+                let approved = Result {
+                    if let export, export.execution.wasCancelled {
+                        (try? result.get())?.staged.discard()
+                        throw PDFExportError.cancelled
+                    }
+                    let copy = try result.get()
+                    if !copy.signedInputs.isEmpty, !self.confirmSignedPageInputs(copy.signedInputs) {
+                        copy.staged.discard()
+                        throw PDFExportError.cancelled
+                    }
+                    if let export, export.execution.wasCancelled {
+                        copy.staged.discard()
+                        throw PDFExportError.cancelled
+                    }
+                    return copy.staged
+                }
                 self.activeSaves -= 1
                 if export?.kind == .draft { self.draftExports -= 1 }
                 if let export { self.copyExports.removeValue(forKey: ObjectIdentifier(export.execution)) }
                 self.refreshControls()
                 defer { if export != nil { self.finishHelperQuit() } }
                 do {
-                    if let export, (try? export.execution.checkPreparation()) == nil {
-                        (try? result.get())?.discard()
-                        throw PDFExportError.cancelled
-                    }
-                    try result.get().publish(protecting: self.protectedReaderSources + tab.marks.flatMap(\.sources))
+                    try approved.get().publish(protecting: self.protectedReaderSources + tab.marks.flatMap(\.sources))
                     tab.savedCopy = url
                     if reopen {
                         self.show()
