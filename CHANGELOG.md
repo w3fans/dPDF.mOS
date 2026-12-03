@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m21 - 2026-12-03
+
+- Add native review smoke modes for revision authoring, filtered and clean exports, interrupted review recovery, and replacing a saved note without carrying its old reply.
+
 ## 0.1.64-m20 - 2026-12-03
 
 - Verify original page content and nested Form and image streams before saving review copies with signatures or stamps. Exercise mixed, filtered, and clean exports on a nested JPEG scan.

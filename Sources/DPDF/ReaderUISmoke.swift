@@ -12,16 +12,24 @@ enum ReaderUISmoke {
         let modes = Set(environment.keys.filter { $0.hasPrefix("DPDF_SMOKE_") })
         let password = environment["DPDF_SMOKE_PASSWORD"]
         let recovery = environment["DPDF_SMOKE_RECOVERY"]
+        let review = environment["DPDF_SMOKE_REVIEW"]
         let readerOptions: Set<String> = ["DPDF_SMOKE_TABS", "DPDF_SMOKE_TAB_SNAPSHOT", "DPDF_SMOKE_VIEWPORT"]
         var supported = readerOptions
         if password != nil { supported.formUnion(ReaderPasswordSmoke.options) }
         if recovery != nil { supported.formUnion(ReaderRecoverySmoke.options) }
+        if review != nil { supported.formUnion(ReaderReviewSmoke.options) }
         let unknown = modes.subtracting(supported)
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
         let tabs = modes.contains("DPDF_SMOKE_TABS")
         let viewport = modes.contains("DPDF_SMOKE_VIEWPORT")
-        try require([tabs, viewport, password != nil || recovery != nil].filter { $0 }.count <= 1,
+        try require([tabs, viewport, password != nil || recovery != nil || review != nil].filter { $0 }.count <= 1,
                     "Choose one macOS smoke mode at a time.")
+        if let review {
+            try require(password == nil && (recovery == nil || recovery == "review"),
+                        "Choose a review diagnostic without a separate password or recovery mode.")
+            try ReaderReviewSmoke.run(input, mode: review, environment: environment)
+            return
+        }
         if let recovery {
             try require(password == nil || password == "unlock", "Recovery supports only the unlock password option.")
             try ReaderRecoverySmoke.run(input, mode: recovery, environment: environment)

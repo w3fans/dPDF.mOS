@@ -110,6 +110,11 @@ verifies that changed or missing source PDFs stay untouched. It also checks
 that a Unicode-protected PDF's checkpoint retains the original ciphertext
 without storing the password, prompts again on recovery, and retires the
 checkpoint after a successful marked review export.
+`DPDF_SMOKE_REVIEW` exercises native revision creation, placement, history and
+the current-revision selector. Its edit and restart modes check clean copies,
+failed and overlapping exports, hidden remarks, and checkpoint retirement.
+The replacement mode removes an existing note and verifies that the new note
+gets a separate identity and carries no reply from the removed thread.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel

@@ -71,6 +71,7 @@ def main():
     if qpdf:
         check_password_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_recovery_smoke(binary, make_pdf, Path(qpdf).resolve())
+        check_review_smoke(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
@@ -271,6 +272,86 @@ def check_recovery_smoke(binary, make_pdf, qpdf):
                 assert future.read_bytes() == b"Unsupported future recovery file"
             assert (source.read_bytes() if source.exists() else None) == before
     print("PASS: cross-process recovery, changed or missing source, discard, clear and Unicode-protected drafts")
+
+
+def check_review_smoke(binary, make_pdf, qpdf):
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-review-ui-") as directory:
+        root = Path(directory)
+        mark = root / "generated signature.png"
+        mark.write_bytes(mark_png())
+        base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
+        base["DPDF_QPDF_BINARY"] = str(qpdf)
+
+        def qcheck(*args):
+            return subprocess.check_output([qpdf, *args], timeout=20)
+
+        def run(source, output, mode, **options):
+            environment = dict(base, DPDF_DATA_DIR=str(source.parent / "data"),
+                               DPDF_SMOKE_REVIEW=mode, DPDF_SMOKE_REVIEW_OUTPUT=str(output),
+                               DPDF_SMOKE_PLACEMENT_IMAGE=str(mark)) | options
+            result = subprocess.run([binary, "--smoke-ui", source], text=True, capture_output=True,
+                                    env=environment, timeout=50)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            return result.stdout
+
+        for scenario, write, read in (("edit", None, "edit"), ("mixed", "write", "read"),
+                                      ("remarks", "write-notes", "read-notes")):
+            case = root / scenario
+            case.mkdir()
+            source = case / "review sample.pdf"
+            source.write_bytes(make_pdf(50, cropped=True))
+            output = case / "reviewed.pdf"
+            if write:
+                report = run(source, output, write, DPDF_SMOKE_RECOVERY="review")
+                assert "mixed checkpoint durable" in report and "remark Undo/Redo restored" in report
+                assert len(list((case / "data" / "recovery").glob("*.draft"))) == 1
+                source.write_bytes(make_pdf(3))
+            before = source.read_bytes()
+            snapshot = case / "review.ppm"
+            report = run(source, output, read, DPDF_SMOKE_REVIEW_SNAPSHOT=str(snapshot))
+            assert "clean copy, failed retry, older-export guard, mixed save/reopen" in report
+            assert snapshot.read_bytes().startswith(b"P6\n")
+            qcheck("--check", output)
+            assert qcheck("--show-npages", output).strip() == b"50"
+            model = json.loads(subprocess.check_output([binary, "--review", "inspect", output], env=base, timeout=10))
+            assert len(model["revisions"]) == len(model["remarks"]) == 3
+            assert model["filter"] == "current" and "after older export" in model["remarks"][0]["text"]
+            assert source.read_bytes() == before and not list((case / "data" / "recovery").glob("*.draft"))
+
+        case = root / "replacement"
+        case.mkdir()
+        plain, reviewed, threaded = [case / (name + ".pdf") for name in ("plain", "reviewed", "threaded")]
+        plain.write_bytes(make_pdf(2))
+        recipe = case / "review.json"
+        recipe.write_text(json.dumps({
+            "schema_version": 2, "workspace": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "revisions": [{"id": 1, "label": "Fixture review"}], "current": 1, "visible": True, "filter": "all",
+            "remarks": [{"id": 1, "page": 0, "revision": 1, "kind": "note", "text": "Old conversation",
+                         "bounds": {"x": .2, "y": .4, "width": .05, "height": .05}}],
+        }))
+        subprocess.run([binary, "--review", "export", plain, reviewed, recipe, "current"],
+                       env=base, capture_output=True, check=True, timeout=20)
+        structure = json.loads(qcheck("--json", "--json-stream-data=none", reviewed))
+        page_ref = structure["pages"][0]["object"]
+        page = structure["qpdf"][1]["obj:" + page_ref]["value"]
+        original_note, = page["/Annots"]
+        reply = f"{structure['qpdf'][0]['maxobjectid'] + 1} 0 R"
+        page["/Annots"].append(reply)
+        patch = case / "thread.json"
+        patch.write_text(json.dumps({"qpdf": [{"jsonversion": 2}, {
+            "obj:" + page_ref: {"value": page},
+            "obj:" + reply: {"value": {"/Type": "/Annot", "/Subtype": "/Text", "/IRT": original_note,
+                                       "/Rect": [336, 382, 354, 402], "/Contents": "u:Old thread reply"}},
+        }]}))
+        qcheck(reviewed, "--update-from-json=" + str(patch), threaded)
+        before = threaded.read_bytes()
+        output = case / "replacement.pdf"
+        assert "exported its replacement" in run(threaded, output, "replace-note")
+        qcheck("--check", output)
+        updated = qcheck("--json", "--json-stream-data=none", output)
+        assert b"Old thread reply" not in updated and b"Fresh unrelated note after deletion" in updated
+        assert threaded.read_bytes() == before
+    print("PASS: native review authoring, hidden remarks, clean and concurrent exports, recovery and thread replacement")
 
 
 def check_about(binary):
