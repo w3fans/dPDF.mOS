@@ -80,6 +80,61 @@ final class ReaderTests: XCTestCase {
         XCTAssertThrowsError(try opened.saveAs(directoryLink))
     }
 
+    func testStagedSaveRefusesAChangedDestinationFolderAndRemovesItsTemporaryPDF() throws {
+        let directory = try TestDirectory()
+        let files = FileManager.default
+        let source = directory.file("source.pdf")
+        let chosen = directory.file("exports")
+        let moved = directory.file("moved exports")
+        let alternate = directory.file("alternate")
+        let alias = directory.file("selected folder")
+        let name = "copy.pdf"
+        let original = fixture(pages: 3)
+        let prior = fixture(pages: 2)
+        let unrelated = fixture(pages: 1)
+        try original.write(to: source)
+        try files.createDirectory(at: chosen, withIntermediateDirectories: false)
+        try files.createDirectory(at: alternate, withIntermediateDirectories: false)
+        try prior.write(to: chosen.appendingPathComponent(name))
+        try unrelated.write(to: alternate.appendingPathComponent(name))
+        let opened = try OpenedPDF(url: source)
+
+        func refuse(_ staged: PDFStagedWrite) {
+            XCTAssertThrowsError(try staged.publish(protecting: [])) {
+                guard case PDFError.destinationDirectoryChanged = $0 else { return XCTFail("Unexpected result: \($0)") }
+            }
+            staged.discard()
+        }
+
+        let pending = try opened.stageCopy(to: chosen.appendingPathComponent(name), protecting: [])
+        try files.moveItem(at: chosen, to: moved)
+        try files.createDirectory(at: chosen, withIntermediateDirectories: false)
+        try unrelated.write(to: chosen.appendingPathComponent(name))
+        XCTAssertEqual(try pending.pageCount(), 3)
+        refuse(pending)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: moved.path), [name])
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(name)), prior)
+        XCTAssertEqual(try Data(contentsOf: chosen.appendingPathComponent(name)), unrelated)
+
+        try files.createSymbolicLink(at: alias, withDestinationURL: moved)
+        let pendingThroughAlias = try opened.stageCopy(to: alias.appendingPathComponent(name), protecting: [])
+        try files.removeItem(at: alias)
+        try files.createSymbolicLink(at: alias, withDestinationURL: alternate)
+        refuse(pendingThroughAlias)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: moved.path), [name])
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(name)), prior)
+        XCTAssertEqual(try Data(contentsOf: alternate.appendingPathComponent(name)), unrelated)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+
+        let dropFolder = directory.file("write-only drop folder")
+        try files.createDirectory(at: dropFolder, withIntermediateDirectories: false)
+        try files.setAttributes([.posixPermissions: 0o300], ofItemAtPath: dropFolder.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dropFolder.path) }
+        let dropCopy = dropFolder.appendingPathComponent(name)
+        try opened.saveAs(dropCopy)
+        XCTAssertEqual(try Data(contentsOf: dropCopy), original)
+    }
+
     func testEncryptedSaveAsCopiesCiphertext() throws {
         let directory = try TestDirectory()
         let source = directory.file("locked.pdf")

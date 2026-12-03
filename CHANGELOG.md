@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m53 - 2026-12-03
+
+- Refuse to publish a staged export if its destination folder has moved or been redirected. Remove the staged PDF from the original directory.
+
 ## 0.1.64-m52 - 2026-12-03
 
 - Warn before publishing page edits that import pages from a digitally signed PDF. Cancel preserves the originals and any existing export file.

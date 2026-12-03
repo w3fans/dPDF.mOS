@@ -233,17 +233,32 @@ struct PDFSource: Codable, Sendable {
     }
 
     static func stage(_ bytes: Data, to destination: URL, protecting sources: [PDFSource]) throws -> PDFStagedWrite {
-        // Fix the parent path before creating the sibling temporary file.
-        let parent = try destination.deletingLastPathComponent().pdfCanonicalURL()
-        let output = parent.appendingPathComponent(destination.lastPathComponent)
-        try PDFSource.check(output, against: sources)
+        let parent = destination.deletingLastPathComponent()
+        let canonical = try parent.pdfCanonicalURL()
+        // A drop folder can allow creating files without allowing directory listing.
+        var directoryDescriptor = open(canonical.path, O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
+        if directoryDescriptor < 0, errno == EINVAL || errno == ENOTSUP {
+            directoryDescriptor = open(canonical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard directoryDescriptor >= 0 else { throw PDFError.systemError() }
+        let directory = FileHandle(fileDescriptor: directoryDescriptor, closeOnDealloc: true)
+        let directoryIdentity = try FileIdentity(descriptor: directoryDescriptor)
+        guard try FileIdentity.at(parent) == directoryIdentity else { throw PDFError.destinationDirectoryChanged }
+        try PDFSource.check(destination, against: sources)
 
-        var name = Array(parent.appendingPathComponent(".dpdf-XXXXXX").path.utf8CString)
-        let descriptor = mkstemp(&name)
+        let name = ".dpdf-" + UUID().uuidString
+        let descriptor = openat(directoryDescriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw PDFError.systemError() }
-        let temporary = String(cString: name)
-        let staged = PDFStagedWrite(temporary: temporary, output: output, sources: sources)
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        let stagedIdentity: FileIdentity
+        do {
+            stagedIdentity = try FileIdentity(descriptor: descriptor)
+        } catch {
+            _ = unlinkat(directoryDescriptor, name, 0)
+            throw error
+        }
+        let staged = PDFStagedWrite(temporary: name, output: destination, directory: directory,
+                                    directoryIdentity: directoryIdentity, temporaryIdentity: stagedIdentity, sources: sources)
         try file.write(contentsOf: bytes)
         try file.synchronize()
         try file.close()
@@ -252,8 +267,12 @@ struct PDFSource: Codable, Sendable {
     }
 
     static func check(_ output: URL, against sources: [PDFSource]) throws {
-        let resolved = try output.pdfCanonicalURL()
         let outputIdentity = try FileIdentity.at(output, requireRegularFile: true)
+        try check(output, against: sources, outputIdentity: outputIdentity)
+    }
+
+    fileprivate static func check(_ output: URL, against sources: [PDFSource], outputIdentity: FileIdentity?) throws {
+        let resolved = try output.pdfCanonicalURL()
         for source in sources {
             let currentURL = try source.url.pdfCanonicalURL()
             if resolved.path == currentURL.path || resolved.path == source.openedURL.path {
@@ -279,27 +298,53 @@ final class PDFStagedWrite: Sendable {
     private let temporary: String
     private let output: URL
     private let sources: [PDFSource]
+    private let directory: FileHandle
+    private let directoryIdentity: FileIdentity
+    private let temporaryIdentity: FileIdentity
 
-    fileprivate init(temporary: String, output: URL, sources: [PDFSource]) {
+    fileprivate init(temporary: String, output: URL, directory: FileHandle, directoryIdentity: FileIdentity,
+                     temporaryIdentity: FileIdentity, sources: [PDFSource]) {
         self.temporary = temporary
         self.output = output
+        self.directory = directory
+        self.directoryIdentity = directoryIdentity
+        self.temporaryIdentity = temporaryIdentity
         self.sources = sources
     }
 
     deinit { discard() }
 
-    func discard() { _ = unlink(temporary) }
+    func discard() {
+        let descriptor = directory.fileDescriptor
+        if (try? FileIdentity.at(temporary, in: descriptor, flags: AT_SYMLINK_NOFOLLOW)) == temporaryIdentity {
+            _ = unlinkat(descriptor, temporary, 0)
+        }
+    }
 
     func pageCount() throws -> Int {
-        guard let document = PDFDocument(url: URL(fileURLWithPath: temporary)),
+        let descriptor = openat(directory.fileDescriptor, temporary, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard try FileIdentity(descriptor: descriptor) == temporaryIdentity, let bytes = try file.readToEnd(),
+              let document = PDFDocument(data: bytes),
               !document.isLocked, document.pageCount > 0 else { throw PDFError.invalidDocument }
         return document.pageCount
     }
 
     func publish(protecting newlyOpened: [PDFSource]) throws {
-        try PDFSource.check(output, against: sources + newlyOpened)
-        // Rename replaces the directory entry without editing an existing inode.
-        guard rename(temporary, output.path) == 0 else { throw PDFError.systemError() }
+        let descriptor = directory.fileDescriptor
+        guard try FileIdentity.at(output.deletingLastPathComponent()) == directoryIdentity else {
+            throw PDFError.destinationDirectoryChanged
+        }
+        guard try FileIdentity.at(temporary, in: descriptor, flags: AT_SYMLINK_NOFOLLOW) == temporaryIdentity else {
+            throw PDFError.invalidDestination
+        }
+        let name = output.lastPathComponent
+        let target = try FileIdentity.at(name, in: descriptor, requireRegularFile: true)
+        try PDFSource.check(output, against: sources + newlyOpened, outputIdentity: target)
+        // Keep the rename in the same directory even if its pathname changes concurrently.
+        guard renameat(descriptor, temporary, descriptor, name) == 0 else { throw PDFError.systemError() }
     }
 }
 
@@ -312,9 +357,20 @@ private struct FileIdentity: Codable, Equatable, Sendable {
         inode = info.st_ino
     }
 
-    static func at(_ url: URL, requireRegularFile: Bool = false) throws -> FileIdentity? {
+    init(descriptor: Int32) throws {
         var info = stat()
-        if stat(url.path, &info) == 0 {
+        guard fstat(descriptor, &info) == 0 else { throw PDFError.systemError() }
+        self.init(info)
+    }
+
+    static func at(_ url: URL, requireRegularFile: Bool = false) throws -> FileIdentity? {
+        try at(url.path, in: AT_FDCWD, requireRegularFile: requireRegularFile)
+    }
+
+    static func at(_ name: String, in directory: Int32, flags: Int32 = 0,
+                   requireRegularFile: Bool = false) throws -> FileIdentity? {
+        var info = stat()
+        if fstatat(directory, name, &info, flags) == 0 {
             if requireRegularFile, info.st_mode & S_IFMT != S_IFREG {
                 throw PDFError.invalidDestination
             }
@@ -341,6 +397,7 @@ extension URL {
 enum PDFError: LocalizedError {
     case invalidDocument
     case invalidDestination
+    case destinationDirectoryChanged
     case protectedSource
 
     var errorDescription: String? {
@@ -349,6 +406,8 @@ enum PDFError: LocalizedError {
             return "The file could not be opened as a PDF with pages."
         case .invalidDestination:
             return "Choose a file destination."
+        case .destinationDirectoryChanged:
+            return "The destination folder changed during export. Choose the destination again."
         case .protectedSource:
             return "Choose a separate file. Save As preserves open originals and their file aliases."
         }
