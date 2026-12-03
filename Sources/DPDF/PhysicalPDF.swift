@@ -105,6 +105,8 @@ enum PhysicalPDF {
         guard let dictionary = page?.dictionary else { return 1 }
         var object: CGPDFObjectRef?
         guard CGPDFDictionaryGetObject(dictionary, "UserUnit", &object) else { return 1 }
+        guard let object else { return nil }
+        if CGPDFObjectGetType(object) == .null { return 1 }
         var value: CGPDFReal = 0
         guard CGPDFDictionaryGetNumber(dictionary, "UserUnit", &value),
               value.isFinite, value * 0.1 > 0, value <= 75_000 else { return nil }

@@ -177,7 +177,12 @@ final class NativePrint {
             try execution.checkPreparation()
             var document = try snapshot.documentForPrinting()
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
-            let needsPhysicalUnits = !fit && selected.contains { NativePrint.userUnit(of: document.page(at: $0)) != 1 }
+            let needsPhysicalUnits = try !fit && selected.contains { index in
+                guard let unit = PhysicalPDF.declaredUnit(of: document.page(at: index)?.pageRef) else {
+                    throw PrintError.invalidPageSize
+                }
+                return unit != 1
+            }
             if selected.count != pageCount, !needsPhysicalUnits, let assemblyTool,
                let compact = try? compactDocument(document, tool: assemblyTool, execution: execution) {
                 try execution.checkPreparation()
@@ -254,14 +259,6 @@ final class NativePrint {
         self.recentPrinter = recentPrinter
     }
 
-    private static func userUnit(of page: PDFPage?) -> CGFloat {
-        var unit: CGPDFReal = 1
-        if let dictionary = page?.pageRef?.dictionary {
-            _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
-        }
-        return unit
-    }
-
     // PDFKit's print operation measures PDF coordinates in 1/72-inch points.
     // Put the physical units into its page boxes before sending the job.
     static func printablePDF(_ document: PDFDocument, selecting indices: IndexSet, highQuality: Bool,
@@ -275,7 +272,7 @@ final class NativePrint {
         for index in indices {
             try checkCancellation()
             guard let page = document.page(at: index) else { throw PrintError.unavailable }
-            let unit = userUnit(of: page)
+            guard let unit = PhysicalPDF.declaredUnit(of: page.pageRef) else { throw PrintError.invalidPageSize }
             let crop = page.bounds(for: .cropBox)
             let sideways = page.rotation % 180 != 0
             let width = (sideways ? crop.height : crop.width) * unit

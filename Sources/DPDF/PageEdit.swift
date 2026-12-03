@@ -16,6 +16,7 @@ enum PageEditError: LocalizedError {
     case invalidImage
     case imageDecodeLimit
     case invalidImagePageSize
+    case invalidTargetPageUnit
     case outputUnavailable
     case assemblyFailed
     case invalidBookmarkCoordinate
@@ -34,6 +35,7 @@ enum PageEditError: LocalizedError {
         case .invalidImage: return "Choose a PNG or JPEG up to 64 MiB and 32 megapixels."
         case .imageDecodeLimit: return "Choose a page image up to 16,000 pixels per side and 128 MiB when decoded."
         case .invalidImagePageSize: return "Image pages must be at most 200 inches wide and high at actual size."
+        case .invalidTargetPageUnit: return "The replacement target has an invalid PDF UserUnit scale."
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         case .invalidBookmarkCoordinate: return "An unsupported bookmark coordinate prevents preserving the page destination."
@@ -210,9 +212,8 @@ struct PageEdit {
             if mode == .replace, case .image = inputs[0], let target = document.page(at: insertion) {
                 let box = target.bounds(for: .cropBox)
                 let rotated = target.rotation % 180 != 0
-                var unit: CGPDFReal = 1
-                if let dictionary = target.pageRef?.dictionary {
-                    _ = CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit)
+                guard let unit = PhysicalPDF.declaredUnit(of: target.pageRef) else {
+                    throw PageEditError.invalidTargetPageUnit
                 }
                 // PDFKit-only edits use physical points. qpdf can retain the original coordinate unit.
                 let scale = assembler == nil ? unit : 1

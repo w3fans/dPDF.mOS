@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m54 - 2026-12-03
+
+- Treat a null PDF UserUnit as standard page scale. Refuse invalid scale values for scan replacement and Actual Size printing, and check overlay placement against the shared physical precision limit.
+
 ## 0.1.64-m53 - 2026-12-03
 
 - Refuse to publish a staged export if its destination folder has moved or been redirected. Remove the staged PDF from the original directory.

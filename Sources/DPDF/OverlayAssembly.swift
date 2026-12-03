@@ -20,6 +20,9 @@ enum OverlayAssembly {
         var turns: Int { quarter_turns ?? 0 }
 
         func matrix(on page: PDFPage) throws -> String {
+            guard let rawPage = page.pageRef, PhysicalPDF.declaredUnit(of: rawPage) != nil else {
+                throw PDFMarkError.invalidPageUnit
+            }
             let size = PDFMark.pageSizeMM(on: page)
             let sideways = !turns.isMultiple(of: 2)
             let width = sideways ? height_mm : width_mm
@@ -27,9 +30,17 @@ enum OverlayAssembly {
             guard (0...3).contains(turns), (0.1...300).contains(width_mm), (0.1...300).contains(height_mm),
                   x_mm >= 0, y_mm >= 0, size.width.isFinite, size.height.isFinite,
                   size.width > 0, size.height > 0, x_mm + width <= size.width + 0.001,
-                  y_mm + height <= size.height + 0.001, let rawPage = page.pageRef else {
+                  y_mm + height <= size.height + 0.001 else {
                 throw PDFMarkError.invalidPlacement
             }
+            // The shared overlay format qualifies placement against a one-million-step page grid.
+            func fitsGrid(_ offset: Double, within extent: Double) -> Bool {
+                let step = extent / 1_000_000
+                return abs((offset / step).rounded() * step - offset) <= 0.005
+            }
+            guard fitsGrid(x_mm, within: size.width), fitsGrid(x_mm + width, within: size.width),
+                  fitsGrid(y_mm, within: size.height), fitsGrid(y_mm + height, within: size.height)
+            else { throw PDFMarkError.coordinatePrecision }
             let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let transform = rawPage.getDrawingTransform(.cropBox, rect: unit, rotate: 0, preserveAspectRatio: false).inverted()
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {

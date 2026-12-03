@@ -78,7 +78,7 @@ def main():
         check_export_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_reviewed_print_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
-        check_overlay(binary, make_pdf, Path(qpdf).resolve())
+        check_overlay(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
@@ -1158,7 +1158,7 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
     print("PASS: all eight assembly operations, exact page streams, bookmarks, and source protection")
 
 
-def check_overlay(binary, make_pdf, qpdf):
+def check_overlay(binary, make_pdf, write_pdf, qpdf):
     environment = dict(os.environ, DPDF_QPDF_BINARY=str(qpdf))
 
     def call(command, *args, check=True):
@@ -1230,7 +1230,47 @@ def check_overlay(binary, make_pdf, qpdf):
             assert call(binary, "--overlay", source, destination, recipe, check=False).returncode != 0
         assert source.read_bytes() == original and asset.read_bytes() == alias.read_bytes() == png
         assert json.loads(recipe.read_bytes()) == [placement]
+
+        physical = root / "page scale.pdf"
+        placement["page"] = 1
+        recipe.write_text(json.dumps([placement]))
+
+        def page_with_unit(unit):
+            return write_pdf([
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /UserUnit " + unit +
+                b" /Resources << >> /Contents 4 0 R >>",
+                b"<< /Length 0 >>\nstream\nendstream",
+            ])
+
+        nullable = page_with_unit(b"null")
+        physical.write_bytes(nullable)
+        call(binary, "--overlay", physical, published, recipe)
+        assert len(structure(published)["pages"][0]["images"]) == 1
+        call(binary, "--assemble", "replace", physical, published, "1", "1", asset)
+        assert len(structure(published)["pages"][0]["images"]) == 1
+        call(binary, "--test-native-print", physical, published, "0", "", "actual")
+        assert call(qpdf, "--show-npages", published).stdout.strip() == b"1"
+        assert physical.read_bytes() == nullable
+
+        invalid = page_with_unit(b"true")
+        physical.write_bytes(invalid)
+        for action in [
+            ("--overlay", physical, sentinel, recipe),
+            ("--assemble", "replace", physical, sentinel, "1", "1", asset),
+            ("--test-native-print", physical, sentinel, "0", "", "actual"),
+        ]:
+            assert call(binary, *action, check=False).returncode != 0
+            assert sentinel.read_bytes() == b"previous output" and physical.read_bytes() == invalid
+
+        oversized = page_with_unit(b"75000")
+        physical.write_bytes(oversized)
+        refused = call(binary, "--overlay", physical, sentinel, recipe, check=False)
+        assert refused.returncode != 0 and b"coordinate precision" in refused.stderr
+        assert sentinel.read_bytes() == b"previous output" and physical.read_bytes() == oversized
     print("PASS: editable image overlays, rotated physical placement, alpha, and exact original streams")
+    print("PASS: null and invalid PDF page scales in overlay, scan replacement and Actual Size printing")
 
 
 def check_review(binary, make_pdf, qpdf):

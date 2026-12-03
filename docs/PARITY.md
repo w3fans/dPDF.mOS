@@ -198,6 +198,9 @@ and check the shared 16,000-pixel side and 128 MiB decoded limits.
 High-bit-depth PNG replacement emits 8-bit color and alpha samples. A
 packaged fixture checks complete streams, rendered transparency and color,
 and unchanged scans and untouched PDF pages.
+Overlay placement, scan replacement and Actual Size printing accept a null
+UserUnit as standard scale and reject invalid declared units. Overlay export
+checks placement against the same physical precision limit as Fedora.
 The command-line `--overlay` accepts Fedora placement recipes and adds editable
 image objects without rewriting original page streams. The packaged test checks
 physical placement on a rotated and cropped page with a custom unit, alpha, and
