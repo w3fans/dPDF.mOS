@@ -44,6 +44,7 @@ enum ReaderUISmoke {
         try verifyNavigation(tab: tab, workspace: workspace, directory: directory)
 
         try verifySaveAs(tab: tab, workspace: workspace, directory: directory)
+        try verifyShare(tab: tab, workspace: workspace, directory: directory)
         try verifyPrint(tab: tab, workspace: workspace)
         try require(try Data(contentsOf: input) == source.snapshot, "The smoke run changed the PDF input.")
         print("smoke: complete")
@@ -177,6 +178,105 @@ enum ReaderUISmoke {
                     && (try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                     "A refused Save As changed a destination folder.")
         print("smoke: invalid Save As destinations refused; open documents and earlier copy intact")
+    }
+
+    private static func verifyShare(tab: ReaderTab, workspace: Workspace, directory: URL) throws {
+        guard let saved = tab.savedCopy else { throw Failure(message: "Save As left no copy to share.") }
+        let expected = try saved.pdfCanonicalURL()
+        var offers: [URL] = []
+        workspace.offerShare = { offers.append($0) }
+        defer { workspace.offerShare = nil }
+        try driveShare([("Share PDF", .button("Share Saved Copy"))]) { workspace.sharePDF() }
+        try require(offers == [expected], "Share did not offer the saved copy.")
+        try driveShare([("Share PDF", .escape)]) { workspace.sharePDF() }
+        try require(offers == [expected], "Escaping Share unexpectedly offered a file.")
+
+        var revealed: URL?
+        try driveShare([("Show in Finder", .button("Reveal Original File"))]) {
+            workspace.revealHandoffFile { revealed = $0 }
+        }
+        try require(try revealed == tab.opened.url.pdfCanonicalURL(), "Finder handoff selected the wrong file.")
+
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        try driveShare([("Copy PDF Path", .button("Copy Path to Saved Copy"))]) {
+            workspace.copyHandoffPath(to: clipboard)
+        }
+        try require(clipboard.string(forType: .string) == expected.path, "Copy File Path did not copy the saved file.")
+
+        let alias = directory.appendingPathComponent("saved copy link.pdf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: saved)
+        let aliasTab = try workspace.addTab(OpenedPDF(url: alias))
+        clipboard.clearContents()
+        clipboard.setString("Before resolving the link", forType: .string)
+        try driveShare([]) { workspace.copyHandoffPath(to: clipboard) }
+        workspace.close(aliasTab)
+        try require(clipboard.string(forType: .string) == expected.path && workspace.active === tab,
+                    "Copy File Path did not resolve the alias to the saved file.")
+
+        let moved = directory.appendingPathComponent("temporarily moved.pdf")
+        try FileManager.default.moveItem(at: saved, to: moved)
+        let unchanged = "Keep the existing pasteboard contents"
+        clipboard.clearContents()
+        clipboard.setString(unchanged, forType: .string)
+        try driveShare([("Copy PDF Path", .button("Copy Path to Saved Copy")), ("PDF Unavailable", .button("OK"))]) {
+            workspace.copyHandoffPath(to: clipboard)
+        }
+        try FileManager.default.moveItem(at: moved, to: saved)
+        try require(clipboard.string(forType: .string) == unchanged, "A missing saved file changed the pasteboard.")
+
+        let review = try tab.review.get()
+        guard let page = tab.view.currentPage else { throw Failure(message: "The reader has no page for the draft remark.") }
+        let crop = page.bounds(for: .cropBox)
+        let note = CGRect(x: crop.midX, y: crop.midY, width: 20, height: 20)
+        try review.addRemark(kind: .note, text: "Smoke review draft", rectangle: note, on: page, to: tab.view)
+        try driveShare([("Save a Copy Before Sharing", .button("OK"))]) { workspace.copyHandoffPath(to: clipboard) }
+        try require(tab.hasReviewDraft && clipboard.string(forType: .string) == unchanged,
+                    "An unsaved review changed the pasteboard or lost its draft.")
+        workspace.undoReviewEdit()
+        print("smoke: Share, Finder and Copy File Path selected the expected files; missing and unsaved files refused")
+    }
+
+    private enum ShareAction { case button(String), escape }
+
+    private static func driveShare(_ steps: [(String, ShareAction)], run: () -> Void) throws {
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        var completed = 0
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        let timer = Timer(timeInterval: 0.06, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard let window = NSApp.modalWindow, let root = window.contentView else { return }
+                if ProcessInfo.processInfo.systemUptime > deadline {
+                    NSApp.stopModal(withCode: .alertThirdButtonReturn)
+                    return
+                }
+                guard steps.indices.contains(completed) else { return }
+                let (title, action) = steps[completed]
+                let controls = views(in: root)
+                guard controls.compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == title }) else {
+                    return
+                }
+                switch action {
+                case .button(let name):
+                    guard let button = controls.compactMap({ $0 as? NSButton }).first(where: { $0.title == name })
+                    else { return }
+                    completed += 1
+                    button.performClick(nil)
+                case .escape:
+                    guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                       characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                       isARepeat: false, keyCode: 53) else { return }
+                    completed += 1
+                    window.sendEvent(event)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        run()
+        try require(completed == steps.count && ProcessInfo.processInfo.systemUptime <= deadline,
+                    "The native sharing dialog did not complete the expected choices.")
     }
 
     private static func verifyPrint(tab: ReaderTab, workspace: Workspace) throws {

@@ -845,7 +845,7 @@ final class ReaderTests: XCTestCase {
         RunLoop.main.add(timer, forMode: .modalPanel)
         defer { timer.invalidate() }
         workspace.sharePDF()
-        XCTAssertEqual(offered, copy)
+        XCTAssertEqual(offered, try copy.pdfCanonicalURL())
 
         // Publication returns to the main thread. This PDF opens before it can commit.
         workspace.writeCopy(of: source, to: neighbor)
@@ -914,7 +914,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Draft note"])
         workspace.undoReviewEdit()
         workspace.sharePDF()
-        XCTAssertEqual(offers, [path])
+        XCTAssertEqual(offers, [try path.pdfCanonicalURL()])
         XCTAssertEqual(try Data(contentsOf: path), bytes)
     }
 

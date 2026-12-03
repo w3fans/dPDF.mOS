@@ -1565,8 +1565,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func revealSavedFile() {
+        revealHandoffFile { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    }
+
+    func revealHandoffFile(using reveal: (URL) -> Void) {
         guard let url = savedFileForHandoff(title: "Show in Finder", verb: "Reveal") else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        reveal(url)
     }
 
     @objc func sharePDF() {
@@ -1582,8 +1586,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func copySavedFilePath() {
+        copyHandoffPath(to: .general)
+    }
+
+    func copyHandoffPath(to clipboard: NSPasteboard) {
         guard let url = savedFileForHandoff(title: "Copy PDF Path", verb: "Copy Path to") else { return }
-        let clipboard = NSPasteboard.general
         clipboard.clearContents()
         clipboard.setString(url.path, forType: .string)
     }
@@ -1606,7 +1613,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             alert.informativeText = copy.lastPathComponent
             alert.addButton(withTitle: "\(verb) Saved Copy")
             alert.addButton(withTitle: "\(verb) Original File")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
             let result = alert.runModal()
             if result == .alertFirstButtonReturn {
                 target = copy
@@ -1614,15 +1621,16 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 return nil
             }
         }
-        guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              FileManager.default.isReadableFile(atPath: target.path) else {
+        guard let resolved = try? target.pdfCanonicalURL(),
+              (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isReadableFile(atPath: resolved.path) else {
             let alert = NSAlert()
             alert.messageText = "PDF Unavailable"
             alert.informativeText = "Save a new copy or reopen the file before sharing."
             alert.runModal()
             return nil
         }
-        return target
+        return resolved
     }
 
     func writeCopy(of tab: ReaderTab, to url: URL, completion: ((Result<Void, Error>) -> Void)? = nil) {

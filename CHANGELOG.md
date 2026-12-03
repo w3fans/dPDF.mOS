@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m13 - 2026-12-03
+
+- Resolve saved PDF links before sharing, revealing a file in Finder, or copying its path. Extend the reader smoke test to cover choosing an original or saved copy, Escape, missing files, and unsaved review drafts.
+
 ## 0.1.64-m12 - 2026-12-03
 
 - Add a native Marks Studio diagnostic for imported and pasted images, crop and deskew, stored default size, cancellation and saved-mark placement.

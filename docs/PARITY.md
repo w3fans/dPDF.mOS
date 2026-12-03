@@ -78,6 +78,10 @@ directory destination. It exercises invalid range feedback through the native
 print settings controls and opens and cancels the macOS print panel. Its
 scratch copies are local and the original stays untouched. The
 Fedora smoke options selected through `DPDF_SMOKE_*` remain unimplemented.
+The smoke also verifies Escape in the native Share choice, the original-file
+Finder selection, the saved-copy handoff, and canonical path readback on a
+private AppKit pasteboard. Missing files and unsaved review drafts leave the
+pasteboard unchanged. The diagnostic observes the selected handoff URLs.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel
