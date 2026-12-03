@@ -351,7 +351,31 @@ def check_review_smoke(binary, make_pdf, qpdf):
         updated = qcheck("--json", "--json-stream-data=none", output)
         assert b"Old thread reply" not in updated and b"Fresh unrelated note after deletion" in updated
         assert threaded.read_bytes() == before
+
+        case = root / "thumbnails"
+        case.mkdir()
+        plain, reviewed = (case / "plain.pdf", case / "reviewed.pdf")
+        plain.write_bytes(make_pdf(2, print_marker=True))
+        model = json.loads(recipe.read_text())
+        model["remarks"][0].update(kind="highlight", text="Thumbnail highlight",
+                                   bounds={"x": .2, "y": .4, "width": .5, "height": .1})
+        thumbnail_recipe = case / "review.json"
+        thumbnail_recipe.write_text(json.dumps(model))
+        subprocess.run([binary, "--review", "export", plain, reviewed, thumbnail_recipe, "current"],
+                       env=base, capture_output=True, check=True, timeout=20)
+        assert "cleaned thumbnail refresh preserves the page marker" in run(reviewed, case / "unused.pdf", "thumbnails")
+
+        case = root / "unavailable"
+        case.mkdir()
+        source, output = (case / "input.pdf", case / "retry.pdf")
+        source.write_bytes(make_pdf(5, cropped=True))
+        report = run(source, output, "unavailable")
+        assert "unavailable helper and retry preserve reading with a visible error" in report
+        assert "export succeeds when qpdf returns" in report
+        qcheck("--check", output)
+        assert qcheck("--show-npages", output).strip() == b"5"
     print("PASS: native review authoring, hidden remarks, clean and concurrent exports, recovery and thread replacement")
+    print("PASS: native review thumbnail visibility and mixed-export retry after qpdf returns")
 
 
 def check_about(binary):

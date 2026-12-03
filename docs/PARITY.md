@@ -115,6 +115,9 @@ the current-revision selector. Its edit and restart modes check clean copies,
 failed and overlapping exports, hidden remarks, and checkpoint retirement.
 The replacement mode removes an existing note and verifies that the new note
 gets a separate identity and carries no reply from the removed thread.
+The thumbnail mode toggles a saved highlight and compares raster colors in the
+native sidebar. The missing-helper mode checks the visible error and continued
+reading on two pages, then retries the same mixed export when qpdf returns.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel

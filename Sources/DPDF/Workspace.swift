@@ -1290,7 +1290,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         tab.view.go(to: remark.bounds, on: remark.page)
     }
 
-    @objc func exportReviewCopy() {
+    @objc func exportReviewCopy() { runReviewExport(choosing: chooseReviewCopyDestination) }
+
+    func runReviewExport(choosing destination: (OpenedPDF, Bool) -> URL?) {
         guard activeSaves == 0 else { return }
         withReview(errorTitle: "Could not export review copy") { tab, review in
             let choices = NSPopUpButton()
@@ -1312,15 +1314,19 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 state.visible = true
                 state.filter = .all
             }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.directoryURL = tab.opened.url.deletingLastPathComponent()
-            panel.nameFieldStringValue = tab.opened.url.deletingPathExtension().lastPathComponent
-                + (clean ? " clean.pdf" : " review.pdf")
-            guard panel.runModal() == .OK, let destination = panel.url else { return }
+            guard let destination = destination(tab.opened, clean) else { return }
             try writeReviewCopy(of: tab, review: review, state: state, clean: clean, to: destination,
                                 allowUnencryptedOutput: changesSource && tab.opened.document.isEncrypted)
         }
+    }
+
+    private func chooseReviewCopyDestination(of source: OpenedPDF, clean: Bool) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.directoryURL = source.url.deletingLastPathComponent()
+        panel.nameFieldStringValue = source.url.deletingPathExtension().lastPathComponent
+            + (clean ? " clean.pdf" : " review.pdf")
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     func writeReviewCopy(of tab: ReaderTab, review: ReviewRevisions, state: ReviewState, clean: Bool = false,

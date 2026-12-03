@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m22 - 2026-12-03
+
+- Check native thumbnail rendering when hiding and restoring review highlights. Check that mixed review exports preserve reading and drafts when qpdf is missing and can be retried after installation.
+
 ## 0.1.64-m21 - 2026-12-03
 
 - Add native review smoke modes for revision authoring, filtered and clean exports, interrupted review recovery, and replacing a saved note without carrying its old reply.

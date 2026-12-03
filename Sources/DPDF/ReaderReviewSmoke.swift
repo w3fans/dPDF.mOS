@@ -11,6 +11,7 @@ enum ReaderReviewSmoke {
         case writeNotes = "write-notes"
         case readNotes = "read-notes"
         case replaceNote = "replace-note"
+        case thumbnails, unavailable
 
         var restoring: Bool { self == .read || self == .readNotes }
         var stoppingAfterCheckpoint: Bool { self == .write || self == .writeNotes }
@@ -24,7 +25,7 @@ enum ReaderReviewSmoke {
 
     static func run(_ input: URL, mode rawMode: String, environment: [String: String]) throws {
         guard let mode = Mode(rawValue: rawMode) else {
-            throw Failure(message: "Choose review mode edit, write, write-notes, read, read-notes or replace-note.")
+            throw Failure(message: "Choose review mode edit, write, write-notes, read, read-notes, replace-note, thumbnails or unavailable.")
         }
         guard let directory = environment["DPDF_DATA_DIR"], !directory.isEmpty else {
             throw Failure(message: "Review smoke requires an explicit DPDF_DATA_DIR.")
@@ -40,6 +41,7 @@ enum ReaderReviewSmoke {
         let workspace = Workspace()
         workspace.draftRecovery = recovery
         defer { workspace.window.orderOut(nil) }
+        let retryTool = scratch.appendingPathComponent("qpdf")
 
         let tab: ReaderTab
         let entries = try recovery.entries()
@@ -54,12 +56,17 @@ enum ReaderReviewSmoke {
             try ReaderUISmoke.require(tab.opened.snapshot == opened.snapshot, "The restored tab lost the captured PDF.")
         } else {
             try ReaderUISmoke.require(entries.isEmpty, "Review smoke authoring requires an empty draft store.")
-            tab = try workspace.addTab(OpenedPDF(url: input))
+            tab = try workspace.addTab(OpenedPDF(url: input, protectedPDFTool: mode == .unavailable ? retryTool : nil))
             workspace.show()
         }
         let review = try tab.review.get()
         if mode == .replaceNote {
             try replaceSavedNote(tab: tab, review: review, workspace: workspace, environment: environment)
+        } else if mode == .thumbnails {
+            try verifyThumbnails(tab: tab, review: review, workspace: workspace)
+        } else if mode == .unavailable {
+            try verifyHelperRetry(tab: tab, review: review, workspace: workspace, tool: retryTool,
+                                  environment: environment)
         } else {
             if !mode.restoring {
                 try author(tab: tab, review: review, workspace: workspace,
@@ -87,6 +94,84 @@ enum ReaderReviewSmoke {
             }
         }
         try ReaderUISmoke.require(try Data(contentsOf: input) == diskBytes, "The review diagnostic changed the source PDF.")
+    }
+
+    private static func verifyHelperRetry(tab: ReaderTab, review: ReviewRevisions, workspace: Workspace,
+                                          tool: URL, environment: [String: String]) throws {
+        guard let installed = ProtectedPDF.installedTool else {
+            throw Failure(message: "The retry diagnostic requires an executable qpdf.")
+        }
+        try author(tab: tab, review: review, workspace: workspace,
+                   imagePath: environment["DPDF_SMOKE_PLACEMENT_IMAGE"], withMark: true)
+        let destination = try output(from: environment)
+        let content = tab.opened.document.page(at: 0)?.string
+        let message = ReviewError.streamPreservationUnavailable.localizedDescription
+        let exportChoice: (String, (ReaderPasswordSmoke.Dialog) throws -> Bool) =
+            ("Export Review Copy", { $0.click("Continue") })
+        let chooseDestination: (OpenedPDF, Bool) -> URL? = { _, _ in destination }
+        for page in [1, 2] {
+            try ReaderPasswordSmoke.drive([exportChoice, ("Could not export review copy", { dialog in
+                try ReaderUISmoke.require(dialog.hasText(message), "The missing helper error did not explain how to retry.")
+                return dialog.click("OK")
+            })]) { workspace.runReviewExport(choosing: chooseDestination) }
+            tab.go(to: page)
+            try ReaderUISmoke.wait("page navigation after failed export") {
+                tab.pageNumber == page && tab.view.visiblePages.contains { tab.opened.document.index(for: $0) == page - 1 }
+            }
+            try ReaderUISmoke.require(workspace.active === tab && content?.contains("payment") == true
+                                      && tab.hasReviewDraft && tab.marks.count == 1
+                                      && !FileManager.default.fileExists(atPath: destination.path),
+                                      "The failed export interrupted reading, lost drafts, or published an output.")
+        }
+        try FileManager.default.createSymbolicLink(at: tool, withDestinationURL: installed)
+        try ReaderPasswordSmoke.drive([exportChoice]) { workspace.runReviewExport(choosing: chooseDestination) }
+        try ReaderUISmoke.wait("the successful review export retry") {
+            workspace.active !== tab && !tab.hasReviewDraft && tab.marks.isEmpty
+        }
+        guard let result = workspace.active else { throw Failure(message: "The retried copy did not reopen.") }
+        try ReaderUISmoke.require(result.opened.url == destination && stampCount(result.opened.document) == 1
+                                  && (try result.review.get()).visibleRemarks.map(\.text) == ["Final review"],
+                                  "The successful retry lost the active review or printable signature.")
+        print("review: unavailable helper and retry preserve reading with a visible error; export succeeds when qpdf returns")
+    }
+
+    private static func verifyThumbnails(tab: ReaderTab, review: ReviewRevisions, workspace: Workspace) throws {
+        let thumbnails = workspace.thumbnails
+        try ReaderUISmoke.wait("the reviewed document’s thumbnails") { thumbnails.pdfView === tab.view }
+        func checkColors(highlight: Bool) throws {
+            try ReaderUISmoke.wait("thumbnail with page marker and review visibility \(highlight)") {
+                thumbnails.displayIfNeeded()
+                guard let capture = try? ReaderRaster.ppm(view: thumbnails) else { return false }
+                let pixels = capture.split(separator: 0x0a, maxSplits: 3, omittingEmptySubsequences: false).last ?? Data()
+                let colors = pixels.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    var markerPixels = 0
+                    var highlightPixels = 0
+                    for index in stride(from: 0, to: bytes.count - 2, by: 3) {
+                        let r = Int(bytes[index]), g = Int(bytes[index + 1]), b = Int(bytes[index + 2])
+                        if r > 150 && g < 75 && b < 75 { markerPixels += 1 }
+                        if r >= 235 && g >= 175 && b < 225 && r - b > 22 && g - b > 12 { highlightPixels += 1 }
+                    }
+                    // A few antialiased edge pixels are not an annotation-sized region.
+                    return (markerPixels >= 20, highlightPixels >= 20)
+                }
+                return colors.0 && colors.1 == highlight
+            }
+        }
+        try ReaderUISmoke.require(review.visibleRemarks.first?.kind == "Highlight",
+                                  "Use a reviewed PDF containing an active highlight and the red page marker.")
+        try checkColors(highlight: true)
+        for visible in [false, true] {
+            try ReaderPasswordSmoke.drive([("Review Revisions", { dialog in
+                guard let checkbox = dialog.views.compactMap({ $0 as? NSButton })
+                    .first(where: { $0.title == "Show Review Remarks" }) else { return false }
+                checkbox.state = visible ? .on : .off
+                return dialog.click("Apply")
+            })]) { workspace.reviewRevisions() }
+            try ReaderUISmoke.require(review.state.visible == visible && tab.pageNumber == 1,
+                                      "The review filter changed the reading page or did not apply.")
+            try checkColors(highlight: visible)
+        }
+        print("review: cleaned thumbnail refresh preserves the page marker and restores the highlight")
     }
 
     private static func author(tab: ReaderTab, review: ReviewRevisions, workspace: Workspace,
