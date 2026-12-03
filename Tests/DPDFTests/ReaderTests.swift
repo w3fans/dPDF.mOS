@@ -5337,6 +5337,8 @@ final class ReaderTests: XCTestCase {
         let outerReference = "\(highest + 2) 0 R"
         let contentReference = "\(highest + 3) 0 R"
         let maskReference = "\(highest + 4) 0 R"
+        let patternReference = "\(highest + 5) 0 R"
+        let pattern = Data("% OriginalTileInk\n0 0 0 rg 0 0 4 4 re f\n".utf8)
         let scanReference = try XCTUnwrap((pageInfo["images"] as? [[String: Any]])?.first?["object"] as? String)
         let scanKey = "obj:" + scanReference
         var scanRecord = try XCTUnwrap(structure.objects[scanKey] as? [String: Any])
@@ -5358,17 +5360,22 @@ final class ReaderTests: XCTestCase {
         }
         pageDictionary.removeValue(forKey: "/Resources")
         pageDictionary["/Contents"] = contentReference
-        parent["/Resources"] = ["/XObject": ["/Outer": outerReference]]
+        parent["/Resources"] = ["/XObject": ["/Outer": outerReference], "/Pattern": ["/Tile": patternReference]]
         let objects: [String: Any] = [
             "obj:" + pageReference: ["value": pageDictionary],
             "obj:" + parentReference: ["value": parent],
             "obj:" + innerReference: form(inner, resources: originalResources),
             "obj:" + outerReference: form(Data("/Inner Do\n".utf8), resources: ["/XObject": ["/Inner": innerReference]]),
-            "obj:" + contentReference: stream(Data("/Outer Do\n".utf8), dictionary: [:]),
+            "obj:" + contentReference: stream(Data("/Outer Do\nq /Pattern cs /Tile scn 10 10 16 16 re f Q\n".utf8),
+                                              dictionary: [:]),
             scanKey: scanRecord,
             "obj:" + maskReference: stream(mask, dictionary: [
                 "/Type": "/XObject", "/Subtype": "/Image", "/Width": 120, "/Height": 80,
                 "/ColorSpace": "/DeviceGray", "/BitsPerComponent": 8,
+            ]),
+            "obj:" + patternReference: stream(pattern, dictionary: [
+                "/Type": "/Pattern", "/PatternType": 1, "/PaintType": 1, "/TilingType": 1,
+                "/BBox": [0, 0, 8, 8], "/XStep": 8, "/YStep": 8, "/Resources": [:],
             ]),
         ]
         let patch = directory.file("nested-scan.json")
@@ -5385,6 +5392,7 @@ final class ReaderTests: XCTestCase {
         let recompress = directory.file("recompress")
         let changeForm = directory.file("change-form")
         let changeMask = directory.file("change-mask")
+        let changePattern = directory.file("change-pattern")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -5405,6 +5413,10 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changeMask.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/OriginalScanMask/ModifiedScanMask/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changePattern.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/OriginalTileInk/ModifiedTileInk/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -5447,6 +5459,17 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(tab.marks.count, 2)
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
         try FileManager.default.removeItem(at: changeMask)
+        try Data().write(to: changePattern)
+        do {
+            try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)
+            XCTFail("Published a copy with a changed page tiling pattern")
+            return
+        } catch ReviewError.verificationFailed(.pageStreams) {
+            XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+            XCTAssertEqual(tab.marks.count, 2)
+            XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
+        }
+        try FileManager.default.removeItem(at: changePattern)
         try Data().write(to: recompress)
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
             guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -5507,6 +5530,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertNotNil(bytes.range(of: jpeg))
             XCTAssertNotNil(bytes.range(of: inner))
             XCTAssertNotNil(bytes.range(of: mask))
+            XCTAssertNotNil(bytes.range(of: pattern))
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)

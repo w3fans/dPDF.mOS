@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m46 - 2026-12-03
+
+- Verify original page resource streams, including tiling patterns and embedded fonts, before publishing review copies with signatures or stamps.
+
 ## 0.1.64-m45 - 2026-12-03
 
 - Embed high-bit-depth PNG scans with 8-bit color and transparency samples, matching Fedora’s exported page representation.

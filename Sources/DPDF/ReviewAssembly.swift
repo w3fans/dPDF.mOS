@@ -140,72 +140,28 @@ enum ReviewAssembly {
         return (try Data(contentsOf: output, options: .mappedIfSafe), identifiers)
     }
 
-    private struct PageStreams {
-        let contents: [String]
-        let images: [String: String]
-
-        init(_ page: [String: Any]) throws {
-            let failure = ReviewError.verificationFailed(.pageStreams)
-            guard let contents = page["contents"] as? [String],
-                  let images = page["images"] as? [[String: Any]] else { throw failure }
-            self.contents = contents
-            var references: [String: String] = [:]
-            for image in images {
-                guard let name = image["name"] as? String, let reference = image["object"] as? String,
-                      references.updateValue(reference, forKey: name) == nil else { throw failure }
-            }
-            self.images = references
-        }
-
-        var orderedReferences: [String] {
-            contents + images.keys.sorted().compactMap { images[$0] }
-        }
-    }
-
-    private struct ResourceStreams {
+    private struct PageResources {
         let objects: [String: Any]
 
-        func dictionary(_ value: Any?) throws -> [String: Any] {
-            guard let value, !(value is NSNull) else { return [:] }
-            if let dictionary = value as? [String: Any] { return dictionary }
-            if let reference = value as? String, let record = objects["obj:" + reference] as? [String: Any],
-               let dictionary = record["value"] as? [String: Any] { return dictionary }
-            throw ReviewError.verificationFailed(.pageStreams)
+        func record(_ reference: String) throws -> [String: Any] {
+            guard let record = objects["obj:" + reference] as? [String: Any] else {
+                throw ReviewError.verificationFailed(.pageStreams)
+            }
+            return record
         }
 
-        func pageXObjects(_ page: [String: Any]) throws -> [String: Any] {
+        func inheritedResources(on page: [String: Any]) throws -> Any {
             var reference = page["object"]
             var visited: Set<String> = []
             while let nodeID = reference as? String, visited.insert(nodeID).inserted {
-                let node = try dictionary(nodeID)
-                if let resources = node["/Resources"], !(resources is NSNull) {
-                    return try xObjects(in: resources)
+                guard let node = try record(nodeID)["value"] as? [String: Any] else {
+                    throw ReviewError.verificationFailed(.pageStreams)
                 }
+                if let resources = node["/Resources"], !(resources is NSNull) { return resources }
                 reference = node["/Parent"]
             }
-            guard reference == nil || reference is NSNull else {
-                throw ReviewError.verificationFailed(.pageStreams)
-            }
-            return [:]
-        }
-
-        func xObjects(in resources: Any?) throws -> [String: Any] {
-            try dictionary(dictionary(resources)["/XObject"])
-        }
-
-        func stream(_ reference: String) throws -> [String: Any] {
-            guard let record = objects["obj:" + reference] as? [String: Any],
-                  let stream = record["stream"] as? [String: Any],
-                  let dictionary = stream["dict"] as? [String: Any] else {
-                throw ReviewError.verificationFailed(.pageStreams)
-            }
-            return dictionary
-        }
-
-        func imageMask(_ value: Any?) -> Any? {
-            guard let reference = value as? String,
-                  let record = objects["obj:" + reference] as? [String: Any] else { return value }
-            return record["value"] ?? value
+            guard reference == nil || reference is NSNull else { throw ReviewError.verificationFailed(.pageStreams) }
+            return [String: Any]()
         }
     }
 
@@ -223,56 +179,53 @@ enum ReviewAssembly {
         guard let outputPages = metadata["pages"] as? [[String: Any]], source.pages.count == outputPages.count,
               let outputObjects = metadata["qpdf"] as? [[String: Any]], outputObjects.count == 2
         else { throw failure }
-        let original = try source.pages.map(PageStreams.init)
-        let rewritten = try outputPages.map(PageStreams.init)
-        guard zip(original, rewritten).allSatisfy({
-            $0.contents.count == $1.contents.count && Set($0.images.keys) == Set($1.images.keys)
-        }) else { throw failure }
-        var pairs = Set(zip(original.flatMap(\.orderedReferences), rewritten.flatMap(\.orderedReferences))
-            .map { StreamPair(source: $0.0, output: $0.1) })
-        let sourceResources = ResourceStreams(objects: source.objects)
-        let outputResources = ResourceStreams(objects: outputObjects[1])
-        var pending: [StreamPair] = []
-        func appendXObjects(_ before: [String: Any], _ after: [String: Any]) throws {
-            guard Set(before.keys) == Set(after.keys) else { throw failure }
-            for name in before.keys {
-                guard let original = before[name] as? String, let rewritten = after[name] as? String
-                else { throw failure }
-                pending.append(StreamPair(source: original, output: rewritten))
-            }
-        }
-        for (before, after) in zip(source.pages, outputPages) {
-            try appendXObjects(sourceResources.pageXObjects(before), outputResources.pageXObjects(after))
-        }
+        let sourceResources = PageResources(objects: source.objects)
+        let outputResources = PageResources(objects: outputObjects[1])
+        var pairs: Set<StreamPair> = []
         var visited: Set<StreamPair> = []
-        // Form XObjects can share resources or refer back to a previously visited form.
-        while let pair = pending.popLast() {
-            guard visited.insert(pair).inserted else { continue }
-            try execution?.checkPreparation()
-            let before = try sourceResources.stream(pair.source)
-            let after = try outputResources.stream(pair.output)
-            let subtype = before["/Subtype"] as? String
-            guard subtype == after["/Subtype"] as? String else { throw failure }
-            if subtype == "/Image" {
-                for key in ["/SMask", "/Mask"] {
-                    switch (sourceResources.imageMask(before[key]), outputResources.imageMask(after[key])) {
-                    case (nil, nil), (is NSNull, is NSNull):
-                        break
-                    case (let original as String, let rewritten as String) where original == "/None" && rewritten == original:
-                        break
-                    case (let original as [Int], let rewritten as [Int]) where key == "/Mask" && original == rewritten:
-                        break
-                    case (let original as String, let rewritten as String)
-                        where original.hasSuffix(" R") && rewritten.hasSuffix(" R"):
-                        pending.append(StreamPair(source: original, output: rewritten))
-                    default:
-                        throw failure
+        for (before, after) in zip(source.pages, outputPages) {
+            guard let beforeContents = before["contents"] as? [String], let afterContents = after["contents"] as? [String]
+            else { throw failure }
+            var pending: [(Any, Any)] = [
+                (beforeContents, afterContents),
+                (try sourceResources.inheritedResources(on: before), try outputResources.inheritedResources(on: after)),
+            ]
+            // Follow every stream used by page painting, including patterns, fonts and masks.
+            // Starting at Contents and Resources leaves annotation appearances free to change.
+            while let (original, rewritten) = pending.popLast() {
+                try execution?.checkPreparation()
+                let beforeID = reference(original)
+                let afterID = reference(rewritten)
+                if let beforeID, let afterID {
+                    let pair = StreamPair(source: beforeID, output: afterID)
+                    guard visited.insert(pair).inserted else { continue }
+                }
+                if beforeID != nil || afterID != nil {
+                    let beforeObject = try beforeID.map(sourceResources.record) ?? ["value": original]
+                    let afterObject = try afterID.map(outputResources.record) ?? ["value": rewritten]
+                    if let beforeValue = beforeObject["value"], let afterValue = afterObject["value"] {
+                        guard reference(beforeValue) == nil, reference(afterValue) == nil else { throw failure }
+                        pending.append((beforeValue, afterValue))
+                    } else {
+                        guard let beforeID, let afterID,
+                              let beforeStream = beforeObject["stream"] as? [String: Any],
+                              let afterStream = afterObject["stream"] as? [String: Any],
+                              let beforeDictionary = beforeStream["dict"], let afterDictionary = afterStream["dict"]
+                        else { throw failure }
+                        pairs.insert(StreamPair(source: beforeID, output: afterID))
+                        pending.append((beforeDictionary, afterDictionary))
                     }
+                } else if let beforeDictionary = original as? [String: Any], let afterDictionary = rewritten as? [String: Any] {
+                    for key in Set(beforeDictionary.keys).union(afterDictionary.keys) {
+                        pending.append((beforeDictionary[key] ?? NSNull(), afterDictionary[key] ?? NSNull()))
+                    }
+                } else if let beforeArray = original as? [Any], let afterArray = rewritten as? [Any] {
+                    guard beforeArray.count == afterArray.count else { throw failure }
+                    pending.append(contentsOf: zip(beforeArray, afterArray))
+                } else {
+                    guard let value = original as? NSObject, value.isEqual(rewritten) else { throw failure }
                 }
             }
-            try appendXObjects(sourceResources.xObjects(in: before["/Resources"]),
-                               outputResources.xObjects(in: after["/Resources"]))
-            pairs.insert(pair)
         }
         let sourceFiles = try rawStreamFiles(pairs.map(\.source), from: input, directory: directory,
                                              tool: tool, execution: execution)
@@ -283,6 +236,11 @@ enum ReviewAssembly {
             guard let source = sourceFiles[pair.source], let result = outputFiles[pair.output],
                   FileManager.default.contentsEqual(atPath: source, andPath: result) else { throw failure }
         }
+    }
+
+    private static func reference(_ value: Any) -> String? {
+        guard let candidate = value as? String, candidate.first?.isNumber == true, candidate.hasSuffix(" R") else { return nil }
+        return candidate
     }
 
     private static func rawStreamFiles(_ references: [String], from pdf: URL, directory: URL, tool: URL,
