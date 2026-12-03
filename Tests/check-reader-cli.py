@@ -509,8 +509,8 @@ def check_export_cancellation(binary, make_pdf, qpdf):
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-page-export-") as directory:
         root = Path(directory)
         base = {key: value for key, value in os.environ.items() if not key.startswith("DPDF_SMOKE_")}
-        photo = root / "input.png"
-        donor = root / "donor.pdf"
+        photo = root / "input with PDF suffix.pdf"
+        donor = root / "donor with JPEG suffix.jpeg"
         photo.write_bytes(mark_png())
         donor.write_bytes(make_pdf(4))
         donors_before = (photo.read_bytes(), donor.read_bytes())
@@ -1032,6 +1032,24 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
                 assert exported["qpdf"][1]["obj:" + page]["value"]["/Rotate"] == (
                     90 if operation == "rotate-right" else 270
                 )
+
+        image_named_pdf = root / "scan with PDF suffix.pdf"
+        pdf_named_image = root / "contract with JPEG suffix.jpeg"
+        image_named_pdf.write_bytes(mark_png())
+        pdf_named_image.write_bytes(sources[donor])
+        mixed = root / "mixed input result.pdf"
+        call(binary, "--assemble", "merge", primary, mixed, "", "", image_named_pdf, pdf_named_image, donor)
+        call(qpdf, "--check", mixed)
+        result = structure(mixed)
+        assert len(result["pages"]) == 15
+        assert [(image["width"], image["height"]) for image in result["pages"][10]["images"]] == [(24, 16)]
+        assert streams(result)[:10] == original and streams(result)[11:] == inserted * 2
+        assert image_named_pdf.read_bytes() == mark_png() and pdf_named_image.read_bytes() == sources[donor]
+        alias = root / "scan alias.png"
+        os.link(image_named_pdf, alias)
+        assert call(binary, "--assemble", "merge", primary, alias, "", "", image_named_pdf,
+                    check=False).returncode
+        assert alias.read_bytes() == image_named_pdf.read_bytes() == mark_png()
 
         target = root / "existing.pdf"
         target.write_bytes(b"previous output")

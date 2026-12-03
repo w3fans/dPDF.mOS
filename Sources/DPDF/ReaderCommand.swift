@@ -211,12 +211,8 @@ enum ReaderCommand {
         }
         let source = try OpenedPDF(url: URL(fileURLWithPath: arguments[1]), protectedPDFTool: tool)
         let destination = URL(fileURLWithPath: arguments[2])
-        let inputs: [PageInput] = try paths.map { path in
-            let url = URL(fileURLWithPath: path)
-            if ["png", "jpg", "jpeg"].contains(url.pathExtension.lowercased()) {
-                return .image(try ImagePageSource(url: url))
-            }
-            return .pdf(try OpenedPDF(url: url, protectedPDFTool: tool))
+        let inputs = try paths.map { path in
+            try PageInput(url: URL(fileURLWithPath: path), protectedPDFTool: tool)
         }
         let edit = PageEdit(mode: mode, pages: arguments[3], sourcePages: arguments[4], inputs: inputs)
         if PDFSignatures.hasSignedFields(in: source.document) || inputs.contains(where: {

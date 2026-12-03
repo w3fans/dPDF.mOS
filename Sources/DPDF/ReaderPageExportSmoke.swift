@@ -83,10 +83,18 @@ enum ReaderPageExportSmoke {
         switch mode {
         case .retry:
             try FileManager.default.removeItem(at: arm)
-            result = nil
-            workspace.writeEditedCopy(of: tab, edit: edit, to: output) { result = $0 }
-            try ReaderUISmoke.wait("the retried page export") { result != nil }
-            try result?.get()
+            let urls = entries.map { URL(fileURLWithPath: $0) }
+            try ReaderPasswordSmoke.drive([
+                ("Edit Pages", { dialog in
+                    guard let operation = dialog.views.compactMap({ $0 as? NSPopUpButton })
+                        .first(where: { $0.item(withTitle: PageEditMode.append.rawValue) != nil }) else { return false }
+                    operation.selectItem(withTitle: PageEditMode.append.rawValue)
+                    return dialog.click("Continue")
+                }),
+            ]) {
+                workspace.runPageEditor(choosingInputs: { _ in urls }) { _ in output }
+            }
+            try ReaderUISmoke.wait("the retried page export to reopen") { workspace.active?.opened.url == output }
             try ReaderUISmoke.require(workspace.active?.opened.url == output
                                       && workspace.active?.opened.document.pageCount == 55,
                                       "The retry did not publish and open the 55-page copy.")

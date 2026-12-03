@@ -188,6 +188,10 @@ The Fedora-compatible `--assemble` entry point uses the native page assembly
 backend with qpdf. Its packaged tests verify all eight operation names, ordered
 and repeated page selections, exact raw page streams, last-page replacement
 bookmarks, and source and destination preservation on failure.
+Native and command-line assembly detect PNG and JPEG signatures before trying
+the PDF reader. The GUI reads the selected files in the cancellable export
+worker. The fixtures append mixed sources with misleading or missing
+extensions, compare retained streams, and reject output aliases of image inputs.
 The command-line `--overlay` accepts Fedora placement recipes and adds editable
 image objects without rewriting original page streams. The packaged test checks
 physical placement on a rotated and cropped page with a custom unit, alpha, and

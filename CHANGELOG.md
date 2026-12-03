@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m43 - 2026-12-03
+
+- Identify PDF, PNG and JPEG page inputs by their contents and read them in the cancellable export job. Mixed input lists also accept files with missing or misleading extensions.
+
 ## 0.1.64-m42 - 2026-12-03
 
 - Restore the page operation and ranges when reopening the editor after a failed or cancelled export.

@@ -919,7 +919,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     @objc func editPages() { runPageEditor(choosing: choosePageEditDestination) }
 
-    func runPageEditor(choosing destination: (OpenedPDF) -> URL?) {
+    func runPageEditor(choosingInputs: ((PageEditMode) -> [URL]?)? = nil, choosing destination: (OpenedPDF) -> URL?) {
         guard let active, !modalInProgress, activeSaves == 0 else { return }
         guard active.marks.isEmpty, !active.hasReviewDraft else {
             presentError("Unsaved PDF drafts", error: PDFMarkError.draftsRequireExport)
@@ -971,13 +971,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
             }
             preparePageExport(of: active, mode: mode, range: range, sourcePages: incoming.stringValue,
-                              current: current, choosing: destination)
+                              current: current, choosingInputs: choosingInputs ?? choosePageEditInputs, choosing: destination)
             return
         }
     }
 
     private func preparePageExport(of tab: ReaderTab, mode: PageEditMode, range: String, sourcePages: String,
-                                   current: Int, choosing destination: (OpenedPDF) -> URL?) {
+                                   current: Int, choosingInputs: (PageEditMode) -> [URL]?,
+                                   choosing destination: (OpenedPDF) -> URL?) {
         let original = tab.opened
         var selectedPages = range
         if mode == .reorder {
@@ -987,32 +988,35 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             selectedPages = order
         }
         guard confirmEditedCopy(of: original) else { return }
-        do {
-            var inputs: [PageInput] = []
-            if mode.usesExternalFile {
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.pdf, .png, .jpeg]
-                panel.allowsMultipleSelection = mode == .append
-                guard panel.runModal() == .OK else { return }
-                inputs = try panel.urls.map { try PageInput(url: $0) }
+        guard let inputs = mode.usesExternalFile ? choosingInputs(mode) : [],
+              let destination = destination(original) else { return }
+        let settings = ReaderTab.PageEditorSettings(mode: mode, pages: selectedPages, sourcePages: sourcePages)
+        tab.pendingPageEditorSettings = settings
+        let complete: (Result<Void, Error>) -> Void = { [weak self, weak tab] result in
+            switch result {
+            case .success:
+                tab?.pendingPageEditorSettings = nil
+            case .failure(PDFExportError.cancelled):
+                break
+            case .failure(let error):
+                self?.presentError("Could not save \(destination.lastPathComponent)", error: error)
             }
-            guard let destination = destination(original) else { return }
-            let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: sourcePages, inputs: inputs)
-            tab.pendingPageEditorSettings = .init(mode: mode, pages: selectedPages, sourcePages: sourcePages)
-            writeEditedCopy(of: tab, edit: edit, to: destination,
-                            allowUnencryptedOutput: original.document.isEncrypted) { [weak self, weak tab] result in
-                switch result {
-                case .success:
-                    tab?.pendingPageEditorSettings = nil
-                case .failure(PDFExportError.cancelled):
-                    break
-                case .failure(let error):
-                    self?.presentError("Could not save \(destination.lastPathComponent)", error: error)
-                }
-            }
-        } catch {
-            presentError("Could not edit pages", error: error)
         }
+        startPageExport(of: tab, to: destination, allowUnencryptedOutput: original.document.isEncrypted,
+                        completion: complete) { execution in
+            let snapshots = try inputs.map {
+                try PageInput(url: $0, protectedPDFTool: original.assemblyTool, execution: execution)
+            }
+            return PageEdit(mode: settings.mode, pages: settings.pages, sourcePages: settings.sourcePages, inputs: snapshots)
+        }
+    }
+
+    private func choosePageEditInputs(for mode: PageEditMode) -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.title = "Choose PDF, PNG, or JPEG Files"
+        panel.allowedContentTypes = [.data]
+        panel.allowsMultipleSelection = mode == .append
+        return panel.runModal() == .OK ? panel.urls : nil
     }
 
     private func choosePageEditDestination(of source: OpenedPDF) -> URL? {
@@ -1930,13 +1934,20 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     func writeEditedCopy(of tab: ReaderTab, edit: PageEdit, to url: URL, allowUnencryptedOutput: Bool = false,
                          completion: ((Result<Void, Error>) -> Void)? = nil) {
+        startPageExport(of: tab, to: url, allowUnencryptedOutput: allowUnencryptedOutput, completion: completion) { _ in edit }
+    }
+
+    private func startPageExport(of tab: ReaderTab, to url: URL, allowUnencryptedOutput: Bool,
+                                 completion: ((Result<Void, Error>) -> Void)?,
+                                 prepareEdit: @escaping (PrintExecution) throws -> PageEdit) {
         guard !copyExports.values.contains(where: { $0.kind == .pages }) else { return }
         let opened = tab.opened
         let protected = tabs.filter { $0 !== tab }.map { $0.opened.source }
         let execution = PrintExecution()
         let job = CopyExport(tab: tab, kind: .pages, execution: execution)
         publishCopy(of: tab, to: url, reopen: true, export: job, completion: completion) {
-            try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput,
+            let edit = try prepareEdit(execution)
+            return try edit.stage(opened, to: url, protecting: protected, allowUnencryptedOutput: allowUnencryptedOutput,
                            execution: execution)
         }
     }

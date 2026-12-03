@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 import PDFKit
@@ -17,6 +18,7 @@ enum PageEditError: LocalizedError {
     case outputUnavailable
     case assemblyFailed
     case invalidBookmarkCoordinate
+    case inputChanged
 
     var errorDescription: String? {
         switch self {
@@ -33,6 +35,7 @@ enum PageEditError: LocalizedError {
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         case .invalidBookmarkCoordinate: return "An unsupported bookmark coordinate prevents preserving the page destination."
+        case .inputChanged: return "A page input changed while it was being read. Choose it again and retry."
         }
     }
 }
@@ -267,10 +270,41 @@ enum PageInput {
     case image(ImagePageSource)
 
     init(url: URL) throws {
-        if url.pathExtension.lowercased() == "pdf" {
-            self = .pdf(try OpenedPDF(url: url))
+        try self.init(url: url, protectedPDFTool: nil)
+    }
+
+    init(url: URL, protectedPDFTool: URL?, execution: PrintExecution? = nil) throws {
+        try execution?.checkPreparation()
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw PDFError.systemError() }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        let source = try PDFSource(url: url, descriptor: descriptor)
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0 else { throw PDFError.systemError() }
+        let expected = Int(attributes.st_size)
+        let png: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
+        let jpeg: [UInt8] = [255, 216, 255]
+        var bytes = try handle.read(upToCount: 16) ?? Data()
+        let isImage = bytes.starts(with: png) || bytes.starts(with: jpeg)
+        if isImage, expected > ImagePageSource.byteLimit { throw PageEditError.invalidImage }
+        while bytes.count < expected {
+            try execution?.checkPreparation()
+            guard let chunk = try handle.read(upToCount: min(64 * 1024, expected - bytes.count)),
+                  !chunk.isEmpty else { throw PageEditError.inputChanged }
+            bytes.append(chunk)
+        }
+        var finalAttributes = stat()
+        guard fstat(descriptor, &finalAttributes) == 0 else { throw PDFError.systemError() }
+        guard bytes.count == expected, Int(finalAttributes.st_size) == expected,
+              finalAttributes.st_mtimespec.tv_sec == attributes.st_mtimespec.tv_sec,
+              finalAttributes.st_mtimespec.tv_nsec == attributes.st_mtimespec.tv_nsec
+        else { throw PageEditError.inputChanged }
+        try execution?.checkPreparation()
+        if isImage {
+            self = .image(ImagePageSource(source: source, bytes: bytes))
         } else {
-            self = .image(try ImagePageSource(url: url))
+            self = .pdf(try OpenedPDF(url: url, snapshot: bytes, source: source, protectedPDFTool: protectedPDFTool))
         }
     }
 
@@ -304,6 +338,11 @@ struct ImagePageSource {
 
     let source: PDFSource
     let bytes: Data
+
+    fileprivate init(source: PDFSource, bytes: Data) {
+        self.source = source
+        self.bytes = bytes
+    }
 
     init(url: URL) throws {
         let handle = try FileHandle(forReadingFrom: url)
