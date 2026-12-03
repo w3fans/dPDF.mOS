@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m16 - 2026-12-03
+
+- Restore the reading anchor after PDFKit finishes a deferred layout pass. Discard pending corrections when the reader navigates or interacts with a newer view.
+
 ## 0.1.64-m15 - 2026-12-03
 
 - Add native password workflow smoke modes for retry, Escape, and queued opens. Verify byte-identical encrypted Save As and explicit confirmation before writing an unencrypted marked copy.

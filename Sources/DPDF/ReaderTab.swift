@@ -215,7 +215,7 @@ final class ReaderTab {
     func go(to number: Int) {
         guard (1...opened.document.pageCount).contains(number),
               let page = opened.document.page(at: number - 1) else { return }
-        view.cancelResizeAnchor()
+        view.cancelViewportAnchors()
         view.go(to: page)
         updateFixedZoom()
         refit()
@@ -289,14 +289,14 @@ final class ReaderTab {
     }
 
     func fit(_ mode: ZoomMode) {
-        view.cancelResizeAnchor()
+        view.cancelViewportAnchors()
         zoomMode = mode
         refit()
     }
 
     func setZoom(_ factor: CGFloat, at point: NSPoint? = nil) {
         guard factor.isFinite else { return }
-        view.cancelResizeAnchor()
+        view.cancelViewportAnchors()
         zoomMode = .fixed
         fixedZoom = min(6, max(0.1, factor))
         updateFixedZoom(at: point)
@@ -360,6 +360,7 @@ final class ReaderTab {
         if let page = selection.pages.first {
             go(to: opened.document.index(for: page) + 1)
         }
+        view.cancelViewportAnchors()
         view.go(to: selection)
     }
 
@@ -418,6 +419,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private weak var rectangularSelection: PDFSelection?
     private var resizePending = false
     private var resizeAnchor: (page: PDFPage, point: CGPoint)?
+    private var viewportCorrection: UUID?
     override var acceptsFirstResponder: Bool { true }
 
     func armPageGesture(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
@@ -614,6 +616,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     override func setFrameSize(_ newSize: NSSize) {
         let scheduleResize = frame.size != newSize && !resizePending && didResize != nil
         if scheduleResize {
+            viewportCorrection = nil
             resizePending = true
             if window != nil, bounds.width > 30, bounds.height > 30,
                let page = viewportPage(at: viewportCenter) {
@@ -636,7 +639,10 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
         }
     }
 
-    func cancelResizeAnchor() { resizeAnchor = nil }
+    func cancelViewportAnchors() {
+        resizeAnchor = nil
+        viewportCorrection = nil
+    }
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -653,7 +659,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        cancelResizeAnchor()
+        cancelViewportAnchors()
         guard !handleWheelZoom(event) else { return }
         super.scrollWheel(with: event)
         didScrollViewport?()
@@ -746,12 +752,28 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     }
 
     func placeViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint? = nil) {
+        viewportCorrection = nil
+        adjustViewport(on: page, anchor: anchor, at: point)
+        guard window != nil else { return }
+        let correction = UUID()
+        viewportCorrection = correction
+        // PDFKit can update the page frame after its synchronous scale or
+        // layout pass. Reapply the same anchor once the run loop settles.
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak page] in
+            guard let self, viewportCorrection == correction else { return }
+            viewportCorrection = nil
+            guard let page, window != nil, page.document === document else { return }
+            adjustViewport(on: page, anchor: anchor, at: point)
+        }
+    }
+
+    private func adjustViewport(on page: PDFPage, anchor: CGPoint, at point: CGPoint?) {
         guard let scroll = documentView?.enclosingScrollView else { return }
         scroll.layoutSubtreeIfNeeded()
         let clip = scroll.contentView
         // Some PDFKit versions adjust the document view during the first scroll
         // after changing scale. Measure the remaining error from the new layout.
-        for _ in 0..<2 {
+        for _ in 0..<3 {
             let newPoint = clip.convert(convert(anchor, from: page), from: self)
             let target = clip.convert(point ?? viewportCenter, from: self)
             let dx = newPoint.x - target.x

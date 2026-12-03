@@ -461,6 +461,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             navigationFeedback = nil
             let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
             if let active {
+                active.view.cancelViewportAnchors()
                 cancelPageGesture()
                 active.view.removeFromSuperview()
             }
@@ -2051,6 +2052,11 @@ final class ReaderWindow: NSWindow {
         if attachedSheet == nil, let workspace {
             if event.type == .keyDown, event.keyCode == 53, workspace.dismissReaderTools() { return }
             if let reader = workspace.active?.view {
+                switch event.type {
+                case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown:
+                    reader.cancelViewportAnchors()
+                default: break
+                }
                 if event.type == .scrollWheel, reader.handleWheelZoom(event) { return }
                 if reader.handlePageGesture(event) { return }
             }

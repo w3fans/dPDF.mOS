@@ -82,7 +82,11 @@ keyboard wrap, tab-local search and numeric fields, and closure and reopening.
 `DPDF_SMOKE_TAB_SNAPSHOT` captures the selected overflow tab. With
 `DPDF_SMOKE_VIEWPORT`, the window checks page-relative reading position during
 zoom, toggling Find and the sidebar, and resizing across three layouts, two
-zoom modes, and two rotations. Other Fedora reader smoke modes remain open.
+zoom modes, and two rotations. The viewport applies one follow-up correction
+after a deferred PDFKit layout and drops obsolete corrections on navigation
+or input. A native regression displaces the clip view after zoom and checks
+anchor recovery and immediate navigation with the original tolerances.
+Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a
 private AppKit pasteboard. Missing files and unsaved review drafts leave the

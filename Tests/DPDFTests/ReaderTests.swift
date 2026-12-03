@@ -2072,6 +2072,13 @@ final class ReaderTests: XCTestCase {
             XCTAssertEqual(actual.y, expected.y, accuracy: 1.5, file: file, line: line)
         }
         assertAnchor(pointerAnchor, at: pointer)
+        var displaced = clip.bounds
+        displaced.origin.x += 8
+        clip.scroll(to: clip.constrainBoundsRect(displaced).origin)
+        scroll.reflectScrolledClipView(clip)
+        XCTAssertGreaterThan(abs(view.convert(pointer, to: page).x - pointerAnchor.x), 1.5)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        assertAnchor(pointerAnchor, at: pointer)
         let readingAnchor = view.convert(try visibleCenter(), to: page)
         tab.setLayout(.singlePageContinuous)
         assertAnchor(readingAnchor, at: try visibleCenter())
@@ -2081,6 +2088,10 @@ final class ReaderTests: XCTestCase {
         assertAnchor(readingAnchor, at: try visibleCenter())
         XCTAssertEqual(tab.pageNumber, 2)
         XCTAssertEqual(page.rotation, 90)
+        tab.setZoom(2.8)
+        tab.go(to: 3)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        XCTAssertEqual(tab.pageNumber, 3)
         XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
