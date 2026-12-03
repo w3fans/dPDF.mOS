@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m20 - 2026-12-03
+
+- Verify original page content and nested Form and image streams before saving review copies with signatures or stamps. Exercise mixed, filtered, and clean exports on a nested JPEG scan.
+
 ## 0.1.64-m19 - 2026-12-03
 
 - Add cross-process draft recovery checks for changed and missing source PDFs, explicit discard, clearing disabled recovery, and password-protected drafts. Keep diagnostic preferences separate from the reader’s preferences.

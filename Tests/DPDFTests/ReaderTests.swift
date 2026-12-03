@@ -5179,17 +5179,59 @@ final class ReaderTests: XCTestCase {
         let scan = directory.file("scan.jpg")
         try jpeg.write(to: scan)
         let captured = directory.file("captured.pdf")
+        let flat = directory.file("flat.pdf")
         let input = directory.file("scanned.pdf")
         let snapshot = try PageInput(url: scan).editingSnapshot(photoSize: CGSize(width: 612, height: 792),
                                                                allowReviewMetadata: false)
         try snapshot.bytes.write(to: captured)
-        try PageAssembly.run(tool, arguments: [captured.path, "--stream-data=uncompress", input.path])
+        try PageAssembly.run(tool, arguments: [captured.path, "--stream-data=uncompress", flat.path])
+        let structure = try PageAssembly.DocumentMetadata(from: flat, into: directory.file("flat.json"),
+                                                          tool: tool, includeStreams: true)
+        let pageInfo = try XCTUnwrap(structure.pages.first)
+        let pageReference = try XCTUnwrap(pageInfo["object"] as? String)
+        var pageDictionary = try XCTUnwrap(try structure.object(pageReference) as? [String: Any])
+        let originalResources = try XCTUnwrap(pageDictionary["/Resources"])
+        let parentReference = try XCTUnwrap(pageDictionary["/Parent"] as? String)
+        var parent = try XCTUnwrap(try structure.object(parentReference) as? [String: Any])
+        let operators = try XCTUnwrap(try rawStreams(at: flat, in: directory, tool: tool).first)
+        var inner = Data("% OriginalScanForm\n".utf8)
+        for encodedStream in operators {
+            inner.append(try XCTUnwrap(Data(base64Encoded: encodedStream)))
+            inner.append(0x0a)
+        }
+        let highest = try XCTUnwrap(structure.header["maxobjectid"] as? Int)
+        let innerReference = "\(highest + 1) 0 R"
+        let outerReference = "\(highest + 2) 0 R"
+        let contentReference = "\(highest + 3) 0 R"
+        func stream(_ data: Data, dictionary: [String: Any]) -> [String: Any] {
+            ["stream": ["dict": dictionary, "data": data.base64EncodedString()]]
+        }
+        func form(_ data: Data, resources: Any) -> [String: Any] {
+            stream(data, dictionary: ["/Type": "/XObject", "/Subtype": "/Form",
+                                      "/BBox": [0, 0, 612, 792], "/Resources": resources])
+        }
+        pageDictionary.removeValue(forKey: "/Resources")
+        pageDictionary["/Contents"] = contentReference
+        parent["/Resources"] = ["/XObject": ["/Outer": outerReference]]
+        let objects: [String: Any] = [
+            "obj:" + pageReference: ["value": pageDictionary],
+            "obj:" + parentReference: ["value": parent],
+            "obj:" + innerReference: form(inner, resources: originalResources),
+            "obj:" + outerReference: form(Data("/Inner Do\n".utf8), resources: ["/XObject": ["/Inner": innerReference]]),
+            "obj:" + contentReference: stream(Data("/Outer Do\n".utf8), dictionary: [:]),
+        ]
+        let patch = directory.file("nested-scan.json")
+        try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]]).write(to: patch)
+        try PageAssembly.run(tool, arguments: [flat.path, "--update-from-json=" + patch.path,
+                                               "--stream-data=preserve", input.path])
         let sourceBytes = try Data(contentsOf: input)
         XCTAssertNotNil(sourceBytes.range(of: jpeg))
+        XCTAssertNotNil(sourceBytes.range(of: inner))
         let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
 
         let rewriteLog = directory.file("rewrites.log")
         let recompress = directory.file("recompress")
+        let changeForm = directory.file("change-form")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -5202,6 +5244,10 @@ final class ReaderTests: XCTestCase {
                 "\(tool.path)" "$@" || exit $?
                 "\(tool.path)" "$output" --stream-data=compress "$output.recompressed" || exit $?
                 exec mv "$output.recompressed" "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeForm.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/OriginalScanForm/ModifiedScanForm/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -5225,6 +5271,14 @@ final class ReaderTests: XCTestCase {
         let output = directory.file("review-and-marks.pdf")
         let previousCopy = Data("existing destination".utf8)
         try previousCopy.write(to: output)
+        try Data().write(to: changeForm)
+        XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
+            guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
+                return XCTFail("Expected verification to reject a changed nested form stream, got \($0)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+        try FileManager.default.removeItem(at: changeForm)
         try Data().write(to: recompress)
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
             guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -5281,7 +5335,9 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try ReviewRevisions(document: filteredPDF).visibleRemarks.map(\.text), ["Scanned original"])
         for copy in [output, clean, filtered] {
             XCTAssertEqual(try rawStreams(at: copy, in: directory, tool: tool), inputStreams)
-            XCTAssertNotNil(try Data(contentsOf: copy).range(of: jpeg))
+            let bytes = try Data(contentsOf: copy)
+            XCTAssertNotNil(bytes.range(of: jpeg))
+            XCTAssertNotNil(bytes.range(of: inner))
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)

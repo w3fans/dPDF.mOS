@@ -135,7 +135,7 @@ enum ReviewAssembly {
                                                 "--object-streams=preserve", "--min-version=1.4", output.path],
                              execution: execution)
         try PageAssembly.run(tool, arguments: ["--check", output.path], execution: execution)
-        try verifyPageStreams(source.pages, from: input, in: output, directory: directory,
+        try verifyPageStreams(source, from: input, in: output, directory: directory,
                               tool: tool, execution: execution)
         return (try Data(contentsOf: output, options: .mappedIfSafe), identifiers)
     }
@@ -162,32 +162,102 @@ enum ReviewAssembly {
         }
     }
 
-    private static func verifyPageStreams(_ sourcePages: [[String: Any]], from input: URL, in output: URL,
+    private struct ResourceStreams {
+        let objects: [String: Any]
+
+        func dictionary(_ value: Any?) throws -> [String: Any] {
+            guard let value, !(value is NSNull) else { return [:] }
+            if let dictionary = value as? [String: Any] { return dictionary }
+            if let reference = value as? String, let record = objects["obj:" + reference] as? [String: Any],
+               let dictionary = record["value"] as? [String: Any] { return dictionary }
+            throw ReviewError.verificationFailed(.pageStreams)
+        }
+
+        func pageXObjects(_ page: [String: Any]) throws -> [String: Any] {
+            var reference = page["object"]
+            var visited: Set<String> = []
+            while let nodeID = reference as? String, visited.insert(nodeID).inserted {
+                let node = try dictionary(nodeID)
+                if let resources = node["/Resources"], !(resources is NSNull) {
+                    return try xObjects(in: resources)
+                }
+                reference = node["/Parent"]
+            }
+            guard reference == nil || reference is NSNull else {
+                throw ReviewError.verificationFailed(.pageStreams)
+            }
+            return [:]
+        }
+
+        func xObjects(in resources: Any?) throws -> [String: Any] {
+            try dictionary(dictionary(resources)["/XObject"])
+        }
+
+        func stream(_ reference: String) throws -> [String: Any] {
+            guard let record = objects["obj:" + reference] as? [String: Any],
+                  let stream = record["stream"] as? [String: Any],
+                  let dictionary = stream["dict"] as? [String: Any] else {
+                throw ReviewError.verificationFailed(.pageStreams)
+            }
+            return dictionary
+        }
+    }
+
+    private struct StreamPair: Hashable {
+        let source: String
+        let output: String
+    }
+
+    private static func verifyPageStreams(_ source: PageAssembly.DocumentMetadata, from input: URL, in output: URL,
                                           directory: URL, tool: URL, execution: PrintExecution?) throws {
         let failure = ReviewError.verificationFailed(.pageStreams)
         let manifest = directory.appendingPathComponent("output-pages.json")
-        let metadata = try inspect(output, arguments: ["--json-key=pages"], into: manifest,
+        let metadata = try inspect(output, arguments: ["--json-key=pages", "--json-key=qpdf"], into: manifest,
                                    tool: tool, execution: execution)
-        guard let outputPages = metadata["pages"] as? [[String: Any]], sourcePages.count == outputPages.count
+        guard let outputPages = metadata["pages"] as? [[String: Any]], source.pages.count == outputPages.count,
+              let outputObjects = metadata["qpdf"] as? [[String: Any]], outputObjects.count == 2
         else { throw failure }
-        let original = try sourcePages.map(PageStreams.init)
+        let original = try source.pages.map(PageStreams.init)
         let rewritten = try outputPages.map(PageStreams.init)
         guard zip(original, rewritten).allSatisfy({
             $0.contents.count == $1.contents.count && Set($0.images.keys) == Set($1.images.keys)
         }) else { throw failure }
-        let sourceReferences = original.flatMap(\.orderedReferences)
-        let outputReferences = rewritten.flatMap(\.orderedReferences)
-        let sourceFiles = try rawStreamFiles(sourceReferences, from: input, directory: directory,
-                                             tool: tool, execution: execution)
-        let outputFiles = try rawStreamFiles(outputReferences, from: output, directory: directory,
-                                             tool: tool, execution: execution)
-        let comparisons = Dictionary(grouping: zip(sourceReferences, outputReferences), by: { $0.0 })
-        for (reference, pairs) in comparisons {
-            for candidate in Set(pairs.map { $0.1 }) {
-                try execution?.checkPreparation()
-                guard let source = sourceFiles[reference], let result = outputFiles[candidate],
-                      FileManager.default.contentsEqual(atPath: source, andPath: result) else { throw failure }
+        var pairs = Set(zip(original.flatMap(\.orderedReferences), rewritten.flatMap(\.orderedReferences))
+            .map { StreamPair(source: $0.0, output: $0.1) })
+        let sourceResources = ResourceStreams(objects: source.objects)
+        let outputResources = ResourceStreams(objects: outputObjects[1])
+        var pending: [StreamPair] = []
+        func appendXObjects(_ before: [String: Any], _ after: [String: Any]) throws {
+            guard Set(before.keys) == Set(after.keys) else { throw failure }
+            for name in before.keys {
+                guard let original = before[name] as? String, let rewritten = after[name] as? String
+                else { throw failure }
+                pending.append(StreamPair(source: original, output: rewritten))
             }
+        }
+        for (before, after) in zip(source.pages, outputPages) {
+            try appendXObjects(sourceResources.pageXObjects(before), outputResources.pageXObjects(after))
+        }
+        var visited: Set<StreamPair> = []
+        // Form XObjects can share resources or refer back to a previously visited form.
+        while let pair = pending.popLast() {
+            guard visited.insert(pair).inserted else { continue }
+            try execution?.checkPreparation()
+            let before = try sourceResources.stream(pair.source)
+            let after = try outputResources.stream(pair.output)
+            guard before["/Subtype"] as? String == after["/Subtype"] as? String else { throw failure }
+            try appendXObjects(sourceResources.xObjects(in: before["/Resources"]),
+                               outputResources.xObjects(in: after["/Resources"]))
+            pairs.insert(pair)
+        }
+        let sourceFiles = try rawStreamFiles(pairs.map(\.source), from: input, directory: directory,
+                                             tool: tool, execution: execution)
+        let outputFiles = try rawStreamFiles(pairs.map(\.output), from: output, directory: directory,
+                                             tool: tool, execution: execution)
+        for pair in pairs {
+            try execution?.checkPreparation()
+            guard let source = sourceFiles[pair.source], let result = outputFiles[pair.output],
+                  FileManager.default.contentsEqual(atPath: source, andPath: result) else { throw failure }
         }
     }
 
