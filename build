@@ -22,7 +22,7 @@ for directory in Sources Tests; do
 done
 
 if [[ "$mode" == test ]]; then
-  swift test --configuration "$configuration"
+  python3 "$source_root/Tests/run-native-tests.py" "$configuration"
 fi
 
 swift build --configuration "$configuration"
@@ -36,4 +36,6 @@ plutil -lint "$bundle/Contents/Info.plist"
 printf 'Built %s\n' "$bundle"
 if [[ "$mode" == test ]]; then
   python3 "$source_root/Tests/check-reader-cli.py" "$bundle"
+  python3 "$source_root/Tests/check-render-tiles.py" --binary "$bundle/Contents/MacOS/dPDF" \
+    --report "$stage/render-tile-report.json"
 fi

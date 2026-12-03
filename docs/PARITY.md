@@ -233,8 +233,12 @@ raster metrics are specific to Fedora.
 ## Validation
 
 `./build test` ran under `/app/dPDF.mOS` on Apple silicon with macOS 27.2.1.
-Nine XCTest cases use generated fixtures and an AppKit workspace window. The
-suite also exercises selected-tab visibility when twelve tabs overflow the strip.
+Native XCTest uses generated fixtures and an AppKit workspace window. The
+suite exercises selected-tab visibility when twelve tabs overflow the strip.
+The routine packaged gate also runs 76 shared raster cases, including inherited
+geometry, negative origins, forms, JPEG and large scanned pages. It retains
+per-case pixel comparisons, the binary hash and the upstream revision. The
+initial Apple silicon run on v0.1.64-m54 reported zero changed pixels in all 76 cases.
 The packaged smoke used generated 50-page and cropped/rotated 3-page PDFs,
 verified 100 matches, stepped to the third match on page 2, selected a bookmark,
 rotated and fit the view, saved a copy and reopened it via the file picker.

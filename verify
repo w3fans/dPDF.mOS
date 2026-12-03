@@ -61,6 +61,17 @@ def sha256(path):
             digest.update(block)
     return digest.hexdigest()
 
+binary_hash = sha256(bundle / "Contents/MacOS/dPDF")
+tile_path = run / "build" / "render-tile-report.json"
+tile_report = json.loads(tile_path.read_text())
+if (tile_report["status"] != "passed" or tile_report["engine"] != "pdfkit"
+        or tile_report["binary_sha256"] != binary_hash
+        or tile_report["upstream_commit"] != contract["upstream_git_commit"]
+        or tile_report["contract_revision"] != contract["revision"]
+        or len(tile_report["cases"]) != 76
+        or any(case["status"] != "passed" for case in tile_report["cases"])):
+    raise SystemExit("Tile corpus receipt does not match the verified source and binary.")
+
 receipt = {
     "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
     "source_commit": commit,
@@ -81,9 +92,11 @@ receipt = {
         "source_policy": "passed",
         "native_xctest": "passed",
         "native_clipboard": "passed" if os.getenv("DPDF_ISOLATED_CLIPBOARD") == "1" else "not_run",
+        "native_tile_corpus": "passed",
         "bundle_build": "passed",
     },
-    "binary_sha256": sha256(bundle / "Contents/MacOS/dPDF"),
+    "binary_sha256": binary_hash,
+    "render_tile_report_sha256": sha256(tile_path),
     "bundle_zip_sha256": sha256(run / "dPDF.zip"),
     "scope": "Optimized native XCTest and local development bundle",
 }

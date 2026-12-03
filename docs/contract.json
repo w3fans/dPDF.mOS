@@ -1,10 +1,12 @@
 {
-  "revision": 3,
+  "revision": 4,
   "upstream_repository": "https://github.com/w3fans/dPDF",
   "upstream_product_version": "0.1.64",
   "upstream_git_commit": "5db152f5a9f7e29b7bc5394364f2d8d0c6d03be8",
   "fixtures": {
     "Tests/Fixtures/make-sample.py": "59f9ba4e5bcf2661491011e85ae65c3bec2a36ac876431a3c8d63827339a9318",
-    "Tests/Fixtures/check-reader.py": "4781bc5c75b439893493f6fa77dae0dc5fc6bbae3cd8df5263b9097163591689"
+    "Tests/Fixtures/check-reader.py": "4781bc5c75b439893493f6fa77dae0dc5fc6bbae3cd8df5263b9097163591689",
+    "Tests/Fixtures/tile-corpus.py": "daf93d9829388447c56d02296521f2b06b84b2704cc1b0b79f38f5c7e3b424d8",
+    "Tests/Fixtures/page-photo.jpg": "31572ce204726029c3521c9794fc501b8943b410f9986e987857336e1af54497"
   }
 }

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Run every Swift-discovered XCTest in fresh processes on the current Mac."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+
+
+DIALOG_TEST = "DPDFTests.ReaderTests/testNativeFileDialogsCanCancelWithoutChangingOpenDocument"
+STARTED = re.compile(r"^Test Case '-\[(\S+) (\S+)\]' started\.$", re.MULTILINE)
+
+
+def run_tests(bundle, names):
+    command = ["xcrun", "xctest", "-XCTest", ",".join(names), bundle]
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+    except subprocess.TimeoutExpired as error:
+        if error.stdout:
+            print(error.stdout.decode(errors="replace"), end="", flush=True)
+        raise
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    observed = [f"{suite}/{method}" for suite, method in STARTED.findall(result.stdout)]
+    if sorted(observed) != sorted(names):
+        raise SystemExit(f"XCTest executed {observed}; expected {names}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("configuration", choices=("debug", "release"))
+    configuration = ["--configuration", parser.parse_args().configuration]
+    listing = subprocess.check_output(["swift", "test", "list", *configuration], text=True, timeout=600)
+    names = sorted(line for line in listing.splitlines() if line)
+    if not names or len(names) != len(set(names)) or DIALOG_TEST not in names:
+        raise SystemExit("Swift did not discover the expected native XCTest cases.")
+    products = subprocess.check_output(["swift", "build", *configuration, "--show-bin-path"], text=True).strip()
+    bundle = Path(products) / "DPDFTests.xctest"
+
+    # Isolate AppKit's file-dialog service. Bound other groups to avoid accumulating PDFKit and window state.
+    run_tests(bundle, [DIALOG_TEST])
+    names.remove(DIALOG_TEST)
+    for start in range(0, len(names), 13):
+        run_tests(bundle, names[start:start + 13])
+    print(f"Native XCTest ran all {len(names) + 1} discovered cases on separate test processes.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

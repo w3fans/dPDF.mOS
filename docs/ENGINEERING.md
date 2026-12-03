@@ -60,7 +60,12 @@ responsibilities. Preserve this architecture when adding controls or tooling.
 `./build test` runs XCTest and assembles a local app. `./verify` archives a commit,
 runs source policy and optimized native XCTest, builds the same source into a
 bundle, and records the commit, tree, toolchain, runtime architecture, binary
-architecture and artifact hashes. Its output includes logs and a receipt.
+architecture and artifact hashes. Its output includes logs, a receipt and the
+76-case PDFKit raster comparison report from the shared Fedora fixture corpus.
+The receipt verifies the report against the exact built binary and contract.
+The AppKit file-dialog test runs in its own XCTest process. The remaining
+Swift-discovered tests run in bounded groups from the same build, and the
+runner checks that every selected case started.
 Set `DPDF_BUILD_ROOT` or `DPDF_VERIFY_ROOT` to redirect generated output.
 Both commands are noninteractive. Local verification skips the general pasteboard test.
 The hosted VM runs it without touching a developer's clipboard. A bundled source fixture is attributed in
