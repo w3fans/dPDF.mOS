@@ -200,6 +200,7 @@ def check_password_smoke(binary, make_pdf, qpdf):
                          DPDF_SMOKE_PASSWORD_PAGES_OUTPUT=str(extracted))
             assert "incorrect-password retry succeeded" in log and "retains the printable stamp" in log
             assert "invalid page range corrected before confirmation and ordered extraction" in log
+            assert "retry retained the range after refusal to overwrite the encrypted source" in log
             assert source.read_bytes() == copy.read_bytes()
             assert qcheck("--requires-password", copy, check=False).returncode == 0
             assert qcheck("--is-encrypted", edited, check=False).returncode == 2

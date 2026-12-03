@@ -169,9 +169,12 @@ enum ReaderPasswordSmoke {
     private static func extractProtectedPages(_ workspace: Workspace, tab: ReaderTab, output: URL) throws {
         let count = tab.opened.document.pageCount
         let selection = "\(count),1,\(count)"
+        func rangeField(in dialog: Dialog) -> NSTextField? {
+            dialog.views.compactMap { $0 as? NSTextField }
+                .first { $0.accessibilityLabel() == "Page numbers or order" }
+        }
         func select(_ range: String, in dialog: Dialog) -> Bool {
-            guard let field = dialog.views.compactMap({ $0 as? NSTextField })
-                .first(where: { $0.accessibilityLabel() == "Page numbers or order" }) else { return false }
+            guard let field = rangeField(in: dialog) else { return false }
             field.stringValue = range
             field.currentEditor()?.string = range
             return dialog.click("Continue")
@@ -193,8 +196,31 @@ enum ReaderPasswordSmoke {
         }
         try ReaderUISmoke.require(!askedForDestination && workspace.active === tab,
                                   "Declining the unencrypted page export requested a destination or switched tabs.")
+        let protected = tab.opened.url
+        var acknowledgedFailure = false
         try drive([
             ("Edit Pages", { select(selection, in: $0) }),
+            (warning, { $0.click("Continue") }),
+            ("Could not save " + protected.lastPathComponent, { dialog in
+                guard dialog.hasText(PDFError.protectedSource.localizedDescription) else { return false }
+                acknowledgedFailure = dialog.click("OK")
+                return acknowledgedFailure
+            }),
+        ]) {
+            workspace.runPageEditor { _ in protected }
+            let deadline = ProcessInfo.processInfo.systemUptime + 7
+            while !acknowledgedFailure && ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        try ReaderUISmoke.require(try Data(contentsOf: protected) == tab.opened.snapshot,
+                                  "The rejected destination changed the encrypted source.")
+        try drive([
+            ("Edit Pages", { dialog in
+                guard let field = rangeField(in: dialog) else { return false }
+                try ReaderUISmoke.require(field.stringValue == selection, "Reopening the page editor lost the failed range.")
+                return dialog.click("Continue")
+            }),
             (warning, { $0.click("Continue") }),
         ]) {
             workspace.runPageEditor { _ in
@@ -204,6 +230,8 @@ enum ReaderPasswordSmoke {
         }
         try ReaderUISmoke.require(askedForDestination, "Confirming the protected page export did not request a destination.")
         try ReaderUISmoke.wait("the protected page extraction to reopen") { workspace.active?.opened.url == output }
+        try ReaderUISmoke.require(tab.pendingPageEditorSettings == nil && workspace.active?.pendingPageEditorSettings == nil,
+                                  "A completed export left stale settings on the source or new tab.")
         guard let copy = workspace.active?.opened.document else { throw Failure(message: "The extracted PDF is missing.") }
         try ReaderUISmoke.require(!copy.isEncrypted && copy.pageCount == 3,
                                   "Confirmed extraction did not produce the expected unencrypted pages.")
@@ -213,6 +241,7 @@ enum ReaderPasswordSmoke {
         }
         workspace.select(tab)
         print("password: invalid page range corrected before confirmation and ordered extraction")
+        print("password: retry retained the range after refusal to overwrite the encrypted source")
     }
 
     struct Dialog {

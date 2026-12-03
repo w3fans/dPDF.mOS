@@ -130,6 +130,8 @@ It also corrects an invalid page range before the unencrypted-copy warning,
 declines the export, then confirms a repeated and reordered extraction.
 The packaged check compares the stored page streams with a decrypted fixture
 and verifies the source ciphertext.
+The same check rejects the encrypted source as a destination, reopens the
+page editor with its previous range, and retries with a separate destination.
 When Core Graphics accepts a Unicode password that PDFKit rejects, qpdf
 prepares an encrypted reading copy with a temporary password, the same
 permission bits, and the same authenticated role. Save As writes the original

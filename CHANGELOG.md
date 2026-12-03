@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m42 - 2026-12-03
+
+- Restore the page operation and ranges when reopening the editor after a failed or cancelled export.
+
 ## 0.1.64-m41 - 2026-12-03
 
 - Validate page selections in the editor before asking for export confirmation or a destination. Correct the range in the same dialog.

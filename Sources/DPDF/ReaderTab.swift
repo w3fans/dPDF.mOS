@@ -34,6 +34,13 @@ final class ReaderTab {
     let view = ReaderPageView()
     let search: DocumentSearch
     var savedCopy: URL?
+    struct PageEditorSettings {
+        let mode: PageEditMode
+        let pages: String
+        let sourcePages: String
+    }
+
+    var pendingPageEditorSettings: PageEditorSettings?
     private var cachedReview: Result<ReviewRevisions, Error>?
     var review: Result<ReviewRevisions, Error> {
         if let cachedReview { return cachedReview }

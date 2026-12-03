@@ -7,9 +7,10 @@ private final class PageEditModePicker: NSPopUpButton {
     let sourcePages = NSTextField()
     var mode: PageEditMode { PageEditMode.allCases[indexOfSelectedItem] }
 
-    init() {
+    init(mode: PageEditMode) {
         super.init(frame: .zero, pullsDown: false)
         addItems(withTitles: PageEditMode.allCases.map(\.rawValue))
+        selectItem(withTitle: mode.rawValue)
         target = self
         action = #selector(updateSourcePages)
         sourcePages.setAccessibilityLabel("Source page numbers")
@@ -933,10 +934,12 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         modalInProgress = true
         defer { modalInProgress = false }
 
-        let action = PageEditModePicker()
-        let pages = NSTextField(string: String(current))
+        let pending = active.pendingPageEditorSettings
+        let action = PageEditModePicker(mode: pending?.mode ?? .extract)
+        let pages = NSTextField(string: pending?.pages ?? String(current))
         pages.setAccessibilityLabel("Page numbers or order")
         let incoming = action.sourcePages
+        if let pending { incoming.stringValue = pending.sourcePages }
         for field in [pages, incoming] {
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
         }
@@ -995,8 +998,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             guard let destination = destination(original) else { return }
             let edit = PageEdit(mode: mode, pages: selectedPages, sourcePages: sourcePages, inputs: inputs)
+            tab.pendingPageEditorSettings = .init(mode: mode, pages: selectedPages, sourcePages: sourcePages)
             writeEditedCopy(of: tab, edit: edit, to: destination,
-                            allowUnencryptedOutput: original.document.isEncrypted)
+                            allowUnencryptedOutput: original.document.isEncrypted) { [weak self, weak tab] result in
+                switch result {
+                case .success:
+                    tab?.pendingPageEditorSettings = nil
+                case .failure(PDFExportError.cancelled):
+                    break
+                case .failure(let error):
+                    self?.presentError("Could not save \(destination.lastPathComponent)", error: error)
+                }
+            }
         } catch {
             presentError("Could not edit pages", error: error)
         }
