@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m7 - 2026-12-03
+
+- Declare PDF 1.4 or newer for native review copies that add markup appearances. Verify the saved highlight and underline streams and their rendered colors on a rotated page.
+
 ## 0.1.64-m6 - 2026-12-03
 
 - Add the headless detail-tile check for PDFKit. It compares independently rendered tiles with the full-page reference and can save the reference as a protected PPM output.

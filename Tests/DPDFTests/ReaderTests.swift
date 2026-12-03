@@ -5050,6 +5050,7 @@ final class ReaderTests: XCTestCase {
         let raw = Data("trailer\n<<".utf8)
         let trailer = try XCTUnwrap(original.range(of: raw))
         var source = original
+        source.replaceSubrange(0..<8, with: "%PDF-1.3".utf8)
         source.replaceSubrange(trailer, with: Data("trailer <<".utf8))
         let metadata = Data("""
             {"schema_version":2,"workspace":"d790ba9d-5414-4a2e-a004-55c338baabf1","current":1,
@@ -5065,6 +5066,15 @@ final class ReaderTests: XCTestCase {
         let additions: [ReviewAssembly.ModelRemark] = [.init(page: 0, remark: note), .init(page: 1, remark: highlight)]
         let annotated = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
                                                             adding: additions, pageCount: 2)
+        XCTAssertTrue(annotated.starts(with: "%PDF-1.4".utf8))
+        var current = source
+        current.replaceSubrange(0..<8, with: "%PDF-1.7".utf8)
+        let newer = try ReviewCatalog.replacingMetadata(in: current, with: metadata, inserting: true,
+                                                         adding: additions, pageCount: 2)
+        XCTAssertTrue(newer.starts(with: "%PDF-1.7".utf8))
+        let notesOnly = try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
+                                                             adding: [.init(page: 0, remark: note)], pageCount: 2)
+        XCTAssertTrue(notesOnly.starts(with: "%PDF-1.3".utf8))
         XCTAssertThrowsError(try ReviewCatalog.replacingMetadata(in: source, with: metadata, inserting: true,
                                                                   adding: additions, pageCount: 1))
         let document = try XCTUnwrap(PDFDocument(data: annotated))
@@ -5320,8 +5330,8 @@ final class ReaderTests: XCTestCase {
         if tool != nil {
             XCTAssertTrue(marks[3].hasAppearanceStream)
         }
-        XCTAssertTrue(marks[1].hasAppearanceStream)
-        XCTAssertTrue(marks[2].hasAppearanceStream)
+        XCTAssertTrue(try Data(contentsOf: output).starts(with: "%PDF-1.4".utf8))
+        try checkRenderedReviewMarkup(on: savedPage, annotations: marks[1...2])
         XCTAssertEqual(marks[1].bounds.minX, 200, accuracy: 0.1)
         XCTAssertEqual(marks[1].bounds.maxY, 420, accuracy: 0.1)
         let catalog = try XCTUnwrap(saved.document.documentRef?.catalog)
@@ -5348,6 +5358,54 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: input), bytes)
         XCTAssertEqual(try Data(contentsOf: other), otherBytes)
+    }
+
+    private func checkRenderedReviewMarkup(on page: PDFPage, annotations: ArraySlice<PDFAnnotation>) throws {
+        let pageRef = try XCTUnwrap(page.pageRef)
+        var entries: CGPDFArrayRef?
+        XCTAssertTrue(CGPDFDictionaryGetArray(try XCTUnwrap(pageRef.dictionary), "Annots", &entries))
+        let array = try XCTUnwrap(entries)
+        let raster = try ReaderRaster.render(page, width: 1000)
+        defer { withExtendedLifetime(raster) {} }
+        let pixels = try ReaderRaster.pixels(in: raster)
+        let frame = CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
+        let crop = page.bounds(for: .cropBox)
+        let sideways = page.rotation % 180 != 0
+        let displayed = CGRect(x: 0, y: 0, width: sideways ? crop.height : crop.width,
+                              height: sideways ? crop.width : crop.height)
+        let scale = CGAffineTransform(scaleX: frame.width / displayed.width, y: frame.height / displayed.height)
+        let transform = pageRef.getDrawingTransform(.cropBox, rect: displayed, rotate: 0, preserveAspectRatio: false)
+            .concatenating(scale)
+        for index in annotations.indices {
+            let annotation = annotations[index]
+            var raw: CGPDFDictionaryRef?
+            var appearance: CGPDFDictionaryRef?
+            var stream: CGPDFStreamRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(array, index, &raw))
+            XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(raw), "AP", &appearance))
+            XCTAssertTrue(CGPDFDictionaryGetStream(try XCTUnwrap(appearance), "N", &stream))
+            let normal = try XCTUnwrap(stream)
+            var format = CGPDFDataFormat.raw
+            let operators = try XCTUnwrap(CGPDFStreamCopyData(normal, &format)) as Data
+            let isHighlight = annotation.type == "Highlight"
+            XCTAssertTrue(String(decoding: operators, as: UTF8.self).contains(isHighlight ? "/Highlight gs" : "RG 1 w"))
+            let bounds = annotation.bounds.applying(transform).integral.intersection(frame)
+            XCTAssertFalse(bounds.isEmpty)
+            guard !bounds.isEmpty else { continue }
+            var colored = 0
+            for y in (raster.height - Int(bounds.maxY))..<(raster.height - Int(bounds.minY)) {
+                for x in Int(bounds.minX)..<Int(bounds.maxX) {
+                    let offset = y * raster.bytesPerRow + x * 4
+                    let red = Int(pixels[offset])
+                    let green = Int(pixels[offset + 1])
+                    let blue = Int(pixels[offset + 2])
+                    if isHighlight ? red > 150 && green > 120 && red - blue > 28 : blue - red > 25 {
+                        colored += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(colored, 20, "\(annotation.type ?? "Markup") should draw within its bounds")
+        }
     }
 
     func testReviewCopiesFilterOrRemoveOwnedThreadsAndKeepForeignAnnotations() throws {

@@ -80,6 +80,12 @@ enum ReviewCatalog {
         var firstNewObject = 0
         var edits: [Replacement] = []
         if !additions.isEmpty {
+            // PDFKit may save as PDF 1.3. Authored markup uses the same
+            // appearance contract as the qpdf path, which requires PDF 1.4.
+            if additions.contains(where: { $0.remark.kind != "Text" }),
+               data.starts(with: "%PDF-1.".utf8), data.count >= 8, (48...51).contains(data[7]) {
+                edits.append(Replacement(range: 7..<8, bytes: Data("4".utf8)))
+            }
             let trailerRange = NSRange(location: 0, length: trailer.utf16.count)
             let sizeField = try NSRegularExpression(pattern: #"/Size\s+(\d+)\b"#).matches(in: trailer, range: trailerRange)
             guard sizeField.count == 1, let sizeRange = Range(sizeField[0].range(at: 1), in: trailer),
