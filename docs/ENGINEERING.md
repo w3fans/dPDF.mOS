@@ -74,6 +74,26 @@ and carry no distribution secrets. Treat each architecture as independently
 verified only after its execution receipt passes. Compilation is separate
 evidence. Record whether the execution environment is hosted or physical.
 
+### Shared mark library verification
+
+On macOS, run this optional check with a built app, Python 3.11 or newer,
+Rust 1.92 or newer, and a local checkout of the primary dPDF repository.
+Cargo needs the pinned dependencies available in its cache or from crates.io.
+
+```sh
+python3 Tests/check-mark-portability.py --upstream-git /path/to/dPDF \
+  --app local-build/dPDF.app
+```
+
+The script extracts the mark library, image decoder, and storage code from
+the upstream commit recorded in `docs/contract.json` and checks the probe's
+dependencies against the upstream lockfile. It creates PNG and JPEG assets in
+the native Marks Studio. The upstream code opens and resizes these assets, then
+imports a new asset from the original image. The Mac CLI reads both results.
+The check also compares the existing image bytes and Mac opacity file after
+the upstream write. The script prints the upstream commit and Mac executable
+hash for the run.
+
 ## Native acceptance
 
 Use generated PDFs. Record the exact commit, artifact hash, macOS version,

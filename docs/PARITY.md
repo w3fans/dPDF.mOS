@@ -169,6 +169,9 @@ The packaged checks verify schema metadata, cleanup, sizing, original bytes and
 the two PNG images. Mac opacity is stored alongside shared metadata. TIFF,
 previously downsampled crops and values outside the shared bounds can still be
 saved as native Mac assets.
+The shared mark verification also exercises the pinned upstream reader and
+writer against native Studio assets in both directions. It runs the upstream
+Rust modules on the Mac test host.
 `DPDF_SMOKE_MARKS_CLIPBOARD` exercises pasting from a private AppKit pasteboard.
 `DPDF_SMOKE_MARKS_SNAPSHOT` captures the open studio to a PPM file.
 The Fedora-compatible `--assemble` entry point uses the native page assembly

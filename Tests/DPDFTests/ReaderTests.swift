@@ -3705,6 +3705,8 @@ final class ReaderTests: XCTestCase {
                                  sourceFormat: "Png", pixels: [20, 10], preferredWidthMM: 40, preferredHeightMM: 20,
                                  aspectLocked: true, cleanup: .standard, importedAt: 5)
         try library.publish(portable, original: png, cleaned: png, thumbnail: png)
+        let portableFolder = library.root.appendingPathComponent(portable.id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: portableFolder.path)
         let portableEntry = try XCTUnwrap(library.entries().first { $0.id == portable.id })
         XCTAssertEqual(portableEntry.widthMM, 40)
         XCTAssertNil(portableEntry.heightMM)
@@ -3720,6 +3722,12 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(listed.aspectLocked)
         XCTAssertEqual(listed.lastUsedAt, 20)
         XCTAssertEqual(try library.entries().count, 2)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: portableFolder.path)
+        XCTAssertThrowsError(try library.entries(strict: true))
+        XCTAssertThrowsError(try library.setDefaultSize(width: 55, height: 23, for: portableEntry))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: portableFolder.path)
+        XCTAssertEqual(try library.asset(for: portableEntry).preferredWidthMM, 50)
     }
 
     func testPlacementDragsAndResizesAnUnlockedMarkOnARotatedCustomUnitPage() throws {

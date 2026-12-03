@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m38 - 2026-12-03
+
+- Read and resize shared marks created with Fedora’s usual directory permissions. Directories writable by other users are rejected.
+
 ## 0.1.64-m37 - 2026-12-03
 
 - Save compatible Marks Studio assets in the shared dPDF format, with the original image, cleaned PNG, thumbnail and portable cleanup settings. macOS retains its opacity setting and keeps native entries for sources such as TIFF.

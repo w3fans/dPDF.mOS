@@ -157,7 +157,7 @@ struct MarkLibrary {
 
     private func withMetadataLock<T>(at folder: URL, name: String, _ operation: () throws -> T) throws -> T {
         try checkRoot()
-        try checkPrivateDirectory(folder)
+        try checkEntryDirectory(folder)
         // The lock file stays put across atomic metadata replacements.
         let lock = folder.appendingPathComponent(name)
         let descriptor = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
@@ -316,7 +316,7 @@ struct MarkLibrary {
     private func imageSource(named name: String, for mark: SavedMark) throws -> ImagePageSource {
         try checkRoot()
         let folder = directory(for: mark)
-        try checkPrivateDirectory(folder)
+        try checkEntryDirectory(folder)
         let url = folder.appendingPathComponent(name)
         guard try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeRegular else {
             throw MarkLibraryError.unavailable
@@ -338,6 +338,12 @@ struct MarkLibrary {
         try checkPrivateDirectory(root, forbiddenPermissions: requirePrivateRoot ? 0o077 : 0o022)
     }
 
+    private func checkEntryDirectory(_ url: URL) throws {
+        // Upstream creates portable asset directories with the caller's umask.
+        let forbidden = MarkAsset.isAssetID(url.lastPathComponent) ? 0o022 : 0o077
+        try checkPrivateDirectory(url, forbiddenPermissions: forbidden)
+    }
+
     private func checkPrivateDirectory(_ url: URL, forbiddenPermissions: Int = 0o077) throws {
         let attributes = try files.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
@@ -352,7 +358,7 @@ struct MarkLibrary {
     }
 
     private func readMetadata(_ name: String, at directory: URL) throws -> Data {
-        try checkPrivateDirectory(directory)
+        try checkEntryDirectory(directory)
         let url = directory.appendingPathComponent(name)
         let attributes = try files.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
