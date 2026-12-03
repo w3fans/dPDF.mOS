@@ -786,6 +786,61 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(tab.search.matches.count, 360)
     }
 
+    func testFindButtonRestartsAndTabSwitchCancelsOnlyPendingResults() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let first = directory.file("find.pdf")
+        let second = directory.file("other.pdf")
+        try fixture(pages: 24, repeats: 8).write(to: first)
+        try fixture(pages: 3).write(to: second)
+        let workspace = Workspace()
+        workspace.openFiles([first, second])
+        defer { workspace.window.orderOut(nil) }
+        let firstTab = try XCTUnwrap(workspace.tabs.first)
+        let secondTab = try XCTUnwrap(workspace.active)
+        workspace.showFind()
+        workspace.searchField.stringValue = "clause 2"
+        workspace.submitFind()
+        try finish(secondTab.search)
+        XCTAssertEqual(secondTab.search.matches.count, 1)
+
+        workspace.select(firstTab)
+        firstTab.setLayout(.singlePage)
+        firstTab.go(to: 19)
+        workspace.showFind()
+        let editor = try XCTUnwrap(workspace.searchField.currentEditor())
+        editor.string = "payment"
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let content = try XCTUnwrap(workspace.window.contentView)
+        let search = try XCTUnwrap(views(in: content).compactMap { $0 as? NSButton }.first { $0.title == "Search" })
+        search.performClick(nil)
+        XCTAssertTrue(firstTab.search.searching)
+        XCTAssertEqual(firstTab.search.query, "payment")
+
+        workspace.select(secondTab)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(firstTab.search.searching)
+        XCTAssertTrue(firstTab.search.matches.isEmpty)
+        XCTAssertEqual(firstTab.pageNumber, 19)
+        XCTAssertEqual(secondTab.search.matches.count, 1)
+        XCTAssertEqual(workspace.searchField.stringValue, "clause 2")
+
+        workspace.select(firstTab)
+        XCTAssertEqual(workspace.searchField.stringValue, "payment")
+        search.performClick(nil)
+        try finish(firstTab.search)
+        XCTAssertEqual(firstTab.search.matches.count, 192)
+        workspace.nextMatch()
+        workspace.nextMatch()
+        XCTAssertEqual(firstTab.search.index, 2)
+        search.performClick(nil)
+        try finish(firstTab.search)
+        XCTAssertEqual(firstTab.search.index, 0)
+        XCTAssertEqual(firstTab.pageNumber, 1)
+        workspace.submitFind()
+        XCTAssertEqual(firstTab.search.index, 1)
+    }
+
     func testFindKeepsAllMatchesNavigableButOnlyHighlightsVisiblePages() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

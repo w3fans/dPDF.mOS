@@ -44,9 +44,9 @@ final class DocumentSearch: NSObject, PDFDocumentDelegate {
         }
     }
 
-    func submit(_ text: String) {
+    func submit(_ text: String, restarting: Bool = false) {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query == self.query, searching || hasCompletedSearch {
+        if !restarting, query == self.query, searching || hasCompletedSearch {
             step(1)
             return
         }

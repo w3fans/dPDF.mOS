@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m40 - 2026-12-03
+
+- Add a Search button to Find and cancel unfinished searches when switching document tabs. Completed results stay with their tabs.
+
 ## 0.1.64-m39 - 2026-12-03
 
 - Report unavailable marks in the Studio and placement dialogs while keeping valid marks selectable. The CLI identifies unreadable entries.

@@ -225,7 +225,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             icon("chevron.up", label: "Previous match", action: #selector(previousMatch)),
             icon("chevron.down", label: "Next match", action: #selector(nextMatch))
         ]
-        configureRow(searchBar, items: [searchField] + searchControls +
+        configureRow(searchBar, items: [searchField, button("Search", action: #selector(restartFind))] + searchControls +
                      [searchStatus, icon("xmark", label: "Close find bar", action: #selector(hideFind))])
         addRow(searchBar, to: root)
         pageGestureHint.textColor = .secondaryLabelColor
@@ -545,7 +545,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if active !== tab {
             navigationFeedback = nil
             let cancelledField = pageField.abortEditing() || zoomField.abortEditing()
+            let cancelledSearchEdit = searchField.abortEditing()
             if let active {
+                active.search.cancelPendingSearch()
                 active.view.cancelViewportAnchors()
                 cancelPageGesture()
                 active.view.removeFromSuperview()
@@ -555,7 +557,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             pin(tab.view, inside: canvas)
             outline.reloadData()
             searchField.stringValue = tab.search.query
-            if cancelledField || !searchVisible { window.makeFirstResponder(tab.view) }
+            if cancelledField || cancelledSearchEdit || !searchVisible { window.makeFirstResponder(tab.view) }
         }
         rebuildTabs()
         refreshControls()
@@ -1988,6 +1990,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func submitFind() { active?.search.submit(searchField.stringValue) }
+    @objc private func restartFind() {
+        active?.search.submit(searchField.currentEditor()?.string ?? searchField.stringValue, restarting: true)
+    }
     @objc func nextMatch() { active?.search.step(1) }
     @objc func previousMatch() { active?.search.step(-1) }
     @objc func nextPage() { active?.move(1) }
