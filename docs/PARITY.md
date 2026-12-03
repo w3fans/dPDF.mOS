@@ -97,9 +97,12 @@ pasteboard unchanged. The diagnostic observes the selected handoff URLs.
 dialog on generated fixtures. It verifies retry and input clearing, Escape,
 queued opens, an exact encrypted Save As, and the confirmation and printable
 stamp in an unencrypted edited copy. The packaged suite tests AES-128 and
-AES-256, including leading and trailing spaces. A separate Unicode AES-256
-fixture verifies the native reader’s distinct limitation message when Core
-Graphics accepts a password that PDFKit rejects.
+AES-256, including a Unicode password with leading and trailing spaces.
+When Core Graphics accepts a Unicode password that PDFKit rejects, qpdf
+prepares an encrypted reading copy with a temporary password, the same
+permission bits, and the same authenticated role. Save As writes the original
+ciphertext. A restricted fixture checks both reader and owner credentials,
+low-quality printing, denied edits, and byte-identical copies.
 The About menu opens an AppKit panel with the full Mac version, author, Mac
 project links, bundled license and notices, and the same support URL and QR
 destination as Fedora. `--smoke-about OUTPUT.ppm [dark]` writes the panel

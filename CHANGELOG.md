@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m18 - 2026-12-03
+
+- Open Unicode-password PDFs through qpdf when PDFKit rejects a valid password. Retain the reader or owner role, exact document permissions, and original encrypted bytes for Save As.
+
 ## 0.1.64-m17 - 2026-12-03
 
 - Keep the nearest page edge at the same relative viewport position when zooming or resizing from a margin or spread gap. Verify the anchor with legacy and overlay scrollbars.

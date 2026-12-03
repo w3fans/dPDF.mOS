@@ -188,6 +188,45 @@ final class ReaderTests: XCTestCase {
         XCTAssertThrowsError(try rotate.write(restricted, to: output, protecting: [], allowUnencryptedOutput: true))
         XCTAssertEqual(try Data(contentsOf: output), beforeRejection)
         XCTAssertEqual(try Data(contentsOf: restricted.url), original)
+
+        let plain = directory.file("unicode-input.pdf")
+        try fixture(pages: 2, rotations: true).write(to: plain)
+        let unicode = directory.file("unicode-locked.pdf")
+        let reader = "  Žig čšž reader  "
+        let owner = "  Žig čšž owner  "
+        let job = directory.file("unicode-encryption.json")
+        let settings: [String: Any] = [
+            "inputFile": plain.path, "outputFile": unicode.path,
+            "encrypt": ["userPassword": reader, "ownerPassword": owner,
+                        "256bit": ["print": "low", "extract": "n", "modify": "none"]],
+        ]
+        XCTAssertTrue(FileManager.default.createFile(atPath: job.path, contents: try JSONSerialization.data(withJSONObject: settings),
+                                                     attributes: [.posixPermissions: 0o600]))
+        try PageAssembly.run(tool, arguments: ["--job-json-file=" + job.path])
+        try FileManager.default.removeItem(at: job)
+        let originalUnicode = try Data(contentsOf: unicode)
+        let readOnly = try OpenedPDF(url: unicode, protectedPDFTool: tool)
+        XCTAssertFalse(readOnly.unlock(withPassword: "  Žig čšž wrong  "))
+        XCTAssertTrue(readOnly.document.isLocked)
+        XCTAssertTrue(readOnly.unlock(withPassword: reader))
+        XCTAssertEqual(readOnly.document.permissionsStatus, .user)
+        XCTAssertFalse(readOnly.document.allowsCopying)
+        XCTAssertFalse(readOnly.document.allowsCommenting)
+        XCTAssertFalse(readOnly.document.allowsDocumentAssembly)
+        let print = try readOnly.printSnapshot()
+        let printable = try print.documentForPrinting()
+        XCTAssertFalse(print.allowsHighQualityPrinting(in: printable))
+        XCTAssertEqual(printable.pageCount, 2)
+        XCTAssertThrowsError(try readOnly.documentForAnnotationPreview())
+        XCTAssertThrowsError(try rotate.write(readOnly, to: output, protecting: [], allowUnencryptedOutput: true))
+        let savedUnicode = directory.file("unicode-copy.pdf")
+        try readOnly.saveAs(savedUnicode)
+        XCTAssertEqual(try Data(contentsOf: savedUnicode), originalUnicode)
+        let asOwner = try OpenedPDF(url: unicode, protectedPDFTool: tool)
+        XCTAssertTrue(asOwner.unlock(withPassword: owner))
+        XCTAssertEqual(asOwner.document.permissionsStatus, .owner)
+        try rotate.write(asOwner, to: output, protecting: [], allowUnencryptedOutput: true)
+        XCTAssertEqual(try Data(contentsOf: unicode), originalUnicode)
     }
 
     func testProtectedReviewAndMarkDraftRecoveryRequiresPasswordAndPreservesCiphertext() throws {

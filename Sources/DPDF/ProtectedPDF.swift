@@ -20,6 +20,28 @@ enum ProtectedPDFError: LocalizedError {
 enum ProtectedPDF {
     private static let limit = 256 * 1024 * 1024
 
+    struct ReaderCopy: Sendable {
+        let bytes: Data
+        let password: String
+        let owner: Bool
+    }
+
+    private struct EncryptionReport: Decodable {
+        let encrypt: Encryption
+
+        struct Encryption: Decodable {
+            let encrypted: Bool
+            let ownerpasswordmatched: Bool
+            let userpasswordmatched: Bool
+            let capabilities: [String: Bool]
+            let parameters: Parameters
+
+            struct Parameters: Decodable {
+                let P: Int
+            }
+        }
+    }
+
     static var installedTool: URL? {
         locateTool(environment: ProcessInfo.processInfo.environment, executable: Bundle.main.executableURL)
     }
@@ -55,6 +77,56 @@ enum ProtectedPDF {
             guard result.starts(with: Data("%PDF-".utf8)) else { throw ProtectedPDFError.decryptionFailed }
             return result
         }
+    }
+
+    static func readerCopy(_ encrypted: Data, password: String, tool: URL) throws -> ReaderCopy {
+        try withInput(encrypted) { input in
+            let original = try encryptionReport(input, password: password, tool: tool)
+            guard original.encrypted, original.ownerpasswordmatched || original.userpasswordmatched else {
+                throw ProtectedPDFError.decryptionFailed
+            }
+            let flags = ["annotate": "modifyannotations", "assemble": "modifyassembly", "extract": "extract",
+                         "form": "modifyforms", "modify-other": "modifyother", "accessibility": "accessibility"]
+            let permissions = try flags.keys.sorted().map { flag in
+                guard let key = flags[flag], let allowed = original.capabilities[key] else {
+                    throw ProtectedPDFError.decryptionFailed
+                }
+                return "--\(flag)=\(allowed ? "y" : "n")"
+            }
+            guard let high = original.capabilities["printhigh"], let low = original.capabilities["printlow"] else {
+                throw ProtectedPDFError.decryptionFailed
+            }
+            let userPassword = UUID().uuidString
+            let ownerPassword = UUID().uuidString
+            let selected = original.ownerpasswordmatched ? ownerPassword : userPassword
+            let print = "--print=" + (high ? "full" : low ? "low" : "none")
+            // The input password goes through stdin. Only the two random reader
+            // passwords go in the private argument file. The output stays encrypted.
+            let args = ["--stream-data=preserve", input.path, "--encrypt", userPassword, ownerPassword, "256"]
+                + permissions + [print, "--", "-"]
+            let arguments = input.deletingLastPathComponent().appendingPathComponent("reader.args")
+            guard FileManager.default.createFile(atPath: arguments.path,
+                                                   contents: Data((args.joined(separator: "\n") + "\n").utf8),
+                                                   attributes: [.posixPermissions: 0o600]) else {
+                throw ProtectedPDFError.decryptionFailed
+            }
+            let rewritten = try run(tool, arguments: ["@" + arguments.path], password: password, outputLimit: limit)
+            let confirmed = try withInput(rewritten) { output in
+                try encryptionReport(output, password: selected, tool: tool)
+            }
+            guard confirmed.encrypted, confirmed.ownerpasswordmatched == original.ownerpasswordmatched,
+                  confirmed.userpasswordmatched != original.ownerpasswordmatched,
+                  confirmed.capabilities == original.capabilities, confirmed.parameters.P == original.parameters.P else {
+                throw ProtectedPDFError.decryptionFailed
+            }
+            return ReaderCopy(bytes: rewritten, password: selected, owner: original.ownerpasswordmatched)
+        }
+    }
+
+    private static func encryptionReport(_ input: URL, password: String, tool: URL) throws -> EncryptionReport.Encryption {
+        let raw = try run(tool, arguments: ["--json", "--json-key=encrypt", input.path],
+                          password: password, outputLimit: 16 * 1024, timeout: 5)
+        return try JSONDecoder().decode(EncryptionReport.self, from: raw).encrypt
     }
 
     static func allowsHighQualityPrinting(_ encrypted: Data, password: String, tool: URL,

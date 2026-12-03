@@ -11,9 +11,11 @@ final class OpenedPDF {
         let isEncrypted: Bool
         fileprivate let password: String?
         fileprivate let tool: URL?
+        fileprivate let readerCopy: ProtectedPDF.ReaderCopy?
 
         func documentForPrinting() throws -> PDFDocument {
-            let document = try OpenedPDF.unlockedDocument(from: bytes, password: password)
+            let document = try OpenedPDF.unlockedDocument(from: readerCopy?.bytes ?? bytes,
+                                                          password: readerCopy?.password ?? password)
             guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
             return document
         }
@@ -34,6 +36,7 @@ final class OpenedPDF {
     let snapshot: Data
     let source: PDFSource
     private var password: String?
+    private var readerCopy: ProtectedPDF.ReaderCopy?
     private let protectedPDFTool: URL?
 
     convenience init(url: URL, protectedPDFTool: URL? = nil) throws {
@@ -58,7 +61,15 @@ final class OpenedPDF {
 
     func unlock(withPassword value: String) -> Bool {
         if !document.isLocked { return true }
-        guard document.unlock(withPassword: value) else { return false }
+        if !document.unlock(withPassword: value) {
+            guard let tool = assemblyTool, acceptsUnicodePasswordInCoreGraphics(value),
+                  let reader = try? ProtectedPDF.readerCopy(snapshot, password: value, tool: tool),
+                  let copy = try? Self.unlockedDocument(from: reader.bytes, password: reader.password),
+                  copy.isEncrypted, !copy.isLocked, copy.pageCount == document.pageCount, copy.pageCount > 0,
+                  copy.permissionsStatus == (reader.owner ? .owner : .user) else { return false }
+            readerCopy = reader
+            document = copy
+        }
         password = value
         return true
     }
@@ -74,7 +85,8 @@ final class OpenedPDF {
         guard !attemptedPresentation, !document.isLocked else { return }
         attemptedPresentation = true
         guard let tool = assemblyTool,
-              let prepared = try? PhysicalPDF.prepare(snapshot, document: document, tool: tool, password: password) else {
+              let prepared = try? PhysicalPDF.prepare(readerCopy?.bytes ?? snapshot, document: document, tool: tool,
+                                                      password: readerCopy?.password ?? password) else {
             return
         }
         document = prepared.0
@@ -82,7 +94,7 @@ final class OpenedPDF {
     }
 
     private func unlockedSnapshot() throws -> PDFDocument {
-        try Self.unlockedDocument(from: snapshot, password: password)
+        try Self.unlockedDocument(from: readerCopy?.bytes ?? snapshot, password: readerCopy?.password ?? password)
     }
 
     private static func unlockedDocument(from snapshot: Data, password: String?) throws -> PDFDocument {
@@ -99,7 +111,8 @@ final class OpenedPDF {
 
     func printSnapshot() throws -> PrintSnapshot {
         guard !document.isLocked, document.allowsPrinting else { throw PrintError.restricted }
-        return PrintSnapshot(bytes: snapshot, isEncrypted: document.isEncrypted, password: password, tool: assemblyTool)
+        return PrintSnapshot(bytes: snapshot, isEncrypted: document.isEncrypted, password: password,
+                             tool: assemblyTool, readerCopy: readerCopy)
     }
 
     func documentForAnnotationPreview() throws -> PDFDocument {
