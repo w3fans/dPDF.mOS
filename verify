@@ -72,6 +72,15 @@ if (tile_report["status"] != "passed" or tile_report["engine"] != "pdfkit"
         or any(case["status"] != "passed" for case in tile_report["cases"])):
     raise SystemExit("Tile corpus receipt does not match the verified source and binary.")
 
+block_path = run / "build" / "block-probe-report.json"
+if block_path.is_file():
+    block = json.loads(block_path.read_text())
+    if (block["status"] != "PASS" or block["binary_sha256"] != binary_hash
+            or block["scope"] != "generated_mac_block_probe_only"
+            or len(block["cases"]) != 32 or len(block["graph_cases"]) != 1
+            or len(block["refusals"]) != 14 or block["qualified_for_secure_export"]):
+        raise SystemExit("Block probe report does not match the verified binary and fixture suite.")
+
 receipt = {
     "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
     "source_commit": commit,
@@ -93,10 +102,12 @@ receipt = {
         "native_xctest": "passed",
         "native_clipboard": "passed" if os.getenv("DPDF_ISOLATED_CLIPBOARD") == "1" else "not_run",
         "native_tile_corpus": "passed",
+        "native_block_probe": "passed" if block_path.is_file() else "not_run",
         "bundle_build": "passed",
     },
     "binary_sha256": binary_hash,
     "render_tile_report_sha256": sha256(tile_path),
+    "block_probe_report_sha256": sha256(block_path) if block_path.is_file() else None,
     "bundle_zip_sha256": sha256(run / "dPDF.zip"),
     "scope": "Optimized native XCTest and local development bundle",
 }

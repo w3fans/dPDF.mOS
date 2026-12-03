@@ -17,6 +17,7 @@ enum ReaderCommand {
         case nativePrint = "--native-print"
         case testNativePrint = "--test-native-print"
         case benchmark = "--benchmark-reader"
+        case probeBlock = "--probe-block"
         case renderTiles = "--check-render-tiles"
         case smokeUI = "--smoke-ui"
         case smokeAbout = "--smoke-about"
@@ -37,6 +38,7 @@ enum ReaderCommand {
             case .nativePrint: return rawValue + " SOURCE CURRENT RANGE fit|actual [PRINTER] [OPEN_PATHS.json] < SNAPSHOT.pdf"
             case .testNativePrint: return rawValue + " SOURCE OUTPUT.pdf CURRENT RANGE fit|actual"
             case .benchmark: return rawValue + " PDF [--compare-eager]"
+            case .probeBlock: return rawValue + " NEW_DIRECTORY GENERATED_CASE"
             case .renderTiles: return rawValue + " PDF PAGE WIDTH HEIGHT ROTATION [REFERENCE.ppm]"
             case .smokeUI: return rawValue + " SAMPLE.pdf"
             case .smokeAbout: return rawValue + " OUTPUT.ppm [dark]"
@@ -48,7 +50,7 @@ enum ReaderCommand {
             switch self {
             case .help, .version: return 0...0
             case .probe, .smokeUI, .smokeMarks: return 1...1
-            case .page, .search: return 2...2
+            case .page, .search, .probeBlock: return 2...2
             case .select: return 6...6
             case .render: return 3...4
             case .assemble: return 5...Int.max
@@ -130,6 +132,9 @@ enum ReaderCommand {
             return
         case .smokeMarks:
             try MarkStudioSmoke.run(URL(fileURLWithPath: arguments[0]))
+            return
+        case .probeBlock:
+            try printJSON(BlockProbe.run(directory: URL(fileURLWithPath: arguments[0]), name: arguments[1]))
             return
         case .renderTiles:
             guard let width = Int(arguments[2]), let height = Int(arguments[3]), let turn = Int(arguments[4]) else {

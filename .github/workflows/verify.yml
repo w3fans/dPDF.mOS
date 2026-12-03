@@ -74,4 +74,5 @@ jobs:
             ${{ runner.temp }}/dpdf-verify/*/verification.log
             ${{ runner.temp }}/dpdf-verify/*/receipt.json
             ${{ runner.temp }}/dpdf-verify/*/build/render-tile-report.json
+            ${{ runner.temp }}/dpdf-verify/*/build/block-probe-report.json
             ${{ runner.temp }}/dpdf-verify/*/dPDF.zip

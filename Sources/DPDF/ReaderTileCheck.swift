@@ -2,8 +2,8 @@ import Darwin
 import PDFKit
 
 enum ReaderTileCheck {
-    // Quartz's image interpolation can sample two pixels beyond the tile core.
-    private static let overlap = 2
+    // Keep a sampling margin for Quartz's JPEG interpolation at enlarged scales.
+    private static let overlap = 16
     private static let edge = 512 - 2 * overlap
 
     enum Failure: LocalizedError {

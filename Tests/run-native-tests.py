@@ -26,6 +26,14 @@ def run_tests(bundle, names):
         raise SystemExit(f"XCTest executed {observed}; expected {names}")
 
 
+def find_bundle(products):
+    bundles = sorted(path for path in products.glob("*.xctest")
+                     if (path / "Contents" / "MacOS" / path.stem).is_file())
+    if len(bundles) != 1:
+        raise SystemExit(f"Expected one XCTest bundle in {products}. Found {bundles}.")
+    return bundles[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("configuration", choices=("debug", "release"))
@@ -35,7 +43,7 @@ def main():
     if not names or len(names) != len(set(names)) or DIALOG_TEST not in names:
         raise SystemExit("Swift did not discover the expected native XCTest cases.")
     products = subprocess.check_output(["swift", "build", *configuration, "--show-bin-path"], text=True).strip()
-    bundle = Path(products) / "DPDFTests.xctest"
+    bundle = find_bundle(Path(products))
 
     # Isolate AppKit's file-dialog service. Bound other groups to avoid accumulating PDFKit and window state.
     run_tests(bundle, [DIALOG_TEST])

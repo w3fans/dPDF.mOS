@@ -4,6 +4,11 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.64-m56 - 2026-12-03
+
+- Add the generated-only block probe for the Fedora fixtures. It uses Core Graphics at 400 dpi and verifies that the fixture’s live block objects are gone and that the second page is preserved.
+- Stabilize the rotated JPEG tile comparison within the existing raster memory cap.
+
 ## 0.1.64-m55 - 2026-12-03
 
 - Preserve embedded page transparency color profiles when exporting review remarks with signatures or stamps. Refuse publication if the original profile stream changes.

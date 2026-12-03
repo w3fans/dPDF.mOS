@@ -80,6 +80,12 @@ def main():
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
+        block_check = [sys.executable, Path(__file__).with_name("check-block-probe.py"),
+                       "--binary", binary, "--qpdf", Path(qpdf).resolve(),
+                       "--output", bundle.parent / "block-probe-report.json"]
+        if shutil.which("pdftoppm") and shutil.which("pdftotext"):
+            block_check.append("--poppler")
+        subprocess.run(block_check, check=True)
     else:
         print("SKIP: command-line assembly, overlay, and review export checks require qpdf")
 
