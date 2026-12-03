@@ -65,6 +65,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open…", to: file, action: #selector(Workspace.openPanel), key: "o", target: workspace)
         add("Recover Draft…", to: file, action: #selector(Workspace.recoverDraft), target: workspace)
         add("Export Review Copy…", to: file, action: #selector(Workspace.exportReviewCopy), target: workspace)
+        add("Cancel Review or Mark Export", to: file, action: #selector(Workspace.cancelDraftExports), target: workspace)
         add("Share PDF…", to: file, action: #selector(Workspace.sharePDF), target: workspace)
         add("Automatically Back Up PDF Drafts", to: file, action: #selector(Workspace.toggleDraftRecovery), target: workspace)
         add("Delete All Recovery Drafts…", to: file, action: #selector(Workspace.deleteRecoveryDrafts), target: workspace)

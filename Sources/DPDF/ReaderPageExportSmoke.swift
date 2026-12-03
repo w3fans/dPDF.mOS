@@ -75,7 +75,7 @@ enum ReaderPageExportSmoke {
         try ReaderUISmoke.wait("page export cancellation and helper exit") {
             result != nil && kill(pid, 0) != 0 && (mode != .quit || quitReply != nil)
         }
-        guard case .failure(let error)? = result, case PageEditError.cancelled = error else {
+        guard case .failure(let error)? = result, case PDFExportError.cancelled = error else {
             throw Failure(message: "The cancelled page export reported the wrong result.")
         }
         try ReaderUISmoke.require(try Data(contentsOf: output) == prior && tab.savedCopy == nil,

@@ -74,7 +74,7 @@ enum ReviewAssembly {
                                                        tool: tool, execution: execution)
         guard source.pages.count == pageCount, let highestID = source.header["maxobjectid"] as? Int, highestID >= 0
         else { throw ReviewError.outputUnavailable }
-        let appearances = try marks.flatMap { try MarkAssembly.prepare($0, in: directory, tool: tool) }
+        let appearances = try marks.flatMap { try MarkAssembly.prepare($0, in: directory, tool: tool, execution: execution) }
         var update = ObjectUpdate(highestID: highestID)
         var identifiers: [Int: Set<String>] = [:]
         if case .replaceReview(let metadata) = catalog {

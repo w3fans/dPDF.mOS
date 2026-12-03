@@ -98,6 +98,11 @@ closing the tab cancels its helper. The page export diagnostic gates the qpdf
 assembly, image replacement metadata and unit rewrite separately. It checks
 that the reader can navigate, closing or quitting reaps the helper without
 publishing a copy, and File → Cancel Page Export allows a successful retry.
+Draft export checks gate decryption, annotation metadata, mark appearances,
+review updates and original-stream verification. File → Cancel Review or Mark
+Export keeps pending marks and remarks recoverable and lets the user retry.
+Closing a tab cancels its export after the existing draft discard confirmation.
+Quit waits for cancellation before presenting the draft discard confirmation.
 Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a

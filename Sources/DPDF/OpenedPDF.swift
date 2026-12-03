@@ -231,6 +231,12 @@ struct PDFSource: Codable, Sendable {
     }
 }
 
+enum PDFExportError: LocalizedError {
+    case cancelled
+
+    var errorDescription: String? { "The PDF export was cancelled." }
+}
+
 final class PDFStagedWrite: Sendable {
     private let temporary: String
     private let output: URL

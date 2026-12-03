@@ -21,7 +21,12 @@ enum ReaderUISmoke {
         if recovery != nil { supported.formUnion(ReaderRecoverySmoke.options) }
         if review != nil { supported.formUnion(ReaderReviewSmoke.options) }
         if physical != nil { supported.formUnion(ReaderPhysicalSmoke.options) }
-        if helper != nil { supported.formUnion(ReaderPageExportSmoke.options) }
+        if let helper {
+            supported.formUnion(ReaderPageExportSmoke.options)
+            if ReaderDraftExportSmoke.modes.contains(helper) {
+                supported.formUnion(["DPDF_SMOKE_PLACEMENT_IMAGE", "DPDF_SMOKE_PASSWORD_VALUE"])
+            }
+        }
         let unknown = modes.subtracting(supported)
         try require(unknown.isEmpty, "Unsupported macOS smoke options: \(unknown.sorted().joined(separator: ", ")).")
         let tabs = modes.contains("DPDF_SMOKE_TABS")
@@ -30,7 +35,11 @@ enum ReaderUISmoke {
                      password != nil || physical == nil && recovery != nil || review != nil].filter { $0 }.count <= 1,
                     "Choose one macOS smoke mode at a time.")
         if let helper {
-            try ReaderPageExportSmoke.run(input, mode: helper, environment: environment)
+            if ReaderDraftExportSmoke.modes.contains(helper) {
+                try ReaderDraftExportSmoke.run(input, mode: helper, environment: environment)
+            } else {
+                try ReaderPageExportSmoke.run(input, mode: helper, environment: environment)
+            }
             return
         }
         if let physical {

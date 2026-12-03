@@ -17,7 +17,6 @@ enum PageEditError: LocalizedError {
     case outputUnavailable
     case assemblyFailed
     case invalidBookmarkCoordinate
-    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -34,7 +33,6 @@ enum PageEditError: LocalizedError {
         case .outputUnavailable: return "PDFKit could not produce the edited PDF."
         case .assemblyFailed: return "qpdf could not verify the assembled PDF."
         case .invalidBookmarkCoordinate: return "An unsupported bookmark coordinate prevents preserving the page destination."
-        case .cancelled: return "The page export was cancelled."
         }
     }
 }

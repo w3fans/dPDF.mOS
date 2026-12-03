@@ -83,10 +83,12 @@ struct PDFMark {
 
     static func stage(_ marks: [PlacedPDFMark], from source: OpenedPDF, to destination: URL,
                       protecting additional: [PDFSource], allowUnencryptedOutput: Bool = false,
-                      preservingStreamsWith tool: URL? = nil) throws -> PDFStagedWrite {
+                      preservingStreamsWith tool: URL? = nil, execution: PrintExecution? = nil) throws -> PDFStagedWrite {
+        try execution?.checkPreparation()
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
-        let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false)
+        let snapshot = try source.editingSnapshot(allowEncrypted: allowUnencryptedOutput, requiresAssembly: false,
+                                                  execution: execution)
         let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let bytes: Data
@@ -97,9 +99,9 @@ struct PDFMark {
         } else if let tool = tool ?? source.assemblyTool {
             (bytes, identifiers) = try ReviewAssembly.export(snapshot.bytes, pageCount: document.pageCount, changes: [:],
                                                              catalog: .keep, marks: .init(marks: marks, document: document),
-                                                             tool: tool)
+                                                             tool: tool, execution: execution)
         } else {
-            identifiers = try add(marks, to: document)
+            identifiers = try add(marks, to: document, execution: execution)
             guard let serialized = document.dataRepresentation() else { throw PDFMarkError.outputUnavailable }
             bytes = serialized
         }
@@ -107,12 +109,15 @@ struct PDFMark {
             throw PDFMarkError.outputUnavailable
         }
         try verify(identifiers, in: result)
+        try execution?.checkPreparation()
         return try PDFSource.stage(bytes, to: destination, protecting: protected)
     }
 
-    static func add(_ marks: [PlacedPDFMark], to document: PDFDocument) throws -> [Int: Set<String>] {
+    static func add(_ marks: [PlacedPDFMark], to document: PDFDocument,
+                    execution: PrintExecution? = nil) throws -> [Int: Set<String>] {
         var identifiers: [Int: Set<String>] = [:]
         for placement in marks {
+            try execution?.checkPreparation()
             let index = placement.pageIndex
             guard (0..<document.pageCount).contains(index), let page = document.page(at: index) else {
                 throw PDFMarkError.invalidPlacement

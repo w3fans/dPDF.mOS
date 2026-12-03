@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.64-m26 - 2026-12-03
+
+- Cancel pending signature, stamp and review exports without publishing a partial copy. Keep the saved draft available for retry when cancelling from the File menu or staying in the app after Quit.
+
 ## 0.1.64-m25 - 2026-12-03
 
 - Cancel pending page exports from the File menu, on tab close, or on Quit. Stop qpdf before an abandoned export can replace its destination, then allow a fresh export.

@@ -589,7 +589,7 @@ final class ReviewRevisions {
 
     func prepareExport(of source: OpenedPDF, with state: ReviewState, clean: Bool, to destination: URL,
                        protecting additional: [PDFSource], marks: [PlacedPDFMark],
-                       allowUnencryptedOutput: Bool) throws -> () throws -> PDFStagedWrite {
+                       allowUnencryptedOutput: Bool, execution: PrintExecution) throws -> () throws -> PDFStagedWrite {
         let tool = try Self.exportTool(for: source, marks: marks)
         let workspace = workspaceID
         let draft = self.draft
@@ -598,26 +598,28 @@ final class ReviewRevisions {
             if clean {
                 return try Self.stageCleanCopy(of: source, to: destination, protecting: additional,
                                                hasSourceReview: hasSourceReview, marks: marks, tool: tool,
-                                               allowUnencryptedOutput: allowUnencryptedOutput)
+                                               allowUnencryptedOutput: allowUnencryptedOutput, execution: execution)
             }
             return try Self.stageCopy(of: source, with: state, to: destination, protecting: additional,
                                       workspace: workspace, draft: draft,
-                                      marks: marks, tool: tool, allowUnencryptedOutput: allowUnencryptedOutput)
+                                      marks: marks, tool: tool, allowUnencryptedOutput: allowUnencryptedOutput, execution: execution)
         }
     }
 
     private static func stageCopy(of source: OpenedPDF, with state: ReviewState, to destination: URL,
                                   protecting additional: [PDFSource], workspace: UUID?, draft: Draft,
-                                  marks: [PlacedPDFMark], tool: URL?, allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
+                                  marks: [PlacedPDFMark], tool: URL?, allowUnencryptedOutput: Bool,
+                                  execution: PrintExecution? = nil) throws -> PDFStagedWrite {
+        try execution?.checkPreparation()
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
-                                                  requiresAssembly: false)
+                                                  requiresAssembly: false, execution: execution)
         let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
         let inserting = !hasMetadata(in: document)
         let review = try ReviewRevisions(document: document, requireVerifiedThreads: true,
-                                         newWorkspace: workspace)
+                                         newWorkspace: workspace) { try execution?.checkPreparation() }
         if let workspace, review.workspaceID != workspace { throw ReviewError.invalid }
         let removed = review.annotations.filter { draft.edits[$0.id] == .remove }
         let retained = review.annotations.filter { draft.edits[$0.id] != .remove }
@@ -653,7 +655,7 @@ final class ReviewRevisions {
                 changes[item.page, default: .init()].additions.append(item.remark)
             }
             (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
-                                                       metadata: metadata, marks: marks, tool: tool)
+                                                       metadata: metadata, marks: marks, tool: tool, execution: execution)
         } else {
             try requireNoSavedStamps(in: document)
             remove(removed.map { ($0.page, $0.annotation) })
@@ -669,7 +671,7 @@ final class ReviewRevisions {
         guard let reopened = PDFDocument(data: output), reopened.pageCount == document.pageCount else {
             throw ReviewError.verificationFailed(.document)
         }
-        let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true)
+        let check = try ReviewRevisions(document: reopened, requireVerifiedThreads: true) { try execution?.checkPreparation() }
         guard check.state == state, check.revisions == review.originalRevisions + draft.revisions else {
             throw ReviewError.verificationFailed(.catalog)
         }
@@ -694,6 +696,7 @@ final class ReviewRevisions {
             return flags & (2 | 4 | 32) == (state.shows(item.revision) ? 4 : 34)
         }) else { throw ReviewError.verificationFailed(.visibility) }
         try PDFMark.verify(identifiers, in: reopened)
+        try execution?.checkPreparation()
         return try PDFSource.stage(output, to: destination, protecting: protected)
     }
 
@@ -805,22 +808,27 @@ final class ReviewRevisions {
 
     private static func stageCleanCopy(of source: OpenedPDF, to destination: URL,
                                       protecting additional: [PDFSource], hasSourceReview: Bool, marks: [PlacedPDFMark],
-                                      tool: URL?, allowUnencryptedOutput: Bool) throws -> PDFStagedWrite {
+                                      tool: URL?, allowUnencryptedOutput: Bool,
+                                      execution: PrintExecution? = nil) throws -> PDFStagedWrite {
+        try execution?.checkPreparation()
         guard hasSourceReview else {
             if marks.isEmpty {
                 return try source.stageCopy(to: destination, protecting: additional)
             }
             return try PDFMark.stage(marks, from: source, to: destination, protecting: additional,
-                                     allowUnencryptedOutput: allowUnencryptedOutput, preservingStreamsWith: tool)
+                                     allowUnencryptedOutput: allowUnencryptedOutput, preservingStreamsWith: tool, execution: execution)
         }
         let protected = [source.source] + additional
         try PDFSource.check(destination, against: protected)
         let snapshot = try source.editingSnapshot(allowReviewMetadata: true, allowEncrypted: allowUnencryptedOutput,
-                                                  requiresAssembly: false)
+                                                  requiresAssembly: false, execution: execution)
         let document = snapshot.document
         guard document.allowsCommenting else { throw PDFMarkError.restricted }
-        let review = try ReviewRevisions(document: document)
-        let owned = try ReviewAnnotationGraph.owned(in: document) { $0.hasPrefix(review.workspacePrefix) }
+        let checkCancellation: () throws -> Void = { try execution?.checkPreparation() }
+        let review = try ReviewRevisions(document: document, checkCancellation: checkCancellation)
+        let owned = try ReviewAnnotationGraph.owned(in: document, checkCancellation: checkCancellation) {
+            $0.hasPrefix(review.workspacePrefix)
+        }
         let removed = Set(owned.map { ObjectIdentifier($0.annotation) })
         let expected = (0..<document.pageCount).map { index in
             (document.page(at: index)?.annotations ?? []).filter { !removed.contains(ObjectIdentifier($0)) }
@@ -834,7 +842,7 @@ final class ReviewRevisions {
                 changes[document.index(for: item.page), default: .init()].existing[item.index] = .remove
             }
             (output, identifiers) = try assembleExport(snapshot.bytes, document: document, changes: changes,
-                                                       metadata: nil, marks: marks, tool: tool)
+                                                       metadata: nil, marks: marks, tool: tool, execution: execution)
         } else {
             try requireNoSavedStamps(in: document)
             remove(owned.map { ($0.page, $0.annotation) })
@@ -848,10 +856,12 @@ final class ReviewRevisions {
                   let names = identifiers[$0] ?? []
                   return annotationSignatures(on: reopened.page(at: $0)).filter { !names.contains($0.name ?? "") }
               }) == expected,
-              try ReviewAnnotationGraph.owned(in: reopened, matching: { $0.hasPrefix(review.workspacePrefix) }).isEmpty else {
+              try ReviewAnnotationGraph.owned(in: reopened, checkCancellation: checkCancellation,
+                                              matching: { $0.hasPrefix(review.workspacePrefix) }).isEmpty else {
             throw ReviewError.outputUnavailable
         }
         try PDFMark.verify(identifiers, in: reopened)
+        try execution?.checkPreparation()
         return try PDFSource.stage(output, to: destination, protecting: protected)
     }
 
@@ -871,10 +881,11 @@ final class ReviewRevisions {
     }
 
     private static func assembleExport(_ bytes: Data, document: PDFDocument, changes: [Int: ReviewAssembly.PageChanges],
-                                       metadata: Data?, marks: [PlacedPDFMark], tool: URL) throws -> (Data, [Int: Set<String>]) {
+                                       metadata: Data?, marks: [PlacedPDFMark], tool: URL,
+                                       execution: PrintExecution?) throws -> (Data, [Int: Set<String>]) {
         try ReviewAssembly.export(bytes, pageCount: document.pageCount, changes: changes,
                                   catalog: .replaceReview(metadata), marks: .init(marks: marks, document: document),
-                                  tool: tool)
+                                  tool: tool, execution: execution)
     }
 
     private struct AnnotationSignature: Equatable {
