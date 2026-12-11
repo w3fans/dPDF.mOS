@@ -173,6 +173,10 @@ its helper before the printer picker can appear. A reviewed-print fixture gates
 qpdf, navigates the source, then verifies source-tab close and Quit cancel
 preparation before AppKit or CUPS handoff. A separate fake CUPS submission
 completes after source-tab close, and Quit waits for its result.
+Quick Print drains the CUPS response within the submission deadline and keeps
+bounded diagnostic text. The regression recognizes a request ID after a large
+response, requires a successful helper exit, and confirms that a response pipe
+left open by a child process does not hang the reader or resubmit the job.
 Quick Print and AppKit both reject invalid declared units on selected pages
 before an Actual Size job is submitted. The regression replaces the source path
 after opening and verifies that the check uses the captured PDF. Valid Quick

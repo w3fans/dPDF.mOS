@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m12 - 2026-12-11
+
+- Bound Quick Print response memory and wait time. Preserve a valid CUPS request ID after verbose output and report unconfirmed submissions without retrying.
+
 ## 0.1.70-m11 - 2026-12-11
 
 - Check physical page units in Actual Size Quick Print before sending the job to CUPS. Preserve the vector snapshot for valid pages.

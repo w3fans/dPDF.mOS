@@ -2307,6 +2307,75 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: reviewedPath), reviewBytes)
     }
 
+    func testQuickPrintBoundsReceiptAndDeadlineWithoutRetrying() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("print-receipt.pdf")
+        let bytes = fixture(pages: 2)
+        try bytes.write(to: input)
+        let opened = try OpenedPDF(url: input)
+        let job = try QuickPrint(opened: opened, pages: .current(2), fit: true, queue: "Test_Queue")
+        func spooler(_ name: String, _ body: String) throws -> URL {
+            let url = directory.file(name)
+            let script = "#!/bin/sh\nprintf 'launch\\n' >> \"$0.count\"\n" + body
+            try Data(script.utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return url
+        }
+
+        let largeResponse = try spooler("large-lp", """
+            /bin/dd if=/dev/zero bs=1024 count=512 2>/dev/null
+            printf '\nrequest id '
+            printf 'is Test_Queue-7 (1 file(s))'
+            """)
+        XCTAssertEqual(try job.submit(spooler: largeResponse), "Test_Queue-7")
+
+        let failed = try spooler("failed-lp", """
+            printf 'Fixture diagnostic\n' >&2
+            /bin/dd if=/dev/zero bs=1024 count=512 2>/dev/null
+            printf '\nrequest id is Test_Queue-8 (1 file(s))\n'
+            exit 1
+            """)
+        XCTAssertThrowsError(try job.submit(spooler: failed)) { error in
+            guard case PrintError.unconfirmed(let diagnostic) = error else {
+                return XCTFail("Expected unconfirmed submission, got \(error)")
+            }
+            XCTAssertTrue(diagnostic.hasPrefix("Fixture diagnostic"))
+            XCTAssertLessThanOrEqual(diagnostic.count, 1000)
+        }
+
+        let inheritedPipe = try spooler("inherited-pipe-lp", """
+            (i=0
+             while [ ! -e "$0.release" ] && [ "$i" -lt 100 ]; do
+                 i=$((i + 1))
+                 /bin/sleep 0.05
+             done
+             /usr/bin/touch "$0.closed") &
+            printf 'The response pipe is still open\n'
+            exit 0
+            """)
+        let release = URL(fileURLWithPath: inheritedPipe.path + ".release")
+        defer {
+            try? Data().write(to: release)
+            let deadline = Date().addingTimeInterval(1)
+            while !FileManager.default.fileExists(atPath: inheritedPipe.path + ".closed"), Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try job.submit(spooler: inheritedPipe, responseTimeout: .milliseconds(350))) { error in
+            guard case PrintError.unconfirmed(let diagnostic) = error else {
+                return XCTFail("Expected unconfirmed submission, got \(error)")
+            }
+            XCTAssertEqual(diagnostic, "The response pipe is still open")
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 3)
+        for helper in [largeResponse, failed, inheritedPipe] {
+            let counter = URL(fileURLWithPath: helper.path + ".count")
+            XCTAssertEqual(try String(contentsOf: counter, encoding: .utf8), "launch\n")
+        }
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
+    }
+
     func testPhysicalQuickPrintOnePage() throws {
         guard let queueID = ProcessInfo.processInfo.environment["DPDF_TEST_QUICK_PRINTER"], !queueID.isEmpty else {
             throw XCTSkip("Quick Print hardware verification requires an explicitly selected queue")

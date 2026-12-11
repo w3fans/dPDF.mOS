@@ -105,7 +105,8 @@ struct QuickPrint: Sendable {
     }
 
     func submit(execution: PrintExecution = PrintExecution(),
-                spooler: URL = URL(fileURLWithPath: "/usr/bin/lp")) throws -> String {
+                spooler: URL = URL(fileURLWithPath: "/usr/bin/lp"),
+                responseTimeout: DispatchTimeInterval = .seconds(30)) throws -> String {
         let spool = try preparedForSubmission(execution: execution)
         var name = Array(FileManager.default.temporaryDirectory.appendingPathComponent("dpdf-spool-XXXXXX").path.utf8CString)
         let descriptor = mkstemp(&name)
@@ -127,19 +128,83 @@ struct QuickPrint: Sendable {
         let response = Pipe()
         command.standardOutput = response
         command.standardError = response
+        let finished = DispatchSemaphore(value: 0)
+        command.terminationHandler = { _ in finished.signal() }
         try execution.launch(command, submitting: true)
-        let timeout = DispatchWorkItem {
-            if command.isRunning { kill(command.processIdentifier, SIGKILL) }
+        try? response.fileHandleForWriting.close()
+        let deadline = DispatchTime.now() + responseTimeout
+        var receipt = SubmissionReceipt()
+        let fullyRead = receipt.drain(response.fileHandleForReading, until: deadline)
+        try? response.fileHandleForReading.close()
+        let ended = finished.wait(timeout: deadline) == .success
+        if !ended, command.isRunning {
+            kill(command.processIdentifier, SIGKILL)
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30, execute: timeout)
-        defer { timeout.cancel() }
-        let output = String(decoding: response.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         command.waitUntilExit()
-        guard command.terminationStatus == 0,
-              let range = output.range(of: #"(?m)^request id is \S+-[0-9]+"#, options: .regularExpression) else {
-            throw PrintError.unconfirmed(String(output.prefix(1000)).trimmingCharacters(in: .whitespacesAndNewlines))
+        guard fullyRead, ended, command.terminationStatus == 0, let requestID = receipt.requestID else {
+            throw PrintError.unconfirmed(receipt.diagnostic)
         }
-        return String(output[range].dropFirst("request id is ".count))
+        return requestID
+    }
+
+    private struct SubmissionReceipt {
+        private static let retainedBytes = 4096
+        private static let prefix = "request id is "
+        private var diagnostics = Data()
+        private var line: [UInt8] = []
+        private var discardingLongLine = false
+        private(set) var requestID: String?
+
+        var diagnostic: String {
+            String(String(decoding: diagnostics, as: UTF8.self).prefix(1000))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        mutating func drain(_ handle: FileHandle, until deadline: DispatchTime) -> Bool {
+            var source = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+            while true {
+                let now = DispatchTime.now().uptimeNanoseconds
+                guard now < deadline.uptimeNanoseconds else { return false }
+                let milliseconds = (deadline.uptimeNanoseconds - now) / 1_000_000 + 1
+                let ready = poll(&source, 1, Int32(clamping: milliseconds))
+                if ready < 0, errno == EINTR { continue }
+                guard ready > 0 else { return false }
+                let count = buffer.withUnsafeMutableBytes { read(source.fd, $0.baseAddress, $0.count) }
+                if count < 0, errno == EINTR { continue }
+                guard count >= 0 else { return false }
+                if count == 0 {
+                    finishLine()
+                    return true
+                }
+                consume(buffer.prefix(count))
+            }
+        }
+
+        private mutating func consume(_ bytes: ArraySlice<UInt8>) {
+            diagnostics.append(contentsOf: bytes.prefix(Self.retainedBytes - diagnostics.count))
+            for byte in bytes {
+                if requestID != nil { break }
+                if byte == 10 {
+                    finishLine()
+                } else if line.count < Self.retainedBytes {
+                    line.append(byte)
+                } else {
+                    discardingLongLine = true
+                }
+            }
+        }
+
+        private mutating func finishLine() {
+            if requestID == nil, !discardingLongLine, line.starts(with: Self.prefix.utf8) {
+                let text = String(decoding: line, as: UTF8.self)
+                if let range = text.range(of: #"^request id is \S+-[0-9]+"#, options: .regularExpression) {
+                    requestID = String(text[range].dropFirst(Self.prefix.count))
+                }
+            }
+            line.removeAll(keepingCapacity: true)
+            discardingLongLine = false
+        }
     }
 }
 
