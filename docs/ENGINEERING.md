@@ -79,6 +79,22 @@ and carry no distribution secrets. Treat each architecture as independently
 verified only after its execution receipt passes. Compilation is separate
 evidence. Record whether the execution environment is hosted or physical.
 
+### Paired reader timing
+
+Run the same generated PDFs through two local native builds:
+
+```sh
+python3 Scripts/compare-reader.py \
+  --baseline /path/to/old/dPDF.app/Contents/MacOS/dPDF \
+  --candidate /path/to/new/dPDF.app/Contents/MacOS/dPDF \
+  --output /path/to/reader-comparison.json
+```
+
+The default is five runs per build across six workloads. Use `--repeat 3`
+and `--case 50-large-image` for a shorter scan comparison. The report measures
+headless PDFKit timing. Differences greater than 10 percent flag metrics for
+investigation.
+
 ### Shared mark library verification
 
 On macOS, run this optional check with a built app, Python 3.11 or newer,

@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m4 - 2026-12-11
+
+- Add a paired PDFKit reader benchmark for two Mac builds using Fedora's six generated PDF workloads. Protect the tested executables and existing reports.
+
 ## 0.1.70-m3 - 2026-12-11
 
 - Separate editing an existing review remark from placing a new one. Changing the review filter keeps the pending placement text.

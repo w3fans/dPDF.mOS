@@ -7,6 +7,7 @@
     "Tests/Fixtures/make-sample.py": "59f9ba4e5bcf2661491011e85ae65c3bec2a36ac876431a3c8d63827339a9318",
     "Tests/Fixtures/check-reader.py": "d60436e470dbe2c99706f403f425e4b1e5362d7d97f35cb03422971141976b4f",
     "Tests/Fixtures/tile-corpus.py": "daf93d9829388447c56d02296521f2b06b84b2704cc1b0b79f38f5c7e3b424d8",
+    "Tests/Fixtures/benchmark-corpus.py": "8fca05f66c3b6e8a7479883a1322a69706fd34eac335c3774db639871f2461f6",
     "Tests/Fixtures/page-photo.jpg": "31572ce204726029c3521c9794fc501b8943b410f9986e987857336e1af54497"
   }
 }

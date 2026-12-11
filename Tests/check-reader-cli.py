@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the command-line interface of the assembled local Mac app."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,6 +62,7 @@ def main():
         assert alias.read_bytes() == source.read_bytes() == original
     print("PASS: packaged version, crop/rotation rendering, bad pages and source-alias protection")
     check_benchmark(binary, make_pdf)
+    check_paired_benchmark(binary)
     check_tiles(binary, make_pdf)
     check_reader_ui(binary, make_pdf)
     check_reader_modes(binary, make_pdf)
@@ -146,6 +148,53 @@ def check_reader_modes(binary, make_pdf):
         assert viewport.stdout.splitlines()[-1] == "viewport: complete"
         assert fixture.read_bytes() == original
     print("PASS: native tabs and twelve viewport configurations with both scrollbar styles")
+
+
+def check_paired_benchmark(binary):
+    comparator = Path(__file__).resolve().parents[1] / "Scripts" / "compare-reader.py"
+
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-paired-benchmark-") as directory:
+        root = Path(directory)
+        baseline = shutil.copy2(binary, root / "baseline")
+        candidate = shutil.copy2(binary, root / "candidate")
+        binary_bytes = binary.read_bytes()
+        checksum = hashlib.sha256(binary_bytes).hexdigest()
+
+        def compare(output, candidate_binary=candidate, check=True):
+            return subprocess.run([sys.executable, comparator, "--baseline", baseline,
+                                   "--candidate", candidate_binary, "--repeat", "3",
+                                   "--case", "50-office", "--case", "300-mixed-geometry", "--output", output],
+                                  text=True, capture_output=True, check=check, timeout=90)
+
+        hard_link = root / "hardlink"
+        os.link(baseline, hard_link)
+        symbolic_link = root / "symlink"
+        symbolic_link.symlink_to(candidate)
+        for alias in (baseline, candidate, hard_link, symbolic_link):
+            result = compare(alias, check=False)
+            assert result.returncode != 0 and "must not identify a benchmark executable" in result.stderr
+            assert alias.read_bytes() == binary_bytes
+        assert symbolic_link.is_symlink() and hard_link.samefile(baseline)
+
+        report_path = root / "report.json"
+        report_path.write_bytes(b"Previous report")
+        assert compare(report_path, Path("/usr/bin/false"), check=False).returncode != 0
+        assert report_path.read_bytes() == b"Previous report"
+        compare(report_path)
+        report = json.loads(report_path.read_text())
+        assert report["engine"] == "pdfkit" and report["same_executable"]
+        assert report["binary_sha256"] == {"baseline": checksum, "candidate": checksum}
+        assert [case["name"] for case in report["cases"]] == ["50-office", "300-mixed-geometry"]
+        assert not report["full_generated_corpus"] and not report["gui_latency"]
+        assert report["status"] in ("INVESTIGATE", "WITHIN_PROPOSED_GUARD")
+        for case, page_count in zip(report["cases"], (50, 300)):
+            for role in ("baseline", "candidate"):
+                assert len(case["runs"][role]) == 3
+                assert all(run["pages"] == page_count and run["comparison"]["geometry_matches_loaded"]
+                           for run in case["runs"][role])
+        assert baseline.read_bytes() == candidate.read_bytes() == binary_bytes
+        assert not list(root.glob(".dpdf-comparison-*"))
+    print("PASS: paired reader comparison, generated page counts, and executable alias protection")
 
 
 def check_password_smoke(binary, make_pdf, qpdf):

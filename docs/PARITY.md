@@ -75,7 +75,7 @@ detailed format for diagnostics. The native Review sidebar clears the selected
 remark and its unapplied edit when arming new placement. Selecting an existing
 remark cancels placement. Changing only visibility or the revision filter
 preserves the armed remark. The AppKit regression drives both dialogs and places
-a new note on a rotated PDF page. The benchmark-output scenario remains open.
+a new note on a rotated PDF page.
 
 ## Headless reader
 
@@ -92,6 +92,13 @@ with a bounded 64 MiB diagnostic raster cache. The optional comparison checks
 physical crop boxes and rotation from Core Graphics against loaded PDFKit pages.
 The system links PDFKit at launch, so the report records zero for a separate
 engine bind. Timings are for the headless diagnostic.
+`Scripts/compare-reader.py` alternates baseline and candidate runs on the same
+Mac across Fedora's six generated reader workloads. The JSON report records
+executable and PDF hashes, raw measurements, medians and differences exceeding
+the upstream 10 percent investigation threshold. Reports are published
+atomically after both executable hashes are rechecked. The packaged test
+verifies direct, symbolic and hard-link output refusal and checks that a failed
+benchmark preserves an existing report.
 The `--check-render-tiles` diagnostic renders at fixed canvas dimensions and
 quarter turns using the same PDFKit drawing path as the page probe. Tile cores have a 64-pixel sampling margin. Quarter turns are applied to sampled
 pixels to keep Quartz interpolation independent of the requested orientation.
