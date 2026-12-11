@@ -155,7 +155,7 @@ enum ReviewAssembly {
                   let dictionary = try record(reference)["value"] as? [String: Any] else {
                 throw ReviewError.verificationFailed(.pageStreams)
             }
-            return ["/Group", "/Thumb", "/Metadata"].map { dictionary[$0] ?? NSNull() }
+            return ["/Group", "/Thumb", "/Metadata", "/PieceInfo"].map { dictionary[$0] ?? NSNull() }
         }
 
         func inheritedResources(on page: [String: Any]) throws -> Any {

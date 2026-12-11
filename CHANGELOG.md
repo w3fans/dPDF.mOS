@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m13 - 2026-12-11
+
+- Verify original application streams in the page's `/PieceInfo` dictionary before publishing review copies with signatures or stamps.
+
 ## 0.1.70-m12 - 2026-12-11
 
 - Bound Quick Print response memory and wait time. Preserve a valid CUPS request ID after verbose output and report unconfirmed submissions without retrying.

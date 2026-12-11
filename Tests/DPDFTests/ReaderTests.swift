@@ -6174,6 +6174,8 @@ final class ReaderTests: XCTestCase {
         let thumbnailReference = "\(highest + 7) 0 R"
         let metadataReference = "\(highest + 8) 0 R"
         let tileContentReference = "\(highest + 9) 0 R"
+        let pieceReference = "\(highest + 10) 0 R"
+        let pieceData = Data("OriginalPieceData".utf8)
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         var profile = try XCTUnwrap(colorSpace.copyICCData()) as Data
         XCTAssertGreaterThanOrEqual(profile.count, 128)
@@ -6213,6 +6215,8 @@ final class ReaderTests: XCTestCase {
         pageDictionary["/Group"] = ["/S": "/Transparency", "/CS": ["/ICCBased", profileReference]]
         pageDictionary["/Thumb"] = thumbnailReference
         pageDictionary["/Metadata"] = metadataReference
+        pageDictionary["/PieceInfo"] = ["/ReviewFixture": ["/LastModified": "u:D:20260101000000Z", "/Private": pieceReference]]
+        pageDictionary["/LastModified"] = "u:D:20260101000000Z"
         parent["/Resources"] = ["/XObject": ["/Outer": outerReference], "/Pattern": ["/Tile": patternReference]]
         let objects: [String: Any] = [
             "obj:" + pageReference: ["value": pageDictionary],
@@ -6236,6 +6240,7 @@ final class ReaderTests: XCTestCase {
                 "/ColorSpace": "/DeviceRGB", "/BitsPerComponent": 8,
             ]),
             "obj:" + metadataReference: stream(pageMetadata, dictionary: ["/Type": "/Metadata", "/Subtype": "/XML"]),
+            "obj:" + pieceReference: stream(pieceData, dictionary: [:]),
         ]
         let patch = directory.file("nested-scan.json")
         try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]],
@@ -6252,8 +6257,12 @@ final class ReaderTests: XCTestCase {
                                                              tool: tool, includeStreams: true)
             let page = try XCTUnwrap(metadata.pages.first?["object"] as? String)
             let dictionary = try XCTUnwrap(try metadata.object(page) as? [String: Any])
-            for (key, original) in [("/Thumb", thumbnail), ("/Metadata", pageMetadata)] {
-                let reference = try XCTUnwrap(dictionary[key] as? String)
+            let pieceInfo = try XCTUnwrap(dictionary["/PieceInfo"] as? [String: [String: Any]])
+            let streams = [("/Thumb", dictionary["/Thumb"], thumbnail),
+                           ("/Metadata", dictionary["/Metadata"], pageMetadata),
+                           ("/PieceInfo", pieceInfo["/ReviewFixture"]?["/Private"], pieceData)]
+            for (key, value, original) in streams {
+                let reference = try XCTUnwrap(value as? String)
                 let record = try XCTUnwrap(metadata.objects["obj:" + reference] as? [String: Any])
                 let stream = try XCTUnwrap(record["stream"] as? [String: Any])
                 XCTAssertEqual(stream["data"] as? String, original.base64EncodedString(), "\(pdf.lastPathComponent) \(key)")
@@ -6269,6 +6278,7 @@ final class ReaderTests: XCTestCase {
         let changeProfile = directory.file("change-profile")
         let changeThumbnail = directory.file("change-thumbnail")
         let changeMetadata = directory.file("change-metadata")
+        let changePieceData = directory.file("change-piece-data")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -6305,6 +6315,10 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changeMetadata.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/OriginalPageXMP/ModifiedPageXMP/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changePieceData.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/OriginalPieceData/ModifiedPieceData/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -6368,7 +6382,8 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(tab.marks.count, 2)
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
         try FileManager.default.removeItem(at: changeProfile)
-        for (marker, stream) in [(changeThumbnail, "page thumbnail"), (changeMetadata, "page metadata")] {
+        for (marker, stream) in [(changeThumbnail, "page thumbnail"), (changeMetadata, "page metadata"),
+                                 (changePieceData, "page piece data")] {
             try Data().write(to: marker)
             XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
                 guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
