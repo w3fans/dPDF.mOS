@@ -60,6 +60,11 @@ The AppKit drop regression puts a no-writer named pipe before a valid PDF.
 The reader reports the failed file in its status bar and opens the next PDF
 without an intervening dialog. The test also checks feedback in an empty
 reader and confirms that the pipe and both input PDFs are preserved.
+The 180-PDF AppKit drop fixture opens every file in order and leaves the
+displayed reader usable while intermediate tabs load in the background.
+The final PDF is selected, Control-Tab visits each tab in order and scrolls
+it into view, and the original files remain byte-identical. Tab controls
+survive selection and insertion, and the close button removes its own tab.
 PDFKit owns native display layout and thumbnail scheduling.
 The native keyboard regression checks the Command-A menu binding and sends
 its action through the focused AppKit responder while placement is armed. It

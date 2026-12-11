@@ -874,6 +874,61 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.window.title, "dPDF")
     }
 
+    func testNativeLargeFileDropPreservesTabOrderAndExistingControls() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let bytes = fixture(pages: 1)
+        let urls = try (0..<180).map { index in
+            let url = directory.file(String(format: "Batch %03d.pdf", index))
+            try bytes.write(to: url)
+            return url
+        }
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        openAndWait([urls[0]], in: workspace)
+        let reader = try XCTUnwrap(workspace.active?.view)
+        let strip = try XCTUnwrap(workspace.tabStrip.documentView)
+        let first = try XCTUnwrap(strip.subviews.first)
+        let drag = TestDragInfo()
+        drag.draggingSourceOperationMask = .copy
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        XCTAssertTrue(drag.draggingPasteboard.writeObjects(urls.map { $0 as NSURL }))
+        XCTAssertEqual(reader.draggingEntered(drag), .copy)
+        XCTAssertTrue(reader.performDragOperation(drag))
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
+        while workspace.openingFiles, ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertFalse(workspace.openingFiles, "The 180-PDF drop did not finish within the Fedora fixture deadline.")
+        guard workspace.tabs.count == urls.count else {
+            return XCTFail("Opened \(workspace.tabs.count) of the \(urls.count) dropped PDFs.")
+        }
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, urls)
+        XCTAssertEqual(workspace.active?.opened.url, urls.last)
+        XCTAssertTrue(strip.subviews.first === first)
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
+            windowNumber: workspace.window.windowNumber, context: nil, characters: "\t",
+            charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        let groups = strip.subviews
+        guard groups.count == urls.count else {
+            return XCTFail("Expected a tab control for every dropped PDF.")
+        }
+        for (index, url) in urls.enumerated() {
+            XCTAssertTrue(workspace.window.performKeyEquivalent(with: key))
+            XCTAssertEqual(workspace.window.representedURL, url)
+            XCTAssertTrue(workspace.tabStrip.documentVisibleRect.contains(groups[index].frame))
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+        XCTAssertEqual(strip.subviews.map(ObjectIdentifier.init), groups.map(ObjectIdentifier.init))
+        let close = try XCTUnwrap(groups[0].subviews.compactMap { $0 as? NSButton }.first { $0.title == "×" })
+        close.performClick(nil)
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, Array(urls.dropFirst()))
+        XCTAssertNil(first.superview)
+        XCTAssertTrue(strip.subviews.first === groups[1])
+    }
+
     func testNativeFileDropContinuesPastANamedPipe() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

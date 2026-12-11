@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m15 - 2026-12-11
+
+- Keep the current reader visible while a batch opens background tabs. Reuse tab controls and verify the Fedora 180-PDF drop and keyboard order on macOS.
+
 ## 0.1.70-m14 - 2026-12-11
 
 - Report failed opens in the reader status bar so a named pipe or another invalid input cannot pause the remaining PDF opens.

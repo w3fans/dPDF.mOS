@@ -155,6 +155,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var openingFile: OpenRequest?
     private var deferredOpenResult: Result<OpenedPDF, Error>?
     private var openFailureMessage: String?
+    private weak var lastTabOpenedInQueue: ReaderTab?
     private let readPDF: (URL) throws -> OpenedPDF
     private let prepareSavedReview: (PDFDocument, PrintExecution) -> Result<ReviewRevisions, Error>?
     var openingFiles: Bool { openingFile != nil || !pendingFiles.isEmpty }
@@ -486,6 +487,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         while let request = pendingFiles.first {
             pendingFiles.removeFirst()
             if let path = request.reuseTabPath, let tab = tabs.first(where: { $0.opened.source.openedURL.path == path }) {
+                lastTabOpenedInQueue = nil
                 select(tab)
                 continue
             }
@@ -507,6 +509,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
             return
         }
+        if let tab = lastTabOpenedInQueue {
+            lastTabOpenedInQueue = nil
+            select(tab)
+        }
         refreshReaderStatus()
     }
 
@@ -516,12 +522,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         openingFile = nil
         deferredOpenResult = nil
         openFailureMessage = nil
+        lastTabOpenedInQueue = nil
     }
 
     private func finishOpening(_ result: Result<OpenedPDF, Error>, from url: URL) {
         do {
             let opened = try result.get()
-            if unlock(opened) { try addTab(opened, prepareInBackground: true) }
+            if unlock(opened) {
+                let showImmediately = active == nil || pendingFiles.isEmpty
+                let tab = try addTab(opened, selectOnOpen: showImmediately, prepareInBackground: true)
+                // Keep the displayed reader usable while a batch adds background tabs.
+                lastTabOpenedInQueue = showImmediately ? nil : tab
+            }
         } catch {
             openFailureMessage = "Could not open \(url.lastPathComponent). \(error.localizedDescription)"
         }
@@ -686,6 +698,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if (!tab.marks.isEmpty || tab.hasReviewDraft),
            !confirmDiscardDrafts("Close \(tab.opened.url.lastPathComponent) and discard its drafts?") { return }
         if tab === active { cancelPageGesture() }
+        if lastTabOpenedInQueue === tab { lastTabOpenedInQueue = nil }
         if printOwner === tab { printExecution?.cancelPreparation() }
         for job in copyExports.values where job.tab === tab { job.execution.cancelPreparation() }
         draftRecovery?.discard(tab.recoveryID)

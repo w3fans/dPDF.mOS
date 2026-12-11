@@ -2,6 +2,9 @@ import AppKit
 
 final class TabStrip: NSScrollView {
     private let tabList = NSView()
+    private var groupsByTab: [ObjectIdentifier: TabGroup] = [:]
+    private var selectTab: ((ReaderTab) -> Void)?
+    private var closeTab: ((ReaderTab) -> Void)?
     private weak var selectedGroup: NSView?
     private weak var selectedTab: ReaderTab?
     private var viewportWidth: CGFloat = 0
@@ -24,38 +27,32 @@ final class TabStrip: NSScrollView {
         let previousOrigin = contentView.bounds.origin
         let selectionChanged = selectedTab !== active
         selectedTab = active
-        tabList.subviews.forEach { $0.removeFromSuperview() }
+        selectTab = select
+        closeTab = close
+        let openTabs = Set(tabs.map(ObjectIdentifier.init))
+        for id in groupsByTab.keys.filter({ !openTabs.contains($0) }) {
+            groupsByTab.removeValue(forKey: id)?.removeFromSuperview()
+        }
         selectedGroup = nil
         var x: CGFloat = 12
-        for tab in tabs {
-            let title = tab.opened.url.lastPathComponent
-            let tabButton = TabButton(title: tab.marks.isEmpty ? title : title + " •") { select(tab) }
-            tabButton.bezelStyle = tab === active ? .rounded : .recessed
-            tabButton.lineBreakMode = .byTruncatingMiddle
-            tabButton.toolTip = tab.opened.url.path
-            if !tab.marks.isEmpty {
-                tabButton.setAccessibilityLabel(title + ", unsaved marks")
+        let groups = tabs.map { tab -> TabGroup in
+            let id = ObjectIdentifier(tab)
+            let group: TabGroup
+            if let existing = groupsByTab[id] {
+                group = existing
+            } else {
+                group = TabGroup(tab: tab, select: { [weak self] in self?.selectTab?(tab) },
+                                 close: { [weak self] in self?.closeTab?(tab) })
+                groupsByTab[id] = group
+                tabList.addSubview(group)
             }
-            if tab === active { tabButton.setAccessibilityValue("Selected") }
-
-            let closeButton = TabButton(title: "×") { close(tab) }
-            closeButton.bezelStyle = .recessed
-            closeButton.toolTip = "Close \(title)"
-            closeButton.setAccessibilityLabel(closeButton.toolTip)
-            let tabSize = tabButton.intrinsicContentSize
-            let closeSize = closeButton.intrinsicContentSize
-            let tabWidth = min(172, tabSize.width)
-            let height = max(tabSize.height, closeSize.height)
-            let group = NSView(frame: NSRect(x: x, y: 0, width: tabWidth + 1 + closeSize.width, height: height))
-            tabButton.frame = NSRect(x: 0, y: (height - tabSize.height) / 2, width: tabWidth, height: tabSize.height)
-            closeButton.frame = NSRect(x: tabWidth + 1, y: (height - closeSize.height) / 2,
-                                       width: closeSize.width, height: closeSize.height)
-            group.addSubview(tabButton)
-            group.addSubview(closeButton)
-            tabList.addSubview(group)
+            group.update(selected: tab === active, hasMarks: !tab.marks.isEmpty)
+            if group.frame.minX != x { group.setFrameOrigin(NSPoint(x: x, y: group.frame.minY)) }
             if tab === active { selectedGroup = group }
             x = group.frame.maxX + 6
+            return group
         }
+        if !tabList.subviews.elementsEqual(groups, by: { $0 === $1 }) { tabList.subviews = groups }
         tabList.setFrameSize(NSSize(width: tabs.isEmpty ? 0 : x + 6, height: contentView.bounds.height))
         centerTabButtons()
         positionTabs(from: previousOrigin, revealSelection: selectionChanged)
@@ -76,7 +73,8 @@ final class TabStrip: NSScrollView {
 
     private func centerTabButtons() {
         for group in tabList.subviews {
-            group.setFrameOrigin(NSPoint(x: group.frame.minX, y: (tabList.frame.height - group.frame.height) / 2))
+            let y = (tabList.frame.height - group.frame.height) / 2
+            if group.frame.minY != y { group.setFrameOrigin(NSPoint(x: group.frame.minX, y: y)) }
         }
     }
 
@@ -92,6 +90,49 @@ final class TabStrip: NSScrollView {
             contentView.scroll(to: constrained)
             reflectScrolledClipView(contentView)
         }
+    }
+}
+
+private final class TabGroup: NSView {
+    private let title: String
+    private let tabButton: TabButton
+    private let closeButton: TabButton
+    private var isSelected: Bool?
+    private var showsMarks: Bool?
+
+    init(tab: ReaderTab, select: @escaping () -> Void, close: @escaping () -> Void) {
+        let title = tab.opened.url.lastPathComponent
+        self.title = title
+        tabButton = TabButton(title: title, handler: select)
+        closeButton = TabButton(title: "×", handler: close)
+        super.init(frame: .zero)
+        tabButton.lineBreakMode = .byTruncatingMiddle
+        tabButton.toolTip = tab.opened.url.path
+        closeButton.bezelStyle = .recessed
+        closeButton.toolTip = "Close \(title)"
+        closeButton.setAccessibilityLabel(closeButton.toolTip)
+        addSubview(tabButton)
+        addSubview(closeButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(selected: Bool, hasMarks: Bool) {
+        guard isSelected != selected || showsMarks != hasMarks else { return }
+        isSelected = selected
+        showsMarks = hasMarks
+        tabButton.bezelStyle = selected ? .rounded : .recessed
+        tabButton.title = hasMarks ? title + " •" : title
+        tabButton.setAccessibilityLabel(hasMarks ? title + ", unsaved marks" : nil)
+        tabButton.setAccessibilityValue(selected ? "Selected" : nil)
+        let tabSize = tabButton.intrinsicContentSize
+        let closeSize = closeButton.intrinsicContentSize
+        let tabWidth = min(172, tabSize.width)
+        let height = max(tabSize.height, closeSize.height)
+        setFrameSize(NSSize(width: tabWidth + 1 + closeSize.width, height: height))
+        tabButton.frame = NSRect(x: 0, y: (height - tabSize.height) / 2, width: tabWidth, height: tabSize.height)
+        closeButton.frame = NSRect(x: tabWidth + 1, y: (height - closeSize.height) / 2,
+                                   width: closeSize.width, height: closeSize.height)
     }
 }
 
