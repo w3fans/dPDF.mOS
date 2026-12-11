@@ -92,8 +92,11 @@ python3 Scripts/compare-reader.py \
 
 The default is five runs per build across six workloads. Use `--repeat 3`
 and `--case 50-large-image` for a shorter scan comparison. The report measures
-headless PDFKit timing. Differences greater than 10 percent flag metrics for
-investigation.
+headless PDFKit timing and each process's peak resident memory in KiB.
+Differences greater than 10 percent flag metrics for investigation.
+Run with `--buffer-probe` in place of `--case` to compare peak memory on
+Fedora's one-page PDF with 64 MiB of padding. That mode defaults to three
+runs per build.
 
 ### Shared mark library verification
 

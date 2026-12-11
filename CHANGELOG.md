@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m10 - 2026-12-11
+
+- Record peak resident memory for each Mac reader benchmark run. Add Fedora's 64 MiB padded PDF buffer comparison.
+
 ## 0.1.70-m9 - 2026-12-11
 
 - Open PDF URLs directly from Launch Services and show the active document in the native window title and proxy. Verify multi-file launch, Unicode names and reuse of open tabs.

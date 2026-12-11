@@ -1,6 +1,7 @@
-"""Vector and mixed-geometry fixtures from Fedora dPDF v0.1.70.
+"""Vector, mixed-geometry and buffer fixtures from Fedora dPDF v0.1.70.
 
-Source: scripts/benchmark-reader.py at 72bc311f4e992c555192c6097d63cf83594f0735.
+Source: scripts/benchmark-reader.py and scripts/benchmark-buffers.py
+at 72bc311f4e992c555192c6097d63cf83594f0735.
 """
 
 
@@ -20,6 +21,19 @@ def vector_fixture(sample, count=50, detail=1000, landmarks=False):
         objects.append(f'<< /Length {len(content)} >>\nstream\n'.encode()+content+b'endstream')
     objects[1] = f'<< /Type /Pages /Count {count} /Kids [{" ".join(f"{n} 0 R" for n in pages)}] >>'.encode()
     return sample.write_pdf(objects)
+
+
+def buffer_fixture(sample):
+    padding = 64 * 1024 * 1024
+    content = b'BT /F1 16 Tf 40 240 Td (Generated reader buffer memory probe) Tj ET\n'
+    return sample.write_pdf([
+        b'<< /Type /Catalog /Pages 2 0 R /DPDFMemoryProbe 6 0 R >>',
+        b'<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        f'<< /Length {len(content)} >>\nstream\n'.encode() + content + b'endstream',
+        f'<< /Length {padding} >>\nstream\n'.encode() + b'X' * padding + b'\nendstream',
+    ])
 
 
 def mixed_fixture(sample, count=300):

@@ -116,6 +116,10 @@ the upstream 10 percent investigation threshold. Reports are published
 atomically after both executable hashes are rechecked. The packaged test
 verifies direct, symbolic and hard-link output refusal and checks that a failed
 benchmark preserves an existing report.
+Each run also records peak resident memory in KiB from the individual child
+process. The `--buffer-probe` mode uses Fedora's 64 MiB padded PDF to compare
+headless reader buffer costs, and the packaged test checks its size, rendering
+and report data.
 The `--check-render-tiles` diagnostic renders at fixed canvas dimensions and
 quarter turns using the same PDFKit drawing path as the page probe. Tile cores have a 64-pixel sampling margin. Quarter turns are applied to sampled
 pixels to keep Quartz interpolation independent of the requested orientation.

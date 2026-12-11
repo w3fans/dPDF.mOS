@@ -160,10 +160,11 @@ def check_paired_benchmark(binary):
         binary_bytes = binary.read_bytes()
         checksum = hashlib.sha256(binary_bytes).hexdigest()
 
-        def compare(output, candidate_binary=candidate, check=True):
+        def compare(output, candidate_binary=candidate, check=True, buffer_probe=False):
+            workload = (["--buffer-probe", "--repeat", "1"] if buffer_probe else
+                        ["--repeat", "3", "--case", "50-office", "--case", "300-mixed-geometry"])
             return subprocess.run([sys.executable, comparator, "--baseline", baseline,
-                                   "--candidate", candidate_binary, "--repeat", "3",
-                                   "--case", "50-office", "--case", "300-mixed-geometry", "--output", output],
+                                   "--candidate", candidate_binary, *workload, "--output", output],
                                   text=True, capture_output=True, check=check, timeout=90)
 
         hard_link = root / "hardlink"
@@ -191,10 +192,28 @@ def check_paired_benchmark(binary):
             for role in ("baseline", "candidate"):
                 assert len(case["runs"][role]) == 3
                 assert all(run["pages"] == page_count and run["comparison"]["geometry_matches_loaded"]
+                           and run["process_peak_kib"] > 0
                            for run in case["runs"][role])
+
+        assert compare(symbolic_link, check=False, buffer_probe=True).returncode != 0
+        compare(report_path, buffer_probe=True)
+        report = json.loads(report_path.read_text())
+        assert report["scope"] == "generated_64_MiB_padding_reader_buffer_probe"
+        assert report["binary_sha256"] == {"baseline": checksum, "candidate": checksum}
+        case, = report["cases"]
+        assert case["name"] == "64-mib-padding" and case["input_bytes"] > 64 * 1024 * 1024
+        for role in ("baseline", "candidate"):
+            result, = case["runs"][role]
+            assert result["pages"] == 1 and result["input_bytes"] == case["input_bytes"]
+            assert result["comparison"] is None
+            assert result["process_peak_kib"] > 0
+            assert case["median"][role]["process_peak_kib"] == result["process_peak_kib"]
+        baseline_peak = case["median"]["baseline"]["process_peak_kib"]
+        candidate_peak = case["median"]["candidate"]["process_peak_kib"]
+        assert report["median_peak_reduction_kib"] == baseline_peak - candidate_peak
         assert baseline.read_bytes() == candidate.read_bytes() == binary_bytes
         assert not list(root.glob(".dpdf-comparison-*"))
-    print("PASS: paired reader comparison, generated page counts, and executable alias protection")
+    print("PASS: paired reader comparison, per-process peak memory, padded PDF and executable alias protection")
 
 
 def check_password_smoke(binary, make_pdf, qpdf):
