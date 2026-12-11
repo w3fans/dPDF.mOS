@@ -1102,6 +1102,9 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         return call(qpdf, "--show-object=" + ",".join(reference.split()[:2]),
                     "--filtered-stream-data", path).stdout
 
+    def frame_checksum(path, number):
+        return call(binary, "--probe-page", path, str(number)).stdout.split(b"rgba_checksum=")[1]
+
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-assemble-") as directory:
         root = Path(directory)
         primary = root / "source contract.pdf"
@@ -1129,10 +1132,9 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
             assert streams(exported) == expected, operation
             if operation == "replace":
                 assert [item["destpageposfrom1"] for item in exported["outlines"]] == list(range(1, 11))
-                for number in ("1", "9"):
-                    before = call(binary, "--probe-page", primary, number).stdout.split(b"rgba_checksum=")[1]
-                    after = call(binary, "--probe-page", output, number).stdout.split(b"rgba_checksum=")[1]
-                    assert before == after
+                for number in range(1, 10):
+                    assert frame_checksum(primary, number) == frame_checksum(output, number), number
+                assert frame_checksum(donor, 2) == frame_checksum(output, 10)
             elif operation == "extract":
                 assert not exported["outlines"]
             elif operation.startswith("rotate-"):
@@ -1158,6 +1160,57 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         assert call(binary, "--assemble", "merge", primary, alias, "", "", image_named_pdf,
                     check=False).returncode
         assert alias.read_bytes() == image_named_pdf.read_bytes() == mark_png()
+
+        navigation = root / "bookmark kinds.pdf"
+        navigation_bytes = write_pdf([
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R /Names << /Dests << /Names [(last) [5 0 R /Fit]] >> >> >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            *(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents {obj} 0 R >>".encode()
+              for obj in range(6, 9)),
+            *[b"<< /Length 0 >>\nstream\nendstream"] * 3,
+            b"<< /Type /Outlines /First 10 0 R /Last 14 0 R /Count 4 >>",
+            b"<< /Title (Direct) /Parent 9 0 R /Dest [5 0 R /XYZ null null 1.25] "
+            b"/First 12 0 R /Last 12 0 R /Count 1 /Next 11 0 R /C [0 0 1] /F 2 >>",
+            b"<< /Title (Action) /Parent 9 0 R /Prev 10 0 R /Next 14 0 R /A 13 0 R >>",
+            b"<< /Title (Named) /Parent 10 0 R /Dest (last) >>",
+            b"<< /S /GoTo /D [5 0 R /Fit] /Next << /S /URI /URI (https://example.invalid/after) >> >>",
+            b"<< /Title (External) /Parent 9 0 R /Prev 11 0 R /A << /S /URI /URI (https://example.invalid/) >> >>",
+        ])
+        navigation.write_bytes(navigation_bytes)
+        navigation_streams = streams(structure(navigation))
+        recipe = root / "bookmark placement.json"
+        recipe.write_text(json.dumps([dict(page=3, image=image_named_pdf.name,
+            geometry=dict(x_mm=10, y_mm=10, width_mm=20, height_mm=10))]))
+        for operation, arguments in (
+            ("replace", ["3", "1", image_named_pdf]),
+            ("overlay", [recipe]),
+        ):
+            result_path = root / f"bookmarks after {operation}.pdf"
+            if operation == "replace":
+                call(binary, "--assemble", operation, navigation, result_path, *arguments)
+            else:
+                call(binary, "--overlay", navigation, result_path, *arguments)
+            call(qpdf, "--check", result_path)
+            result = structure(result_path)
+            direct, action, external = result["outlines"]
+            named, = direct["kids"]
+            nodes = [direct, named, action, external]
+            assert [node["title"] for node in nodes] == ["Direct", "Named", "Action", "External"]
+            assert [node["destpageposfrom1"] for node in nodes] == [3, 3, 3, None]
+            assert direct["dest"][1:] == ["/XYZ", None, None, 1.25]
+            assert named["dest"][1:] == action["dest"][1:] == ["/Fit"]
+            assert streams(result)[:2] == navigation_streams[:2]
+            objects = result["qpdf"][1]
+            direct_dictionary = objects["obj:" + direct["object"]]["value"]
+            assert direct_dictionary["/C"] == [0, 0, 1] and direct_dictionary["/F"] == 2
+            action_dictionary = objects["obj:" + action["object"]]["value"]["/A"]
+            if isinstance(action_dictionary, str):
+                action_dictionary = objects["obj:" + action_dictionary]["value"]
+            assert action_dictionary["/S"] == "/GoTo"
+            assert action_dictionary["/Next"]["/URI"] == "u:https://example.invalid/after"
+            external_dictionary = objects["obj:" + external["object"]]["value"]["/A"]
+            assert external_dictionary["/URI"] == "u:https://example.invalid/"
+        assert navigation.read_bytes() == navigation_bytes
 
         target = root / "existing.pdf"
         target.write_bytes(b"previous output")
@@ -1254,6 +1307,7 @@ def check_assembly(binary, make_pdf, write_pdf, qpdf):
         assert alias.read_bytes() == sources[donor]
         assert all(path.read_bytes() == snapshot for path, snapshot in sources.items())
     print("PASS: all eight assembly operations, exact page streams, bookmarks, and source protection")
+    print("PASS: all ten replacement page renders and the shared nested, named and chained bookmark fixture")
 
 
 def check_overlay(binary, make_pdf, write_pdf, qpdf):

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
+- Verify every page render in the ten-page replacement fixture and protect nested bookmarks and chained actions through replacement and overlay.
 
 ## 0.1.70-m18 - 2026-12-11
 

@@ -300,6 +300,11 @@ crop boxes, page and mark rotation, and opacity. It verifies the physical
 matrix dimensions, original content stream bytes, and exact pixels outside
 the placement. The CLI rejects a no-writer placement JSON pipe before reading
 it and leaves prior output and input files intact.
+The packaged page-edit check compares all nine retained renders and the donor
+render in the ten-page replacement fixture. It also checks the Fedora nested
+bookmark fixture after replacement and overlay, including named destinations,
+bookmark zoom and styling, and chained and external actions. It resolves both
+inline and indirect PDF action dictionaries before comparing their values.
 Marks Studio accepts either dimension while the aspect ratio is locked. It
 keeps the most recently edited dimension through cleanup preview updates and
 rejects out-of-range portable dimensions before saving or placing a mark. A
