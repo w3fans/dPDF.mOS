@@ -158,6 +158,16 @@ enum ReviewAssembly {
             return ["/Group", "/Thumb", "/Metadata", "/PieceInfo"].map { dictionary[$0] ?? NSNull() }
         }
 
+        func documentOutputIntents() throws -> Any {
+            guard let trailer = objects["trailer"] as? [String: Any],
+                  let value = trailer["value"] as? [String: Any],
+                  let root = value["/Root"] as? String,
+                  let catalog = try record(root)["value"] as? [String: Any] else {
+                throw ReviewError.verificationFailed(.pageStreams)
+            }
+            return catalog["/OutputIntents"] ?? NSNull()
+        }
+
         func inheritedResources(on page: [String: Any]) throws -> Any {
             var reference = page["object"]
             var visited: Set<String> = []
@@ -191,48 +201,51 @@ enum ReviewAssembly {
         let outputResources = PageResources(objects: outputObjects[1])
         var pairs: Set<StreamPair> = []
         var visited: Set<StreamPair> = []
+        var pending: [(Any, Any)] = [
+            (try sourceResources.documentOutputIntents(), try outputResources.documentOutputIntents()),
+        ]
         for (before, after) in zip(source.pages, outputPages) {
             guard let beforeContents = before["contents"] as? [String], let afterContents = after["contents"] as? [String]
             else { throw failure }
-            var pending: [(Any, Any)] = [
+            pending.append(contentsOf: [
                 (beforeContents, afterContents),
                 (try sourceResources.inheritedResources(on: before), try outputResources.inheritedResources(on: after)),
                 (try sourceResources.pageStreamRoots(on: before), try outputResources.pageStreamRoots(on: after)),
-            ]
-            // Follow page content, resources, and embedded page data independently of annotation appearances.
-            while let (original, rewritten) = pending.popLast() {
-                try execution?.checkPreparation()
-                let beforeID = reference(original)
-                let afterID = reference(rewritten)
-                if let beforeID, let afterID {
-                    let pair = StreamPair(source: beforeID, output: afterID)
-                    guard visited.insert(pair).inserted else { continue }
-                }
-                if beforeID != nil || afterID != nil {
-                    let beforeObject = try beforeID.map(sourceResources.record) ?? ["value": original]
-                    let afterObject = try afterID.map(outputResources.record) ?? ["value": rewritten]
-                    if let beforeValue = beforeObject["value"], let afterValue = afterObject["value"] {
-                        guard reference(beforeValue) == nil, reference(afterValue) == nil else { throw failure }
-                        pending.append((beforeValue, afterValue))
-                    } else {
-                        guard let beforeID, let afterID,
-                              let beforeStream = beforeObject["stream"] as? [String: Any],
-                              let afterStream = afterObject["stream"] as? [String: Any],
-                              let beforeDictionary = beforeStream["dict"], let afterDictionary = afterStream["dict"]
-                        else { throw failure }
-                        pairs.insert(StreamPair(source: beforeID, output: afterID))
-                        pending.append((beforeDictionary, afterDictionary))
-                    }
-                } else if let beforeDictionary = original as? [String: Any], let afterDictionary = rewritten as? [String: Any] {
-                    for key in Set(beforeDictionary.keys).union(afterDictionary.keys) {
-                        pending.append((beforeDictionary[key] ?? NSNull(), afterDictionary[key] ?? NSNull()))
-                    }
-                } else if let beforeArray = original as? [Any], let afterArray = rewritten as? [Any] {
-                    guard beforeArray.count == afterArray.count else { throw failure }
-                    pending.append(contentsOf: zip(beforeArray, afterArray))
+            ])
+        }
+        // Follow the original page data independently of the new annotation appearances.
+        while let (original, rewritten) = pending.popLast() {
+            try execution?.checkPreparation()
+            let beforeID = reference(original)
+            let afterID = reference(rewritten)
+            if let beforeID, let afterID {
+                let pair = StreamPair(source: beforeID, output: afterID)
+                guard visited.insert(pair).inserted else { continue }
+            }
+            if beforeID != nil || afterID != nil {
+                let beforeObject = try beforeID.map(sourceResources.record) ?? ["value": original]
+                let afterObject = try afterID.map(outputResources.record) ?? ["value": rewritten]
+                if let beforeValue = beforeObject["value"], let afterValue = afterObject["value"] {
+                    guard reference(beforeValue) == nil, reference(afterValue) == nil else { throw failure }
+                    pending.append((beforeValue, afterValue))
                 } else {
-                    guard let value = original as? NSObject, value.isEqual(rewritten) else { throw failure }
+                    guard let beforeID, let afterID,
+                          let beforeStream = beforeObject["stream"] as? [String: Any],
+                          let afterStream = afterObject["stream"] as? [String: Any],
+                          let beforeDictionary = beforeStream["dict"], let afterDictionary = afterStream["dict"]
+                    else { throw failure }
+                    pairs.insert(StreamPair(source: beforeID, output: afterID))
+                    pending.append((beforeDictionary, afterDictionary))
                 }
+            } else if let beforeDictionary = original as? [String: Any], let afterDictionary = rewritten as? [String: Any] {
+                for key in Set(beforeDictionary.keys).union(afterDictionary.keys) {
+                    pending.append((beforeDictionary[key] ?? NSNull(), afterDictionary[key] ?? NSNull()))
+                }
+            } else if let beforeArray = original as? [Any], let afterArray = rewritten as? [Any] {
+                guard beforeArray.count == afterArray.count else { throw failure }
+                pending.append(contentsOf: zip(beforeArray, afterArray))
+            } else {
+                guard let value = original as? NSObject, value.isEqual(rewritten) else { throw failure }
             }
         }
         let sourceFiles = try rawStreamFiles(pairs.map(\.source), from: input, directory: directory,

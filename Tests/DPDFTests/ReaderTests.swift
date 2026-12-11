@@ -6548,6 +6548,7 @@ final class ReaderTests: XCTestCase {
         let metadataReference = "\(highest + 8) 0 R"
         let tileContentReference = "\(highest + 9) 0 R"
         let pieceReference = "\(highest + 10) 0 R"
+        let outputProfileReference = "\(highest + 11) 0 R"
         let pieceData = Data("OriginalPieceData".utf8)
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         var profile = try XCTUnwrap(colorSpace.copyICCData()) as Data
@@ -6555,6 +6556,8 @@ final class ReaderTests: XCTestCase {
         // ICC bytes 48 through 51 hold the device manufacturer signature.
         // Give the fixture a unique signature that the fault injector can replace in place.
         profile.replaceSubrange(48..<52, with: Data("dP55".utf8))
+        var outputProfile = profile
+        outputProfile.replaceSubrange(48..<52, with: Data("dP65".utf8))
         let pattern = Data("% OriginalTileInk\n0 0 0 rg 0 0 4 4 re f\n".utf8)
         let thumbnail = Data("PageThumbRGB".utf8)
         let pageMetadata = Data("""
@@ -6591,7 +6594,16 @@ final class ReaderTests: XCTestCase {
         pageDictionary["/PieceInfo"] = ["/ReviewFixture": ["/LastModified": "u:D:20260101000000Z", "/Private": pieceReference]]
         pageDictionary["/LastModified"] = "u:D:20260101000000Z"
         parent["/Resources"] = ["/XObject": ["/Outer": outerReference], "/Pattern": ["/Tile": patternReference]]
+        let trailer = try XCTUnwrap(structure.objects["trailer"] as? [String: Any])
+        let trailerValue = try XCTUnwrap(trailer["value"] as? [String: Any])
+        let catalogReference = try XCTUnwrap(trailerValue["/Root"] as? String)
+        var catalog = try XCTUnwrap(try structure.object(catalogReference) as? [String: Any])
+        catalog["/OutputIntents"] = [[
+            "/Type": "/OutputIntent", "/S": "/GTS_PDFX", "/OutputConditionIdentifier": "u:Fixture sRGB",
+            "/DestOutputProfile": outputProfileReference,
+        ]]
         let objects: [String: Any] = [
+            "obj:" + catalogReference: ["value": catalog],
             "obj:" + pageReference: ["value": pageDictionary],
             "obj:" + parentReference: ["value": parent],
             "obj:" + innerReference: form(inner, resources: originalResources),
@@ -6608,6 +6620,7 @@ final class ReaderTests: XCTestCase {
                 "/BBox": [0, 0, 8, 8], "/XStep": 8, "/YStep": 8, "/Resources": [:],
             ]),
             "obj:" + profileReference: stream(profile, dictionary: ["/N": 3, "/Alternate": "/DeviceRGB"]),
+            "obj:" + outputProfileReference: stream(outputProfile, dictionary: ["/N": 3]),
             "obj:" + thumbnailReference: stream(thumbnail, dictionary: [
                 "/Type": "/XObject", "/Subtype": "/Image", "/Width": 4, "/Height": 1,
                 "/ColorSpace": "/DeviceRGB", "/BitsPerComponent": 8,
@@ -6623,6 +6636,7 @@ final class ReaderTests: XCTestCase {
         let sourceBytes = try Data(contentsOf: input)
         XCTAssertNotNil(sourceBytes.range(of: jpeg))
         XCTAssertNotNil(sourceBytes.range(of: inner))
+        XCTAssertNotNil(sourceBytes.range(of: outputProfile))
         let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
         XCTAssertEqual(inputStreams.map(\.count), [2])
         func checkEmbeddedPageStreams(in pdf: URL) throws {
@@ -6652,6 +6666,7 @@ final class ReaderTests: XCTestCase {
         let changeThumbnail = directory.file("change-thumbnail")
         let changeMetadata = directory.file("change-metadata")
         let changePieceData = directory.file("change-piece-data")
+        let changeOutputProfile = directory.file("change-output-profile")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -6692,6 +6707,10 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changePieceData.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/OriginalPieceData/ModifiedPieceData/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeOutputProfile.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/dP65/dP66/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -6756,7 +6775,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
         try FileManager.default.removeItem(at: changeProfile)
         for (marker, stream) in [(changeThumbnail, "page thumbnail"), (changeMetadata, "page metadata"),
-                                 (changePieceData, "page piece data")] {
+                                 (changePieceData, "page piece data"), (changeOutputProfile, "document output profile")] {
             try Data().write(to: marker)
             XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
                 guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -6830,6 +6849,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertNotNil(bytes.range(of: mask))
             XCTAssertNotNil(bytes.range(of: pattern))
             XCTAssertNotNil(bytes.range(of: profile))
+            XCTAssertNotNil(bytes.range(of: outputProfile))
             try checkEmbeddedPageStreams(in: copy)
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)

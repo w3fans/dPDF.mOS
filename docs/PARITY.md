@@ -304,7 +304,8 @@ or cleaning the reopened copy. A rewrite detected by the qpdf path leaves the
 destination intact. The same fixture independently changes a nested Form
 stream, a scanned image's soft mask, a tiling pattern, a transparency color
 profile, an embedded thumbnail, page-level XMP metadata and an application stream
-in the page's `/PieceInfo` dictionary. Each change prevents publication.
+in the page's `/PieceInfo` dictionary. It also checks the document output
+intent's embedded color profile. Each change prevents publication.
 Successful mixed, filtered and clean copies retain the original stream bytes.
 A PDF with saved stamps requires qpdf for review rewrites.
 The packaged overlay check ports Fedora's 192 geometry cases across page units,
