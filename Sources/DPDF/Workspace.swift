@@ -154,6 +154,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var pendingFiles: [OpenRequest] = []
     private var openingFile: OpenRequest?
     private var deferredOpenResult: Result<OpenedPDF, Error>?
+    private var openFailureMessage: String?
     private let readPDF: (URL) throws -> OpenedPDF
     private let prepareSavedReview: (PDFDocument, PrintExecution) -> Result<ReviewRevisions, Error>?
     var openingFiles: Bool { openingFile != nil || !pendingFiles.isEmpty }
@@ -455,6 +456,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             if !openingFiles && !modalInProgress && helperQuitReply == nil { show() }
             return
         }
+        if !openingFiles { openFailureMessage = nil }
         var queued = Set(pendingFiles.compactMap(\.reuseTabPath))
         if let path = openingFile?.reuseTabPath { queued.insert(path) }
         for url in urls {
@@ -513,6 +515,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         pendingFiles.removeAll()
         openingFile = nil
         deferredOpenResult = nil
+        openFailureMessage = nil
     }
 
     private func finishOpening(_ result: Result<OpenedPDF, Error>, from url: URL) {
@@ -520,7 +523,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             let opened = try result.get()
             if unlock(opened) { try addTab(opened, prepareInBackground: true) }
         } catch {
-            presentError("Could not open \(url.lastPathComponent)", error: error)
+            openFailureMessage = "Could not open \(url.lastPathComponent). \(error.localizedDescription)"
         }
     }
 
@@ -2414,18 +2417,23 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func refreshReaderStatus() {
-        statusBar.isHidden = active == nil
         let message: String?
         if activeSaves > 0 { message = discoveringPrinters && printOwner === active ? "Finding printers…" : "Working…" }
         else if recoveryExecution != nil { message = "Recovering PDF draft…" }
         else if openingFiles { message = "Opening PDF…" }
         else if active?.presentationExecution != nil { message = "Preparing page sizes…" }
         else if let navigationFeedback { message = navigationFeedback }
+        else if let openFailureMessage { message = openFailureMessage }
         else { message = active?.opened.needsReaderPresentation == true ? "Page sizes unavailable" : nil }
+        statusBar.isHidden = active == nil && message == nil
+        readerStatus.isHidden = active == nil
         messageStatus.stringValue = message ?? ""
         messageStatus.isHidden = message == nil
         messageStatus.toolTip = message
-        guard let tab = active else { return }
+        guard let tab = active else {
+            reviewStatus.isHidden = true
+            return
+        }
         let layout = Self.layoutModes.firstIndex(of: tab.view.displayMode) ?? 1
         let layoutName = layoutMenu.item(at: layout)?.title ?? "Continuous"
         let zoom = Int((tab.zoomFactor * 100).rounded())

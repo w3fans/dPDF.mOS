@@ -874,6 +874,68 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.window.title, "dPDF")
     }
 
+    func testNativeFileDropContinuesPastANamedPipe() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let pipe = directory.file("No writer.pdf")
+        let first = directory.file("Pogodba ŽČŠ.pdf")
+        let second = directory.file("Regular PDF after pipe.pdf")
+        let bytes = fixture(pages: 2)
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+        try bytes.write(to: first)
+        try bytes.write(to: second)
+
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views(in:)) }
+        let root = try XCTUnwrap(workspace.window.contentView)
+        let empty = try XCTUnwrap(views(in: root).first { $0.registeredDraggedTypes.contains(.fileURL) })
+        let message = try XCTUnwrap(views(in: root).compactMap { $0 as? NSTextField }.first {
+            $0.accessibilityLabel() == "Reader message"
+        })
+        let drag = TestDragInfo()
+        drag.draggingSourceOperationMask = .copy
+        defer { drag.draggingPasteboard.releaseGlobally() }
+
+        // Dismiss a modal if the old behavior returns, so this test fails without blocking the suite.
+        let watchdog = Timer(timeInterval: 0.05, repeats: true) { _ in
+            guard NSApp.modalWindow != nil else { return }
+            XCTFail("A failed file should not pause the open queue.")
+            NSApp.stopModal()
+        }
+        RunLoop.main.add(watchdog, forMode: .modalPanel)
+        defer { watchdog.invalidate() }
+
+        func drop(_ urls: [URL], on target: NSView) {
+            drag.draggingPasteboard.clearContents()
+            XCTAssertTrue(drag.draggingPasteboard.writeObjects(urls.map { $0 as NSURL }))
+            XCTAssertEqual(target.draggingEntered(drag), .copy)
+            XCTAssertTrue(target.performDragOperation(drag))
+            waitForReaderOpens(in: workspace)
+        }
+        func checkFailureFeedback() {
+            XCTAssertFalse(message.isHiddenOrHasHiddenAncestor)
+            XCTAssertTrue(message.stringValue.contains(pipe.lastPathComponent))
+            XCTAssertTrue(message.stringValue.contains("regular file"))
+        }
+
+        drop([pipe], on: empty)
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        checkFailureFeedback()
+        drop([first], on: empty)
+        XCTAssertTrue(message.isHidden)
+        let reader = try XCTUnwrap(workspace.active?.view)
+        drop([pipe, second], on: reader)
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, [first, second])
+        XCTAssertEqual(workspace.active?.opened.url, second)
+        checkFailureFeedback()
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+        var attributes = stat()
+        XCTAssertEqual(lstat(pipe.path, &attributes), 0)
+        XCTAssertEqual(attributes.st_mode & mode_t(S_IFMT), mode_t(S_IFIFO))
+    }
+
     func testBackgroundPDFOpenKeepsReaderResponsiveAndProtectsQueuedSources() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m14 - 2026-12-11
+
+- Report failed opens in the reader status bar so a named pipe or another invalid input cannot pause the remaining PDF opens.
+
 ## 0.1.70-m13 - 2026-12-11
 
 - Verify original application streams in the page's `/PieceInfo` dictionary before publishing review copies with signatures or stamps.

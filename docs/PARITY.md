@@ -56,6 +56,10 @@ restore valid preferences and use defaults for wrong-type values, fractional
 layout numbers and unknown layouts. They confirm that fallback leaves the
 stored values intact and that numeric printer preferences cannot select a
 queue. The Fedora preferences-file FIFO fixture remains unqualified on macOS.
+The AppKit drop regression puts a no-writer named pipe before a valid PDF.
+The reader reports the failed file in its status bar and opens the next PDF
+without an intervening dialog. The test also checks feedback in an empty
+reader and confirms that the pipe and both input PDFs are preserved.
 PDFKit owns native display layout and thumbnail scheduling.
 The native keyboard regression checks the Command-A menu binding and sends
 its action through the focused AppKit responder while placement is armed. It
