@@ -568,14 +568,20 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
 
     func handlePageGesture(_ event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
-        if pageGesture == nil, event.type == .leftMouseDown, event.modifierFlags.contains(.option),
-           bounds.contains(point), page(for: point, nearest: false) != nil {
+        let clickedPage: PDFPage?
+        if event.type == .leftMouseDown, pageGesture != nil || event.modifierFlags.contains(.option),
+           readingViewport.contains(point), !isOverScroller(event.locationInWindow) {
+            clickedPage = page(for: point, nearest: false)
+        } else {
+            clickedPage = nil
+        }
+        if pageGesture == nil, clickedPage != nil {
             pageGesture = PageGesture(action: .area { [weak self] page, rectangle in
                 self?.selectText(in: rectangle, on: page)
             }, purpose: .textSelection, isTemporary: true)
         }
         guard let gesture = pageGesture else { return false }
-        if event.type == .leftMouseDown, bounds.contains(point), let page = page(for: point, nearest: false) {
+        if let page = clickedPage {
             let native = convert(point, to: page)
             if case .click(let action) = gesture.action {
                 cancelPageGesture()
@@ -619,6 +625,16 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
             CATransaction.commit()
         }
         return true
+    }
+
+    private func isOverScroller(_ windowPoint: CGPoint) -> Bool {
+        guard let scroll = documentView?.enclosingScrollView, let container = scroll.superview else { return false }
+        var target = scroll.hitTest(container.convert(windowPoint, from: nil))
+        while let view = target, view !== scroll {
+            if view is NSScroller { return true }
+            target = view.superview
+        }
+        return false
     }
 
     func updateDrafts(_ marks: [DraftMark]) {

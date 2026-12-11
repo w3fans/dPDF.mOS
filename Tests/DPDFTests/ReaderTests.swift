@@ -733,13 +733,72 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.searchField.accessibilityLabel(), "Find text in this document")
 
         tab.go(to: 2)
-        XCTAssertTrue(tab.view.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
-        let selection = try XCTUnwrap(tab.view.currentSelection)
-        XCTAssertEqual(selection.pages, [try XCTUnwrap(tab.opened.document.page(at: 1))])
-        let selectedText = try XCTUnwrap(selection.string)
-        XCTAssertTrue(selectedText.contains("Review clause 2:"))
-        XCTAssertFalse(selectedText.contains("Review clause 1:"))
-        XCTAssertFalse(selectedText.contains("Review clause 3:"))
+        let menu = AppDelegate().makeMenu(for: workspace)
+        let editMenu = try XCTUnwrap(menu.item(withTitle: "Edit")?.submenu)
+        let selectAll = try XCTUnwrap(editMenu.item(withTitle: "Select All"))
+        let selectAction = try XCTUnwrap(selectAll.action)
+        XCTAssertEqual(selectAll.keyEquivalent, "a")
+        XCTAssertEqual(selectAll.keyEquivalentModifierMask, .command)
+        XCTAssertNil(selectAll.target)
+        func selectAllInFocusedView() throws {
+            let responder = try XCTUnwrap(workspace.window.firstResponder)
+            XCTAssertTrue(responder.tryToPerform(selectAction, with: selectAll))
+        }
+        func selectPageText() throws {
+            tab.view.clearSelection()
+            try selectAllInFocusedView()
+            let selection = try XCTUnwrap(tab.view.currentSelection)
+            XCTAssertEqual(selection.pages, [try XCTUnwrap(tab.opened.document.page(at: 1))])
+            let selectedText = try XCTUnwrap(selection.string)
+            XCTAssertTrue(selectedText.contains("Review clause 2:"))
+            XCTAssertFalse(selectedText.contains("Review clause 1:"))
+            XCTAssertFalse(selectedText.contains("Review clause 3:"))
+        }
+
+        XCTAssertTrue(workspace.window.makeFirstResponder(tab.view))
+        try selectPageText()
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let stamp = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29,
+                            opacity: 1, center: CGPoint(x: 0.5, y: 0.5))
+        try workspace.armMarkPlacement(stamp, in: tab, protecting: [])
+        try selectPageText()
+        XCTAssertTrue(tab.view.hasPendingMarkPlacement)
+        XCTAssertTrue(tab.marks.isEmpty)
+
+        let scroll = try XCTUnwrap(tab.view.documentView?.enclosingScrollView)
+        scroll.scrollerStyle = .legacy
+        scroll.tile()
+        tab.setZoom(3)
+        tab.go(to: 2)
+        let scroller = try XCTUnwrap(scroll.verticalScroller)
+        XCTAssertFalse(scroller.isHiddenOrHasHiddenAncestor)
+        let point = scroller.convert(CGPoint(x: scroller.bounds.midX, y: scroller.bounds.midY), to: nil)
+        XCTAssertFalse(tab.view.readingViewport.contains(tab.view.convert(point, from: nil)))
+        let scrollbarClick = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                              timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        XCTAssertFalse(tab.view.handlePageGesture(scrollbarClick))
+        XCTAssertTrue(tab.view.hasPendingMarkPlacement)
+
+        let review = try tab.review.get()
+        try workspace.armReviewPlacement(.note, contents: "Pending note", tab: tab, review: review)
+        try selectPageText()
+        XCTAssertFalse(tab.view.handlePageGesture(scrollbarClick))
+        XCTAssertTrue(tab.view.hasPendingReviewPlacement)
+        XCTAssertTrue(review.visibleRemarks.isEmpty)
+        tab.view.clearSelection()
+        workspace.showFind()
+        let editor = try XCTUnwrap(workspace.searchField.currentEditor())
+        editor.string = "find this text"
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        try selectAllInFocusedView()
+        XCTAssertEqual(editor.selectedRange, NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertNil(tab.view.currentSelection)
+        XCTAssertTrue(tab.view.hasPendingReviewPlacement)
+        XCTAssertTrue(workspace.cancelPageGesture())
+        XCTAssertEqual(try Data(contentsOf: original), tab.opened.snapshot)
     }
 
     func testNativeFileDropsOpenUnicodePDFsAndReuseTabs() throws {

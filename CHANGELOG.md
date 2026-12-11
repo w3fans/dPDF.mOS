@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m8 - 2026-12-11
+
+- Keep scrollbar clicks from placing a pending signature, stamp or review remark. Verify that Command-A selects page text or the focused field while placement is armed.
+
 ## 0.1.70-m7 - 2026-12-11
 
 - Fall back to reader defaults when saved preference types are invalid. Ignore numeric values stored as print queue names.

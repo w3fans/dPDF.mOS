@@ -21,7 +21,7 @@ enum DPDFApplication {
     }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspace: Workspace?
     private lazy var aboutPanel = AboutPanel()
 
@@ -61,7 +61,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         aboutPanel.show(appearance: workspace?.window.appearance)
     }
 
-    private func makeMenu(for workspace: Workspace) -> NSMenu {
+    func makeMenu(for workspace: Workspace) -> NSMenu {
         let menu = NSMenu()
         let app = submenu("dPDF", in: menu)
         add("About dPDF", to: app, action: #selector(showAbout), target: self)

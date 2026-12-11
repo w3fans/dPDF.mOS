@@ -52,6 +52,10 @@ layout numbers and unknown layouts. They confirm that fallback leaves the
 stored values intact and that numeric printer preferences cannot select a
 queue. The Fedora preferences-file FIFO fixture remains unqualified on macOS.
 PDFKit owns native display layout and thumbnail scheduling.
+The native keyboard regression checks the Command-A menu binding and sends
+its action through the focused AppKit responder while placement is armed. It
+verifies selection on the current PDF page, selection in the Find field and
+untouched placement state. Placement ignores native scrollbar clicks.
 
 For 0.1.59, native print output checks PDF sources opened during destination selection and rechecks them before publication. Review dialogs keep long revision labels within the control widths.
 
