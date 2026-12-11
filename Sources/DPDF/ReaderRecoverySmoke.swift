@@ -96,7 +96,7 @@ enum ReaderRecoverySmoke {
         case .read:
             var prompts: [(String, (Dialog) throws -> Bool)] = [("Recover PDF Draft", { $0.click("Recover") })]
             prompts += try unlockPrompts(for: retained, password: environment["DPDF_SMOKE_PASSWORD_VALUE"])
-            try ReaderPasswordSmoke.drive(prompts) { workspace.recoverDraft() }
+            try ReaderPasswordSmoke.driveRecovery(prompts, in: workspace) { workspace.recoverDraft() }
             guard let tab = workspace.active, let placed = tab.marks.first?.placement.mark else {
                 throw Failure(message: "The recovered tab or stamp is missing.")
             }
@@ -114,10 +114,10 @@ enum ReaderRecoverySmoke {
             try save(tab: tab, in: workspace, output: output, recovery: recovery)
             print("recovery: saved recovered copy and retired its checkpoint")
         case .discard:
-            try ReaderPasswordSmoke.drive([
+            try ReaderPasswordSmoke.driveRecovery([
                 ("Recover PDF Draft", { $0.click("Discard Saved Draft…") }),
                 ("Discard the saved draft for \(entry.name)?", { $0.click("Discard Drafts") }),
-            ]) { workspace.recoverDraft() }
+            ], in: workspace) { workspace.recoverDraft() }
             try ReaderUISmoke.require(try recovery.entries().isEmpty && workspace.tabs.isEmpty,
                                       "Discarding the saved draft left a checkpoint or opened a tab.")
             print("recovery: explicit discard removed the abandoned draft")
@@ -168,12 +168,12 @@ enum ReaderRecoverySmoke {
         try ReaderUISmoke.require(try !workspace.validateMenuItem(command) && recovery.entries().count == 1,
                                   "Disabling recovery did not retain the existing checkpoint.")
         func remove(_ path: String?) throws {
-            try ReaderPasswordSmoke.drive([("Delete all recovery drafts?", { dialog in
+            try ReaderPasswordSmoke.driveRecovery([("Delete all recovery drafts?", { dialog in
                 if let path {
                     try PDFSource.write(ReaderRaster.ppm(view: dialog.root), to: URL(fileURLWithPath: path), protecting: sources)
                 }
                 return dialog.click("Delete Recovery Drafts")
-            })]) { workspace.deleteRecoveryDrafts() }
+            })], in: workspace) { workspace.deleteRecoveryDrafts() }
             try ReaderUISmoke.require(try recovery.entries().isEmpty, "Delete All left recoverable drafts behind.")
         }
         try remove(snapshot)

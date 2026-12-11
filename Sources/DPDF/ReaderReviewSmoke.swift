@@ -50,7 +50,9 @@ enum ReaderReviewSmoke {
             let (opened, _, _) = try recovery.load(entry.id)
             try ReaderUISmoke.require(try opened.url.pdfCanonicalURL() == input.pdfCanonicalURL() && !opened.document.isLocked,
                                       "The checkpoint does not match the unlocked review fixture.")
-            try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) { workspace.recoverDraft() }
+            try ReaderPasswordSmoke.driveRecovery([("Recover PDF Draft", { $0.click("Recover") })], in: workspace) {
+                workspace.recoverDraft()
+            }
             guard let restored = workspace.active else { throw Failure(message: "The saved review did not reopen.") }
             tab = restored
             try ReaderUISmoke.require(tab.opened.snapshot == opened.snapshot, "The restored tab lost the captured PDF.")

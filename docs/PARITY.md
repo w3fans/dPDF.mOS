@@ -182,6 +182,11 @@ a stalled helper without accepting its result. Quit waits for cancelled
 page-size preparation before exiting. Recovery prepares mixed page units before
 opening the restored draft, while another PDF remains readable. File → Cancel
 Draft Recovery and Quit reap the helper and preserve the original checkpoint.
+Draft lookup, loading, discard and Delete Recovery Drafts use the serial
+checkpoint worker. The reader shows the pending operation and disables duplicate
+recovery commands. A gated native regression navigates an open PDF while lookup
+and deletion wait, cancels and retries lookup, reopens a saved remark, and
+verifies that deleting its checkpoint preserves the open draft and both sources.
 The page export diagnostic gates the qpdf
 assembly, image replacement metadata and unit rewrite separately. It checks
 that the reader can navigate, closing or quitting reaps the helper without

@@ -50,10 +50,10 @@ enum ReaderPhysicalSmoke {
                 let (retained, marks, _) = try recovery.load(entry.id)
                 try ReaderUISmoke.require(retained.snapshot == bytes && marks.count == 1,
                                           "The checkpoint did not retain the physical fixture and mark.")
-                try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) { workspace.recoverDraft() }
-                try ReaderUISmoke.wait("the recovered physical draft") {
-                    workspace.active?.recoveryID == entry.id
+                try ReaderPasswordSmoke.driveRecovery([("Recover PDF Draft", { $0.click("Recover") })], in: workspace) {
+                    workspace.recoverDraft()
                 }
+                try ReaderUISmoke.require(workspace.active?.recoveryID == entry.id, "The recovered physical draft is missing.")
             } else {
                 try ReaderUISmoke.require(try recovery.entries().isEmpty, "Physical recovery requires an empty draft store.")
                 workspace.openFiles([input])
@@ -138,12 +138,14 @@ enum ReaderPhysicalSmoke {
         for quitting in [false, true] {
             try? files.removeItem(at: ready)
             try Data().write(to: gate)
-            try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) { workspace.recoverDraft() }
             var readyPID: Int32?
-            try ReaderUISmoke.wait("the gated recovery helper") {
-                readyPID = (try? String(contentsOf: ready, encoding: .utf8))
-                    .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                return readyPID != nil
+            try ReaderPasswordSmoke.drive([("Recover PDF Draft", { $0.click("Recover") })]) {
+                workspace.recoverDraft()
+                try ReaderUISmoke.wait("the gated recovery helper") {
+                    readyPID = (try? String(contentsOf: ready, encoding: .utf8))
+                        .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    return readyPID != nil
+                }
             }
             guard let pid = readyPID, pid > 1, kill(pid, 0) == 0 else {
                 throw Failure(message: "The recovery helper did not start.")

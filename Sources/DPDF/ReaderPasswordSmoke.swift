@@ -287,6 +287,14 @@ enum ReaderPasswordSmoke {
         }
     }
 
+    static func driveRecovery(_ prompts: [(String, (Dialog) throws -> Bool)], in workspace: Workspace,
+                              run: () throws -> Void) throws {
+        try drive(prompts) {
+            try run()
+            try ReaderUISmoke.wait("draft recovery action") { !workspace.recoveryWorkInProgress }
+        }
+    }
+
     static func drive(_ prompts: [(String, (Dialog) throws -> Bool)], run: () throws -> Void) throws {
         var step = 0
         var error: Error?

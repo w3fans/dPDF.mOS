@@ -5348,6 +5348,7 @@ final class ReaderTests: XCTestCase {
         RunLoop.main.add(timer, forMode: .modalPanel)
         defer { timer.invalidate() }
         workspace.recoverDraft()
+        try ReaderUISmoke.wait("saved PDF draft") { !workspace.recoveryWorkInProgress }
         let tab = try XCTUnwrap(workspace.active)
         XCTAssertEqual(tab.recoveryID, id)
         XCTAssertEqual(tab.opened.snapshot, bytes)
@@ -5356,12 +5357,12 @@ final class ReaderTests: XCTestCase {
         let mark = try XCTUnwrap(tab.marks.first?.placement.mark)
         XCTAssertEqual(mark.heightMM, 24)
         XCTAssertEqual(mark.center.x, 0.65)
-        try ReaderPasswordSmoke.drive([("Recover PDF Draft", { dialog in
+        try ReaderPasswordSmoke.driveRecovery([("Recover PDF Draft", { dialog in
             XCTAssertTrue(dialog.hasText("There are no saved drafts to reopen."))
             XCTAssertFalse(dialog.views.compactMap { $0 as? NSPopUpButton }
                 .contains { $0.accessibilityLabel() == "Saved PDF draft" })
             return dialog.click("OK")
-        })], run: workspace.recoverDraft)
+        })], in: workspace, run: workspace.recoverDraft)
         XCTAssertTrue(workspace.active === tab)
         XCTAssertThrowsError(try waitForMarkedCopy(in: workspace, of: tab, to: original))
         XCTAssertEqual(try recovery.entries().map(\.id), [id])
@@ -5423,6 +5424,94 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: otherSource), bytes)
     }
 
+    func testRecoveryActionsKeepReaderAvailableWhileStorageIsBusy() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("saved draft.pdf")
+        let displayed = directory.file("active reader.pdf")
+        let bytes = fixture(pages: 3)
+        try bytes.write(to: source)
+        try bytes.write(to: displayed)
+        let queue = DispatchQueue(label: "dpdf-recovery-actions-test")
+        let storage = directory.file("Recovery")
+        let recovery = try DraftRecovery(root: storage, worker: queue)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        let saved = try workspace.addTab(OpenedPDF(url: source))
+        let page = try XCTUnwrap(saved.opened.document.page(at: 0))
+        let review = try saved.review.get()
+        try review.addRemark(kind: .note, text: "Restore from the saved copy",
+                             rectangle: CGRect(x: 80, y: 80, width: 20, height: 20), on: page, to: saved.view)
+        let checkpoint = try XCTUnwrap(review.checkpoint())
+        try review.retireDraft(in: saved.view)
+        workspace.close(saved)
+        recovery.finishQueuedOperations()
+        try recovery.write(id: saved.recoveryID, url: source, snapshot: bytes,
+                           source: saved.opened.source, marks: [], review: checkpoint)
+        let archive = storage.appendingPathComponent(saved.recoveryID.uuidString + ".draft")
+        let reader = try workspace.addTab(OpenedPDF(url: displayed))
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+
+        let restore = NSMenuItem(title: "Recover Draft…", action: #selector(Workspace.recoverDraft), keyEquivalent: "")
+        let cancel = NSMenuItem(title: "Cancel Draft Recovery", action: #selector(Workspace.cancelDraftRecovery), keyEquivalent: "")
+        let delete = NSMenuItem(title: "Delete Recovery Drafts…", action: #selector(Workspace.deleteRecoveryDrafts),
+                                 keyEquivalent: "")
+        func whileWorkerIsBusy(_ action: () throws -> Void) throws {
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let finished = DispatchSemaphore(value: 0)
+            queue.async {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 3)
+                finished.signal()
+            }
+            defer { release.signal() }
+            XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+            try action()
+            XCTAssertEqual(finished.wait(timeout: .now()), .timedOut, "The command waited for recovery storage.")
+            XCTAssertTrue(workspace.recoveryWorkInProgress)
+            XCTAssertFalse(workspace.validateMenuItem(restore))
+            XCTAssertFalse(workspace.validateMenuItem(delete))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
+        }
+
+        try whileWorkerIsBusy {
+            workspace.recoverDraft()
+            guard workspace.recoveryWorkInProgress else { return }
+            XCTAssertTrue(workspace.validateMenuItem(cancel))
+            workspace.nextPage()
+            XCTAssertEqual(reader.pageNumber, 2)
+            workspace.cancelDraftRecovery()
+            XCTAssertFalse(workspace.validateMenuItem(cancel))
+        }
+        try ReaderUISmoke.wait("cancelled draft lookup") { !workspace.recoveryWorkInProgress }
+        XCTAssertTrue(workspace.active === reader)
+        XCTAssertEqual(try recovery.entries().map(\.id), [saved.recoveryID])
+        try ReaderPasswordSmoke.driveRecovery([("Recover PDF Draft", { $0.click("Recover") })], in: workspace) {
+            try whileWorkerIsBusy { workspace.recoverDraft() }
+        }
+        let restored = try XCTUnwrap(workspace.active)
+        XCTAssertEqual(restored.recoveryID, saved.recoveryID)
+        XCTAssertEqual(try restored.review.get().visibleRemarks.map(\.text), ["Restore from the saved copy"])
+
+        try ReaderPasswordSmoke.driveRecovery([("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") })],
+                                               in: workspace) {
+            try whileWorkerIsBusy {
+                workspace.deleteRecoveryDrafts()
+                guard workspace.recoveryWorkInProgress else { return }
+                XCTAssertFalse(workspace.validateMenuItem(cancel))
+                workspace.select(reader)
+                workspace.nextPage()
+                XCTAssertEqual(reader.pageNumber, 3)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archive.path))
+        XCTAssertTrue(workspace.active === reader)
+        XCTAssertEqual(try restored.review.get().visibleRemarks.map(\.text), ["Restore from the saved copy"])
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: displayed), bytes)
+    }
+
     func testRecoveryPrivacyDeletesCheckpointsAndKeepsOpenDraft() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -5479,13 +5568,13 @@ final class ReaderTests: XCTestCase {
             } else {
                 try unrelatedBytes.write(to: storage)
             }
-            try ReaderPasswordSmoke.drive([
+            try ReaderPasswordSmoke.driveRecovery([
                 ("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") }),
                 ("Could not delete recovery drafts", { dialog in
                     XCTAssertTrue(dialog.hasText(DraftRecoveryError.unavailable.localizedDescription))
                     return dialog.click("OK")
                 }),
-            ], run: workspace.deleteRecoveryDrafts)
+            ], in: workspace, run: workspace.deleteRecoveryDrafts)
             XCTAssertEqual(recovery.status(), DraftRecoveryError.unavailable.localizedDescription)
             XCTAssertThrowsError(try recovery.entries())
             XCTAssertThrowsError(try recovery.load(tab.recoveryID))
@@ -5495,8 +5584,8 @@ final class ReaderTests: XCTestCase {
             try files.removeItem(at: storage)
         }
         try files.moveItem(at: movedStore, to: storage)
-        try ReaderPasswordSmoke.drive([("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") })],
-                                      run: workspace.deleteRecoveryDrafts)
+        try ReaderPasswordSmoke.driveRecovery([("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") })],
+                                      in: workspace, run: workspace.deleteRecoveryDrafts)
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         XCTAssertNil(recovery.status())
         XCTAssertTrue(try recovery.entries().isEmpty)

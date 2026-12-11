@@ -61,6 +61,7 @@ final class DraftRecovery {
     private let protectedPDFTool: URL?
     private let lock: Int32
     private let worker: DispatchQueue
+    private let workerKey = DispatchSpecificKey<Void>()
     private var pending: [UUID: Checkpoint] = [:]
     private var failure: String?
 
@@ -94,6 +95,7 @@ final class DraftRecovery {
             throw DraftRecoveryError.unavailable
         }
         lock = descriptor
+        worker.setSpecific(key: workerKey, value: ())
         // A crash during atomic replacement can leave an incomplete staging file.
         // Recoverable checkpoints always use the UUID.draft name.
         for file in (try? recoveryFiles().filter(Self.isStagingFile)) ?? [] {
@@ -142,14 +144,26 @@ final class DraftRecovery {
         }
     }
 
-    func status() -> String? { worker.sync { failure } }
+    func enqueue(_ operation: @escaping () -> Void) {
+        worker.async { operation() }
+    }
 
-    func reportFailure(_ error: Error) { worker.sync { failure = error.localizedDescription } }
+    private func onWorker<T>(_ operation: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: workerKey) != nil { return try operation() }
+        return try worker.sync(execute: operation)
+    }
 
-    func suspendWrites() { worker.sync { pending.removeAll() } }
+    func status() -> String? { onWorker { failure } }
+
+    func reportFailure(_ error: Error) {
+        let message = error.localizedDescription
+        worker.async { [weak self] in self?.failure = message }
+    }
+
+    func suspendWrites() { worker.async { [weak self] in self?.pending.removeAll() } }
 
     func discardAll() throws {
-        try worker.sync {
+        try onWorker {
             pending.removeAll()
             let files: [URL]
             do {
@@ -175,32 +189,37 @@ final class DraftRecovery {
     }
 
     func discard(_ id: UUID) {
-        worker.sync { _ = discardOnWorker(id) }
+        try? discardChecked(id)
     }
 
-    func discardAfterClosing(_ id: UUID, completion: @escaping (String?) -> Void) {
+    func discardChecked(_ id: UUID) throws {
+        try onWorker {
+            pending.removeValue(forKey: id)
+            do {
+                try removeRecoveryFile(file(id))
+            } catch {
+                failure = error.localizedDescription
+                throw error
+            }
+        }
+    }
+
+    func discardLater(_ id: UUID, completion: @escaping (String?) -> Void) {
         worker.async { [self] in
-            let failure = discardOnWorker(id)
-            DispatchQueue.main.async { completion(failure) }
+            do {
+                try discardChecked(id)
+                DispatchQueue.main.async { completion(nil) }
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { completion(message) }
+            }
         }
     }
 
     func finishQueuedOperations() { worker.sync {} }
 
-    private func discardOnWorker(_ id: UUID) -> String? {
-        pending.removeValue(forKey: id)
-        do {
-            try removeRecoveryFile(file(id))
-            return nil
-        } catch {
-            let message = error.localizedDescription
-            failure = message
-            return message
-        }
-    }
-
     func entries() throws -> [DraftRecoveryEntry] {
-        try worker.sync {
+        try onWorker {
             try archives().compactMap { url in
                 guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
                       let header = try? readArchive(url, body: { _, header in header }) else { return nil }
@@ -210,7 +229,7 @@ final class DraftRecovery {
     }
 
     func load(_ id: UUID) throws -> (OpenedPDF, [(PlacedPDFMark, [PDFSource])], Data?) {
-        try worker.sync {
+        try onWorker {
             try readArchive(file(id)) { handle, header in
                 let pdf = try OpenedPDF(url: header.url, snapshot: read(handle, count: header.pdfLength),
                                         source: header.source, protectedPDFTool: protectedPDFTool)
