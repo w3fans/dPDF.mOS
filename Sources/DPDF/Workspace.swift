@@ -40,6 +40,14 @@ enum ReaderAppearance: String, CaseIterable {
     }
 }
 
+private extension UserDefaults {
+    func storedBoolean(forKey key: String) -> Bool? {
+        guard let value = object(forKey: key) as? NSNumber,
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
+    }
+}
+
 private struct MarkPlacementInput {
     let prepared: CGImage
     let archived: CGImage?
@@ -164,11 +172,14 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         self.prepareSavedReview = prepareSavedReview
         super.init()
         if let preferences {
-            sidebarVisible = preferences.object(forKey: "ReaderSidebarVisible") as? Bool ?? true
-            preferredPrintFit = preferences.object(forKey: "PrintFitsPaper") as? Bool ?? true
-            readerAppearance = preferences.string(forKey: "ReaderAppearance").flatMap(ReaderAppearance.init) ?? .system
+            sidebarVisible = preferences.storedBoolean(forKey: "ReaderSidebarVisible") ?? true
+            preferredPrintFit = preferences.storedBoolean(forKey: "PrintFitsPaper") ?? true
+            recoveryEnabled = preferences.storedBoolean(forKey: recoveryPreferenceKey) ?? true
+            readerAppearance = (preferences.object(forKey: "ReaderAppearance") as? String)
+                .flatMap(ReaderAppearance.init) ?? .system
             if let stored = preferences.object(forKey: "ReaderLayout") as? NSNumber,
-               let layout = PDFDisplayMode(rawValue: stored.intValue), Self.layoutModes.contains(layout) {
+               CFGetTypeID(stored) != CFBooleanGetTypeID(),
+               let layout = Self.layoutModes.first(where: { stored == NSNumber(value: $0.rawValue) }) {
                 preferredLayout = layout
             }
         }
@@ -1805,7 +1816,6 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     func configureDraftRecovery() {
-        recoveryEnabled = preferences?.object(forKey: recoveryPreferenceKey) as? Bool ?? true
         draftRecovery = try? DraftRecovery.local()
     }
 

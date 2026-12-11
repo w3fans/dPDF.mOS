@@ -111,12 +111,12 @@ struct RecentPrinter {
     var defaults = UserDefaults.standard
 
     var quickPrintFallback: QuickPrint.Destination? {
-        guard let value = defaults.string(forKey: Self.quickPrintFallbackKey) else { return nil }
+        guard let value = defaults.object(forKey: Self.quickPrintFallbackKey) as? String else { return nil }
         return value.isEmpty ? .systemDefault : .manual(value)
     }
 
     func queue(among queues: [PrintQueue]) -> PrintQueue? {
-        guard let saved = defaults.string(forKey: Self.key) else { return nil }
+        guard let saved = defaults.object(forKey: Self.key) as? String else { return nil }
         if let match = queues.first(where: { $0.id == saved }) { return match }
         // Earlier builds saved the display name. Only restore an unambiguous match.
         let legacy = queues.filter { $0.displayName == saved }

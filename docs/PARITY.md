@@ -46,9 +46,12 @@ physical dimensions at the page edges. The raster corpus retains its original
 The Mac uses a serial background open queue and native preferences. A native
 regression stalls a 320-page open, queues requests through open and save
 sheets, and checks tab order, duplicate suppression and original PDF bytes.
-An active sheet keeps its source tab until it closes. Acceptance for
-special-path preferences startup remains open. PDFKit owns native display
-layout and thumbnail scheduling.
+An active sheet keeps its source tab until it closes. Native startup checks
+restore valid preferences and use defaults for wrong-type values, fractional
+layout numbers and unknown layouts. They confirm that fallback leaves the
+stored values intact and that numeric printer preferences cannot select a
+queue. The Fedora preferences-file FIFO fixture remains unqualified on macOS.
+PDFKit owns native display layout and thumbnail scheduling.
 
 For 0.1.59, native print output checks PDF sources opened during destination selection and rechecks them before publication. Review dialogs keep long revision labels within the control widths.
 

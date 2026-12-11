@@ -1377,6 +1377,12 @@ final class ReaderTests: XCTestCase {
         let queues = [PrintQueue(id: "xerox_test", displayName: "Xerox test queue"),
                       PrintQueue(id: "second_test", displayName: "Second test queue")]
         XCTAssertNil(recent.queue(among: queues))
+        defaults.set(642, forKey: "LastSuccessfulPrinter")
+        defaults.set(642, forKey: "LastQuickPrintFallback")
+        XCTAssertNil(recent.queue(among: [PrintQueue(id: "642", displayName: "Numeric ID")]))
+        XCTAssertNil(recent.quickPrintFallback)
+        XCTAssertEqual(defaults.object(forKey: "LastSuccessfulPrinter") as? Int, 642)
+        XCTAssertEqual(defaults.object(forKey: "LastQuickPrintFallback") as? Int, 642)
         defaults.set(queues[0].displayName, forKey: "LastSuccessfulPrinter")
         XCTAssertEqual(recent.queue(among: queues), queues[0])
         XCTAssertNil(recent.queue(among: queues + [PrintQueue(id: "duplicate", displayName: queues[0].displayName)]))
@@ -2262,11 +2268,15 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(current.view.displayMode, .twoUp)
         workspace.toggleSidebar()
         workspace.rememberPrintScaling(fit: false)
+        let recoveryPreference = "AutomaticallyBackUpDraftMarks"
+        let backup = NSMenuItem(title: "Back Up Drafts", action: #selector(Workspace.toggleDraftRecovery), keyEquivalent: "")
+        workspace.toggleDraftRecovery()
         let dark = NSMenuItem(title: "Dark", action: #selector(Workspace.changeAppearance(_:)), keyEquivalent: "")
         dark.representedObject = ReaderAppearance.dark.rawValue
         workspace.changeAppearance(dark)
 
-        let relaunched = Workspace(preferences: defaults)
+        let reopenedDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let relaunched = Workspace(preferences: reopenedDefaults)
         openAndWait([input], in: relaunched)
         defer { relaunched.window.orderOut(nil) }
         XCTAssertEqual(relaunched.active?.view.displayMode, .twoUp)
@@ -2277,8 +2287,10 @@ final class ReaderTests: XCTestCase {
         let sidebar = NSMenuItem(title: "Sidebar", action: #selector(Workspace.toggleSidebar), keyEquivalent: "")
         XCTAssertTrue(relaunched.validateMenuItem(sidebar))
         XCTAssertEqual(sidebar.state, .off)
+        XCTAssertTrue(relaunched.validateMenuItem(backup))
+        XCTAssertEqual(backup.state, .off)
         XCTAssertEqual(Set(defaults.persistentDomain(forName: suite)?.keys.map { $0 } ?? []),
-                       ["ReaderLayout", "ReaderSidebarVisible", "ReaderAppearance", "PrintFitsPaper"])
+                       ["ReaderLayout", "ReaderSidebarVisible", "ReaderAppearance", "PrintFitsPaper", recoveryPreference])
         defaults.set(999, forKey: "ReaderLayout")
         defaults.set("Future setting", forKey: "ReaderAppearance")
         let future = Workspace(preferences: defaults)
@@ -2288,6 +2300,30 @@ final class ReaderTests: XCTestCase {
         XCTAssertNil(future.window.appearance)
         XCTAssertEqual(defaults.integer(forKey: "ReaderLayout"), 999)
         XCTAssertEqual(defaults.string(forKey: "ReaderAppearance"), "Future setting")
+
+        let invalidSuite = suite + "-invalid"
+        let invalidDefaults = try XCTUnwrap(UserDefaults(suiteName: invalidSuite))
+        defer { invalidDefaults.removePersistentDomain(forName: invalidSuite) }
+        invalidDefaults.set(0, forKey: "ReaderSidebarVisible")
+        invalidDefaults.set(0, forKey: "PrintFitsPaper")
+        invalidDefaults.set(0, forKey: recoveryPreference)
+        invalidDefaults.set(["appearance": "Light"], forKey: "ReaderAppearance")
+        for invalidLayout in [NSNumber(value: false), NSNumber(value: Double(PDFDisplayMode.twoUp.rawValue) + 0.5)] {
+            invalidDefaults.set(invalidLayout, forKey: "ReaderLayout")
+            let beforeStartup = try XCTUnwrap(invalidDefaults.persistentDomain(forName: invalidSuite)) as NSDictionary
+            let startup = Workspace(preferences: try XCTUnwrap(UserDefaults(suiteName: invalidSuite)))
+            defer { startup.window.orderOut(nil) }
+            openAndWait([input], in: startup)
+            XCTAssertEqual(startup.active?.view.displayMode, .singlePageContinuous)
+            XCTAssertNil(startup.window.appearance)
+            XCTAssertTrue(startup.preferredPrintFit)
+            XCTAssertTrue(startup.validateMenuItem(sidebar))
+            XCTAssertEqual(sidebar.state, .on)
+            XCTAssertTrue(startup.validateMenuItem(backup))
+            XCTAssertEqual(backup.state, .on)
+            let afterStartup = try XCTUnwrap(invalidDefaults.persistentDomain(forName: invalidSuite)) as NSDictionary
+            XCTAssertEqual(afterStartup, beforeStartup)
+        }
     }
 
     func testNativeFileDialogsCanCancelWithoutChangingOpenDocument() throws {

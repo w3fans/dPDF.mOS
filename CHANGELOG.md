@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m7 - 2026-12-11
+
+- Fall back to reader defaults when saved preference types are invalid. Ignore numeric values stored as print queue names.
+
 ## 0.1.70-m6 - 2026-12-11
 
 - Keep the active PDF in place while an open or save dialog is showing. Resume queued requests in order after the dialog closes.
