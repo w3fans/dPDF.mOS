@@ -5810,6 +5810,9 @@ final class ReaderTests: XCTestCase {
         let maskReference = "\(highest + 4) 0 R"
         let patternReference = "\(highest + 5) 0 R"
         let profileReference = "\(highest + 6) 0 R"
+        let thumbnailReference = "\(highest + 7) 0 R"
+        let metadataReference = "\(highest + 8) 0 R"
+        let tileContentReference = "\(highest + 9) 0 R"
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         var profile = try XCTUnwrap(colorSpace.copyICCData()) as Data
         XCTAssertGreaterThanOrEqual(profile.count, 128)
@@ -5817,6 +5820,14 @@ final class ReaderTests: XCTestCase {
         // Give the fixture a unique signature that the fault injector can replace in place.
         profile.replaceSubrange(48..<52, with: Data("dP55".utf8))
         let pattern = Data("% OriginalTileInk\n0 0 0 rg 0 0 4 4 re f\n".utf8)
+        let thumbnail = Data("PageThumbRGB".utf8)
+        let pageMetadata = Data("""
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+              <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:description="OriginalPageXMP"/>
+              </rdf:RDF>
+            </x:xmpmeta>
+            """.utf8)
         let scanReference = try XCTUnwrap((pageInfo["images"] as? [[String: Any]])?.first?["object"] as? String)
         let scanKey = "obj:" + scanReference
         var scanRecord = try XCTUnwrap(structure.objects[scanKey] as? [String: Any])
@@ -5837,16 +5848,18 @@ final class ReaderTests: XCTestCase {
                                       "/BBox": [0, 0, 612, 792], "/Resources": resources])
         }
         pageDictionary.removeValue(forKey: "/Resources")
-        pageDictionary["/Contents"] = contentReference
+        pageDictionary["/Contents"] = [contentReference, tileContentReference]
         pageDictionary["/Group"] = ["/S": "/Transparency", "/CS": ["/ICCBased", profileReference]]
+        pageDictionary["/Thumb"] = thumbnailReference
+        pageDictionary["/Metadata"] = metadataReference
         parent["/Resources"] = ["/XObject": ["/Outer": outerReference], "/Pattern": ["/Tile": patternReference]]
         let objects: [String: Any] = [
             "obj:" + pageReference: ["value": pageDictionary],
             "obj:" + parentReference: ["value": parent],
             "obj:" + innerReference: form(inner, resources: originalResources),
             "obj:" + outerReference: form(Data("/Inner Do\n".utf8), resources: ["/XObject": ["/Inner": innerReference]]),
-            "obj:" + contentReference: stream(Data("/Outer Do\nq /Pattern cs /Tile scn 10 10 16 16 re f Q\n".utf8),
-                                              dictionary: [:]),
+            "obj:" + contentReference: stream(Data("/Outer Do\n".utf8), dictionary: [:]),
+            "obj:" + tileContentReference: stream(Data("q /Pattern cs /Tile scn 10 10 16 16 re f Q\n".utf8), dictionary: [:]),
             scanKey: scanRecord,
             "obj:" + maskReference: stream(mask, dictionary: [
                 "/Type": "/XObject", "/Subtype": "/Image", "/Width": 120, "/Height": 80,
@@ -5857,6 +5870,11 @@ final class ReaderTests: XCTestCase {
                 "/BBox": [0, 0, 8, 8], "/XStep": 8, "/YStep": 8, "/Resources": [:],
             ]),
             "obj:" + profileReference: stream(profile, dictionary: ["/N": 3, "/Alternate": "/DeviceRGB"]),
+            "obj:" + thumbnailReference: stream(thumbnail, dictionary: [
+                "/Type": "/XObject", "/Subtype": "/Image", "/Width": 4, "/Height": 1,
+                "/ColorSpace": "/DeviceRGB", "/BitsPerComponent": 8,
+            ]),
+            "obj:" + metadataReference: stream(pageMetadata, dictionary: ["/Type": "/Metadata", "/Subtype": "/XML"]),
         ]
         let patch = directory.file("nested-scan.json")
         try JSONSerialization.data(withJSONObject: ["qpdf": [structure.header, objects]],
@@ -5867,6 +5885,20 @@ final class ReaderTests: XCTestCase {
         XCTAssertNotNil(sourceBytes.range(of: jpeg))
         XCTAssertNotNil(sourceBytes.range(of: inner))
         let inputStreams = try rawStreams(at: input, in: directory, tool: tool)
+        XCTAssertEqual(inputStreams.map(\.count), [2])
+        func checkEmbeddedPageStreams(in pdf: URL) throws {
+            let metadata = try PageAssembly.DocumentMetadata(from: pdf, into: directory.file(pdf.lastPathComponent + ".json"),
+                                                             tool: tool, includeStreams: true)
+            let page = try XCTUnwrap(metadata.pages.first?["object"] as? String)
+            let dictionary = try XCTUnwrap(try metadata.object(page) as? [String: Any])
+            for (key, original) in [("/Thumb", thumbnail), ("/Metadata", pageMetadata)] {
+                let reference = try XCTUnwrap(dictionary[key] as? String)
+                let record = try XCTUnwrap(metadata.objects["obj:" + reference] as? [String: Any])
+                let stream = try XCTUnwrap(record["stream"] as? [String: Any])
+                XCTAssertEqual(stream["data"] as? String, original.base64EncodedString(), "\(pdf.lastPathComponent) \(key)")
+            }
+        }
+        try checkEmbeddedPageStreams(in: input)
 
         let rewriteLog = directory.file("rewrites.log")
         let recompress = directory.file("recompress")
@@ -5874,6 +5906,8 @@ final class ReaderTests: XCTestCase {
         let changeMask = directory.file("change-mask")
         let changePattern = directory.file("change-pattern")
         let changeProfile = directory.file("change-profile")
+        let changeThumbnail = directory.file("change-thumbnail")
+        let changeMetadata = directory.file("change-metadata")
         let loggingTool = directory.file("qpdf")
         let script = """
             #!/bin/sh
@@ -5902,6 +5936,14 @@ final class ReaderTests: XCTestCase {
             if [ -n "$updated" ] && [ -f "\(changeProfile.path)" ]; then
                 "\(tool.path)" "$@" || exit $?
                 exec /usr/bin/perl -pi -e 's/dP55/dP56/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeThumbnail.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/PageThumbRGB/FakeThumbRGB/' "$output"
+            fi
+            if [ -n "$updated" ] && [ -f "\(changeMetadata.path)" ]; then
+                "\(tool.path)" "$@" || exit $?
+                exec /usr/bin/perl -pi -e 's/OriginalPageXMP/ModifiedPageXMP/' "$output"
             fi
             exec "\(tool.path)" "$@"
             """
@@ -5965,6 +6007,18 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(tab.marks.count, 2)
         XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
         try FileManager.default.removeItem(at: changeProfile)
+        for (marker, stream) in [(changeThumbnail, "page thumbnail"), (changeMetadata, "page metadata")] {
+            try Data().write(to: marker)
+            XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
+                guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
+                    return XCTFail("Expected verification to reject changed \(stream), got \($0)")
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: output), previousCopy)
+            XCTAssertEqual(tab.marks.count, 2)
+            XCTAssertEqual(review.visibleRemarks.map(\.text), ["Scanned original"])
+            try FileManager.default.removeItem(at: marker)
+        }
         try Data().write(to: recompress)
         XCTAssertThrowsError(try waitForReviewCopy(in: workspace, of: tab, review: review, state: review.state, to: output)) {
             guard case ReviewError.verificationFailed(.pageStreams) = $0 else {
@@ -6027,6 +6081,7 @@ final class ReaderTests: XCTestCase {
             XCTAssertNotNil(bytes.range(of: mask))
             XCTAssertNotNil(bytes.range(of: pattern))
             XCTAssertNotNil(bytes.range(of: profile))
+            try checkEmbeddedPageStreams(in: copy)
         }
         XCTAssertEqual(try Data(contentsOf: input), sourceBytes)
         XCTAssertEqual(try Data(contentsOf: scan), jpeg)

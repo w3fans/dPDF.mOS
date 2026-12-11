@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m2 - 2026-12-11
+
+- Preserve original embedded thumbnails and page-level metadata when exporting review remarks with signatures or stamps. Refuse publication if either stream changes.
+
 ## 0.1.70-m1 - 2026-12-11
 
 - Prepare saved PDF reviews in the background when opening a PDF, unlocking it or restoring mixed page sizes. The saved visibility filter still applies before the reader attaches thumbnails.

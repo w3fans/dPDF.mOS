@@ -239,9 +239,10 @@ The native scanned-PDF regression also verifies exact page streams and JPEG
 bytes when exporting pending remarks with a signature and stamp, then filtering
 or cleaning the reopened copy. A rewrite detected by the qpdf path leaves the
 destination intact. The same fixture independently changes a nested Form
-stream, a scanned image's soft mask and a tiling pattern used by the page.
-Each change prevents publication. Successful mixed, filtered and clean copies
-retain the original resource bytes.
+stream, a scanned image's soft mask, a tiling pattern, a transparency color
+profile, an embedded thumbnail and page-level XMP metadata. Each change prevents
+publication. Successful mixed, filtered and clean copies retain the original
+stream bytes.
 A PDF with saved stamps requires qpdf for review rewrites.
 The `--marks` entry point implements Fedora’s cleanup, import, list, and sizing
 commands. Marks Studio and the CLI share the default Mac library. CLI imports
