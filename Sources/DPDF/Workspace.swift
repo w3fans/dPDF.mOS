@@ -122,6 +122,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
     private var printExecution: PrintExecution?
     private var recoveryExecution: PrintExecution?
+    private var recoveryRemovalError: String?
     private var presentationJobs: [ObjectIdentifier: PrintExecution] = [:]
     private weak var printOwner: ReaderTab?
     private var discoveringPrinters = false
@@ -701,7 +702,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         if lastTabOpenedInQueue === tab { lastTabOpenedInQueue = nil }
         if printOwner === tab { printExecution?.cancelPreparation() }
         for job in copyExports.values where job.tab === tab { job.execution.cancelPreparation() }
-        draftRecovery?.discard(tab.recoveryID)
+        draftRecovery?.discardAfterClosing(tab.recoveryID) { [weak self] failure in
+            guard let self, let failure else { return }
+            recoveryRemovalError = "Could not remove the closed tab's recovery draft. \(failure)"
+            refreshReaderStatus()
+        }
         tab.presentationExecution?.cancelPreparation()
         tab.presentationExecution = nil
         tab.search.cancel()
@@ -1828,6 +1833,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             guard !modalInProgress, confirmDiscardDrafts("Quit and discard all unsaved drafts?") else { return false }
             for tab in tabs { draftRecovery?.discard(tab.recoveryID) }
         }
+        draftRecovery?.finishQueuedOperations()
         return true
     }
 
@@ -1977,6 +1983,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         do {
             if draftRecovery == nil { draftRecovery = try DraftRecovery.local() }
             try draftRecovery?.discardAll()
+            recoveryRemovalError = nil
+            refreshReaderStatus()
         } catch {
             for tab in tabs { tab.checkpointState = .failed(error.localizedDescription) }
             presentError("Could not delete recovery drafts", error: error)
@@ -2445,6 +2453,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
         else if openingFiles { message = "Opening PDF…" }
         else if active?.presentationExecution != nil { message = "Preparing page sizes…" }
         else if let navigationFeedback { message = navigationFeedback }
+        else if let recoveryRemovalError { message = recoveryRemovalError }
         else if let openFailureMessage { message = openFailureMessage }
         else { message = active?.opened.needsReaderPresentation == true ? "Page sizes unavailable" : nil }
         statusBar.isHidden = active == nil && message == nil

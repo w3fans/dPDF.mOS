@@ -5374,6 +5374,55 @@ final class ReaderTests: XCTestCase {
         XCTAssertTrue(exported.document.page(at: 1)?.annotations.first?.hasAppearanceStream == true)
     }
 
+    func testClosingTabDoesNotWaitForRecoveryWorker() throws {
+        let directory = try TestDirectory()
+        let source = directory.file("closing.pdf")
+        let otherSource = directory.file("reader.pdf")
+        let bytes = fixture(pages: 3)
+        try bytes.write(to: source)
+        try bytes.write(to: otherSource)
+        let workspace = Workspace()
+        openAndWait([source, otherSource], in: workspace)
+        defer { workspace.window.orderOut(nil) }
+        let closing = try XCTUnwrap(workspace.tabs.first)
+        let reader = try XCTUnwrap(workspace.active)
+        let page = try XCTUnwrap(closing.opened.document.page(at: 0))
+        let review = try closing.review.get()
+        try review.addRemark(kind: .note, text: "Queued recovery cleanup",
+                             rectangle: CGRect(x: 80, y: 80, width: 20, height: 20), on: page, to: closing.view)
+        let checkpoint = try XCTUnwrap(review.checkpoint())
+        try review.retireDraft(in: closing.view)
+        let queue = DispatchQueue(label: "dpdf-recovery-test")
+        let storage = directory.file("Recovery")
+        let recovery = try DraftRecovery(root: storage, worker: queue)
+        try recovery.write(id: closing.recoveryID, url: source, snapshot: bytes,
+                           source: closing.opened.source, marks: [], review: checkpoint)
+        let archive = storage.appendingPathComponent(closing.recoveryID.uuidString + ".draft")
+        workspace.draftRecovery = recovery
+
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let workerFinished = DispatchSemaphore(value: 0)
+        queue.async {
+            entered.signal()
+            _ = release.wait(timeout: .now() + 3)
+            workerFinished.signal()
+        }
+        defer { release.signal() }
+        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        workspace.close(closing)
+        XCTAssertEqual(workerFinished.wait(timeout: .now()), .timedOut, "Closing waited for recovery storage.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
+        XCTAssertEqual(workspace.tabs.count, 1)
+        XCTAssertTrue(workspace.active === reader)
+        workspace.nextPage()
+        XCTAssertEqual(reader.pageNumber, 2)
+        release.signal()
+        XCTAssertTrue(try recovery.entries().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: otherSource), bytes)
+    }
+
     func testRecoveryPrivacyDeletesCheckpointsAndKeepsOpenDraft() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -5957,6 +6006,71 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try ReviewRevisions(document: openedAll.document).state, allState)
         XCTAssertTrue(openedAll.document.page(at: 0)?.annotations.first?.shouldDisplay == true)
         XCTAssertEqual(try Data(contentsOf: path), bytes)
+    }
+
+    func testLargeReviewRecoveryReopensMarksAndAllRemarks() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("large-reviewed.pdf")
+        let storage = directory.file("Recovery")
+        let bytes = fixture(pages: 2, rotations: true)
+        try bytes.write(to: input)
+        let id = UUID()
+        let count = 240
+        let text = String(repeating: "a", count: 4096)
+        do {
+            let opened = try OpenedPDF(url: input)
+            let tab = ReaderTab(opened, recoveryID: id)
+            let review = try tab.review.get()
+            let page = try XCTUnwrap(opened.document.page(at: 1))
+            try review.addRemark(kind: .note, text: "Seed", rectangle: CGRect(x: 120, y: 430, width: 24, height: 24),
+                                 on: page, to: tab.view)
+            let seed = try XCTUnwrap(review.checkpoint())
+            var checkpoint = try XCTUnwrap(JSONSerialization.jsonObject(with: seed) as? [String: Any])
+            var draft = try XCTUnwrap(checkpoint["draft"] as? [String: Any])
+            let placements = try XCTUnwrap(draft["placements"] as? [[String: Any]])
+            let placement = try XCTUnwrap(placements.first)
+            let remark = try XCTUnwrap(placement["remark"] as? [String: Any])
+            draft["placements"] = (1...count).map { id in
+                var placed = placement
+                var note = remark
+                note["id"] = id
+                note["text"] = text
+                placed["remark"] = note
+                return placed
+            }
+            checkpoint["draft"] = draft
+            let encoded = try JSONSerialization.data(withJSONObject: checkpoint)
+            XCTAssertGreaterThan(encoded.count, 256 * 1024)
+            let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            canvas.setFillColor(NSColor.systemRed.cgColor)
+            canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+            let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29,
+                               heightMM: 22, opacity: 0.8, center: CGPoint(x: 0.6, y: 0.4))
+            try tab.addMark(mark, pageIndex: 1, sourcePage: page, protecting: [])
+            let recovery = try DraftRecovery(root: storage)
+            try recovery.write(id: id, url: input, snapshot: bytes, source: opened.source,
+                               marks: tab.marks, review: encoded)
+        }
+
+        let replacement = fixture(pages: 1)
+        try replacement.write(to: input, options: .atomic)
+        let recovery = try DraftRecovery(root: storage)
+        let workspace = Workspace()
+        workspace.draftRecovery = recovery
+        defer { workspace.window.orderOut(nil) }
+        let restored = try workspace.restoreDraft(id, from: recovery)
+        let marks = restored.marks
+        let remarks = try restored.review.get().visibleRemarks
+        XCTAssertEqual(restored.opened.snapshot, bytes)
+        XCTAssertEqual(marks.map(\.placement.pageIndex), [1])
+        XCTAssertEqual(marks.first?.placement.mark.sizeMM, CGSize(width: 29, height: 22))
+        XCTAssertEqual(marks.first?.placement.mark.opacity, 0.8)
+        XCTAssertEqual(remarks.map(\.id), Array(1...count))
+        XCTAssertTrue(remarks.allSatisfy { $0.pageNumber == 2 && $0.text == text })
+        XCTAssertEqual(try recovery.entries().map(\.id), [id])
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
     func testReviewRecoveryRestoresReviewOnlyAndMixedDraftsAgainstCapturedSource() throws {

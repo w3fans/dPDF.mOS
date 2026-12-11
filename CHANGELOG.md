@@ -5,6 +5,7 @@
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 - Verify every page render in the ten-page replacement fixture and protect nested bookmarks and chained actions through replacement and overlay.
 - Skip existing automatic review revision labels, report the 1 MiB edit limit, and match Fedora's benchmark threshold and zero-baseline behavior.
+- Keep tab closing responsive while recovery storage is busy and verify that large reviews reopen with their placed stamps.
 
 ## 0.1.70-m18 - 2026-12-11
 

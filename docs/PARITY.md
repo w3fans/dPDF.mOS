@@ -101,6 +101,12 @@ the native review test refuses edits that would grow the metadata, preserves
 the active revision and undo history, and retries successfully after a remark
 is shortened. The benchmark flags changes strictly above 10 percent and
 flags a positive change from zero without computing a percentage for it.
+Closing a tab queues removal of its checkpoint behind earlier recovery work.
+A native test holds the recovery worker while the tab closes and the remaining
+PDF navigates. Quit drains queued removals after discard is confirmed, and a
+removal error appears in the reader status bar. A separate recovery test opens
+the retained PDF with a stamp and 240 large remarks from a new recovery session
+after the file on disk has been replaced.
 The native print helper accepts Fedora's summary receipt mode. The test
 keeps the summary bounded for 100,000 selected pages and preserves the
 detailed format for diagnostics. The native Review sidebar clears the selected

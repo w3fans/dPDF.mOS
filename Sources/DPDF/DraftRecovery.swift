@@ -60,7 +60,7 @@ final class DraftRecovery {
     private let directoryIdentity: FileIdentity
     private let protectedPDFTool: URL?
     private let lock: Int32
-    private let worker = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)
+    private let worker: DispatchQueue
     private var pending: [UUID: Checkpoint] = [:]
     private var failure: String?
 
@@ -70,9 +70,11 @@ final class DraftRecovery {
         return try DraftRecovery(root: support.appendingPathComponent("si.idz.dpdf.macos/Draft Recovery", isDirectory: true))
     }
 
-    init(root: URL, protectedPDFTool: URL? = nil) throws {
+    init(root: URL, protectedPDFTool: URL? = nil,
+         worker: DispatchQueue = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)) throws {
         self.root = root
         self.protectedPDFTool = protectedPDFTool
+        self.worker = worker
         let files = FileManager.default
         try files.createDirectory(at: root, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -173,13 +175,27 @@ final class DraftRecovery {
     }
 
     func discard(_ id: UUID) {
-        worker.sync {
-            pending.removeValue(forKey: id)
-            do {
-                try removeRecoveryFile(file(id))
-            } catch {
-                failure = error.localizedDescription
-            }
+        worker.sync { _ = discardOnWorker(id) }
+    }
+
+    func discardAfterClosing(_ id: UUID, completion: @escaping (String?) -> Void) {
+        worker.async { [self] in
+            let failure = discardOnWorker(id)
+            DispatchQueue.main.async { completion(failure) }
+        }
+    }
+
+    func finishQueuedOperations() { worker.sync {} }
+
+    private func discardOnWorker(_ id: UUID) -> String? {
+        pending.removeValue(forKey: id)
+        do {
+            try removeRecoveryFile(file(id))
+            return nil
+        } catch {
+            let message = error.localizedDescription
+            failure = message
+            return message
         }
     }
 
