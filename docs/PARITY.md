@@ -110,6 +110,9 @@ metadata, search, rectangular selection and PPM rendering without opening a
 window. The unchanged upstream reader suite checks rotation and crop
 coordinates, case-insensitive occurrence counts and the 10,000-hit boundary.
 Native tests confirm that Find and Find Next stay inactive before a PDF is open.
+F3 and Shift-F3 reveal Find and step through the active document's saved
+results. These keys keep focus and any unsubmitted query where they were.
+The AppKit keyboard regression checks both directions, wrapping and Command-G.
 Additional packaged checks validate the native version, PPM dimensions and
 source-alias protection. Probe timings and pixel checksums describe PDFKit.
 The `--benchmark-reader PDF [--compare-eager]` command emits the shared benchmark

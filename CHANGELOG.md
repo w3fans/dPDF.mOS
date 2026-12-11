@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m17 - 2026-12-11
+
+- Reopen Find with F3 or Shift-F3 and step through results without replacing unsubmitted search text.
+
 ## 0.1.70-m16 - 2026-12-11
 
 - Edit either dimension in Marks Studio while keeping the aspect ratio locked. Reject invalid portable dimensions before saving or placing the mark.

@@ -1124,7 +1124,7 @@ final class ReaderTests: XCTestCase {
         let bytes = try Data(contentsOf: original)
         let workspace = Workspace()
         let find = NSMenuItem(title: "Find…", action: #selector(Workspace.showFind), keyEquivalent: "f")
-        let findNext = NSMenuItem(title: "Find Next", action: #selector(Workspace.nextMatch), keyEquivalent: "\u{F706}")
+        let findNext = NSMenuItem(title: "Find Next", action: #selector(Workspace.nextMatch), keyEquivalent: "g")
         XCTAssertFalse(workspace.validateMenuItem(find))
         XCTAssertFalse(workspace.validateMenuItem(findNext))
         workspace.showFind()
@@ -1175,6 +1175,63 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.zoomField.stringValue, "125%")
         XCTAssertEqual(tab.zoomFactor, 1.25, accuracy: 0.001)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    func testFindFunctionKeysRevealSearchAndStepWithoutReplacingInput() throws {
+        _ = NSApplication.shared
+        let directory = try TestDirectory()
+        let url = directory.file("find-shortcut.pdf")
+        let bytes = fixture(pages: 3, repeats: 1)
+        try bytes.write(to: url)
+        let workspace = Workspace()
+        defer { workspace.window.orderOut(nil) }
+        let menu = AppDelegate().makeMenu(for: workspace)
+        let edit = try XCTUnwrap(menu.item(withTitle: "Edit")?.submenu)
+        func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        let f3 = try key("\u{F706}", code: 99)
+        let reverse = try key("\u{F706}", code: 99, modifiers: .shift)
+        let commandG = try key("g", code: 5, modifiers: .command)
+        workspace.window.sendEvent(f3)
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
+
+        openAndWait([url], in: workspace)
+        let tab = try XCTUnwrap(workspace.active)
+        tab.setLayout(.singlePage)
+        XCTAssertTrue(workspace.window.makeFirstResponder(tab.view))
+        workspace.window.sendEvent(f3)
+        XCTAssertFalse(workspace.searchField.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(workspace.window.firstResponder === tab.view)
+        XCTAssertEqual(tab.search.query, "")
+        XCTAssertEqual(tab.pageNumber, 1)
+
+        workspace.showFind()
+        workspace.searchField.stringValue = "payment"
+        workspace.submitFind()
+        try finish(tab.search)
+        XCTAssertEqual(tab.search.matches.count, 3)
+        workspace.hideFind()
+        XCTAssertTrue(edit.performKeyEquivalent(with: commandG))
+        XCTAssertTrue(workspace.searchField.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(tab.search.index, 1)
+        workspace.window.sendEvent(reverse)
+        XCTAssertFalse(workspace.searchField.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(tab.search.index, 0)
+        XCTAssertEqual(tab.pageNumber, 1)
+
+        workspace.showFind()
+        let editor = try XCTUnwrap(workspace.searchField.currentEditor())
+        editor.string = "unsubmitted search"
+        workspace.window.sendEvent(reverse)
+        XCTAssertEqual(tab.search.query, "payment")
+        XCTAssertEqual(tab.search.index, 2)
+        XCTAssertEqual(tab.pageNumber, 3)
+        XCTAssertTrue(workspace.window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "unsubmitted search")
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
     }
 
     func testClosingFindCancelsPendingNavigationAndCanReopenTheSameQuery() throws {

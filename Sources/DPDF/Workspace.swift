@@ -2235,6 +2235,15 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
     @objc func nextMatch() { active?.search.step(1) }
     @objc func previousMatch() { active?.search.step(-1) }
+    fileprivate func findWithFunctionKey(direction: Int) -> Bool {
+        guard !modalInProgress, let tab = active else { return false }
+        if !searchVisible {
+            searchVisible = true
+            refreshControls()
+        }
+        tab.search.step(direction)
+        return true
+    }
     @objc func nextPage() { active?.move(1) }
     @objc func previousPage() { active?.move(-1) }
 
@@ -2583,7 +2592,14 @@ final class ReaderWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if attachedSheet == nil, let workspace {
-            if event.type == .keyDown, event.keyCode == 53, workspace.dismissReaderTools() { return }
+            if event.type == .keyDown {
+                if event.keyCode == 53, workspace.dismissReaderTools() { return }
+                if event.charactersIgnoringModifiers == "\u{F706}" {
+                    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                    if modifiers.isEmpty || modifiers == .shift,
+                       workspace.findWithFunctionKey(direction: modifiers.contains(.shift) ? -1 : 1) { return }
+                }
+            }
             if let reader = workspace.active?.view {
                 switch event.type {
                 case .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown:

@@ -110,11 +110,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Find Next", to: edit, action: #selector(Workspace.nextMatch), key: "g", target: workspace)
         add("Find Previous", to: edit, action: #selector(Workspace.previousMatch), key: "g",
             modifiers: [.command, .shift], target: workspace)
-        add("Find Next", to: edit, action: #selector(Workspace.nextMatch), key: "\u{F706}",
-            modifiers: [], target: workspace).isHidden = true
-        add("Find Previous", to: edit, action: #selector(Workspace.previousMatch), key: "\u{F706}",
-            modifiers: [.shift], target: workspace).isHidden = true
-        edit.items.suffix(2).forEach { $0.allowsKeyEquivalentWhenHidden = true }
 
         let view = submenu("View", in: menu)
         add("New Review Revision…", to: view, action: #selector(Workspace.newReviewRevision), target: workspace)
