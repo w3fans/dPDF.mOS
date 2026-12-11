@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m9 - 2026-12-11
+
+- Open PDF URLs directly from Launch Services and show the active document in the native window title and proxy. Verify multi-file launch, Unicode names and reuse of open tabs.
+
 ## 0.1.70-m8 - 2026-12-11
 
 - Keep scrollbar clicks from placing a pending signature, stamp or review remark. Verify that Command-A selects page text or the focused field while placement is armed.

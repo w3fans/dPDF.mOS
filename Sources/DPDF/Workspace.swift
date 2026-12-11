@@ -2366,6 +2366,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
 
     private func refreshControls() {
         let hasDocument = active != nil
+        let documentURL = active?.opened.url
+        if window.representedURL != documentURL {
+            window.representedURL = documentURL
+            window.title = documentURL?.lastPathComponent ?? "dPDF"
+        }
         documentControls.forEach { $0.isEnabled = hasDocument }
         saveButton?.isEnabled = hasDocument && activeSaves == 0
         shareButton?.isEnabled = hasDocument && activeSaves == 0

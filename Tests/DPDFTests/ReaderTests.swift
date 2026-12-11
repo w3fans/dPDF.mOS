@@ -837,6 +837,8 @@ final class ReaderTests: XCTestCase {
         waitForReaderOpens(in: workspace)
         XCTAssertEqual(workspace.tabs.map { $0.opened.url.path }, [first.path, second.path])
         XCTAssertEqual(workspace.active?.opened.url.path, second.path)
+        XCTAssertEqual(workspace.window.representedURL, second)
+        XCTAssertEqual(workspace.window.title, second.lastPathComponent)
 
         let key = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
@@ -865,6 +867,11 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertEqual(try Data(contentsOf: first), firstBytes)
         XCTAssertEqual(try Data(contentsOf: second), secondBytes)
+        XCTAssertEqual(workspace.window.representedURL, first)
+        XCTAssertEqual(workspace.window.title, first.lastPathComponent)
+        for tab in workspace.tabs { workspace.close(tab) }
+        XCTAssertNil(workspace.window.representedURL)
+        XCTAssertEqual(workspace.window.title, "dPDF")
     }
 
     func testBackgroundPDFOpenKeepsReaderResponsiveAndProtectsQueuedSources() throws {

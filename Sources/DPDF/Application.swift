@@ -43,9 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        prepareWorkspace().openFiles(filenames.map { URL(fileURLWithPath: $0) })
-        sender.reply(toOpenOrPrint: .success)
+    func application(_ application: NSApplication, open urls: [URL]) {
+        prepareWorkspace().openFiles(urls.filter(\.isFileURL))
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

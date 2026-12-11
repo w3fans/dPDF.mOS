@@ -34,6 +34,11 @@ SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 
 ## Upstream changes since 0.1.54
 
+The Launch Services acceptance check drives the packaged reader through a
+multi-file launch and subsequent opens, including a Unicode filename and an
+alias of an open PDF. The native window represents its active file and names
+it in the title. The check verifies tab order, alias reuse and original bytes.
+
 The 0.1.65–0.1.68 alignment adopts the shared reader fixture that exercises
 broken bookmarks and non-regular PDF inputs. Page-copy dialogs start in the
 source folder. Continuous navigation adjusts horizontal position to reveal a

@@ -139,6 +139,18 @@ architecture and display scale where relevant. Attach logs or a concise result.
   Finder Open With and opening from the installed bundle. Record Developer ID,
   notarization and Gatekeeper evidence for a signed distribution separately.
 
+On an Accessibility-enabled desktop test host, run the Launch Services check
+with the assembled bundle and three generated PDFs:
+
+```sh
+xcrun swift Tests/check-launch-services.swift /path/to/dPDF.app \
+  "Pogodba Ž 100% #1.PDF" "Second file.pdf" "Third file.pdf"
+```
+
+Use an idle dPDF session so the check can isolate the launched instance. It
+checks the active represented file, desktop tab order, warm alias reuse and
+original PDF bytes. The JSON result includes the tested executable hash.
+
 ## Versions
 
 Record the native bundle short version, native build number, upstream product
