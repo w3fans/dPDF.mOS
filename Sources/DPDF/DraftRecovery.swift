@@ -56,6 +56,8 @@ final class DraftRecovery {
     private static let storeLimit = 512 * 1024 * 1024
 
     private let root: URL
+    private let directory: FileHandle
+    private let directoryIdentity: FileIdentity
     private let protectedPDFTool: URL?
     private let lock: Int32
     private let worker = DispatchQueue(label: "si.idz.dpdf.macos.draft-recovery", qos: .utility)
@@ -74,13 +76,16 @@ final class DraftRecovery {
         let files = FileManager.default
         try files.createDirectory(at: root, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
-        let attrs = try files.attributesOfItem(atPath: root.path)
-        guard attrs[.type] as? FileAttributeType == .typeDirectory,
-              let permissions = attrs[.posixPermissions] as? NSNumber, permissions.intValue & 0o077 == 0 else {
+        let directoryDescriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directoryDescriptor >= 0 else { throw DraftRecoveryError.unavailable }
+        let directory = FileHandle(fileDescriptor: directoryDescriptor, closeOnDealloc: true)
+        var attributes = stat()
+        guard fstat(directoryDescriptor, &attributes) == 0, attributes.st_mode & 0o077 == 0 else {
             throw DraftRecoveryError.unavailable
         }
-        let descriptor = open(root.appendingPathComponent(".session-lock").path,
-                              O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        self.directory = directory
+        directoryIdentity = FileIdentity(attributes)
+        let descriptor = openat(directoryDescriptor, ".session-lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw DraftRecoveryError.unavailable }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
@@ -90,7 +95,7 @@ final class DraftRecovery {
         // A crash during atomic replacement can leave an incomplete staging file.
         // Recoverable checkpoints always use the UUID.draft name.
         for file in (try? recoveryFiles().filter(Self.isStagingFile)) ?? [] {
-            try? FileManager.default.removeItem(at: file)
+            try? removeRecoveryFile(file)
         }
     }
 
@@ -121,7 +126,8 @@ final class DraftRecovery {
             } catch {
                 let message = error.localizedDescription
                 failure = message
-                if let recoveryError = error as? DraftRecoveryError, recoveryError != .storeFull {
+                if let recoveryError = error as? DraftRecoveryError,
+                   recoveryError != .storeFull && recoveryError != .unavailable {
                     pending.removeValue(forKey: id)
                     state = .failed(message)
                 } else {
@@ -143,14 +149,20 @@ final class DraftRecovery {
     func discardAll() throws {
         try worker.sync {
             pending.removeAll()
-            let files = try recoveryFiles().filter {
-                Self.isStagingFile($0) || ($0.pathExtension == "draft" &&
-                    UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil)
+            let files: [URL]
+            do {
+                files = try recoveryFiles().filter {
+                    Self.isStagingFile($0) || ($0.pathExtension == "draft" &&
+                        UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil)
+                }
+            } catch {
+                self.failure = error.localizedDescription
+                throw error
             }
             var failure: Error?
             for file in files {
                 do {
-                    try FileManager.default.removeItem(at: file)
+                    try removeRecoveryFile(file)
                 } catch {
                     if failure == nil { failure = error }
                 }
@@ -164,9 +176,7 @@ final class DraftRecovery {
         worker.sync {
             pending.removeValue(forKey: id)
             do {
-                try FileManager.default.removeItem(at: file(id))
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                // An unsaved tab may never have produced a checkpoint.
+                try removeRecoveryFile(file(id))
             } catch {
                 failure = error.localizedDescription
             }
@@ -260,11 +270,14 @@ final class DraftRecovery {
         archive.append(snapshot)
         archive.append(images)
         if let review { archive.append(review) }
-        try PDFSource.write(archive, to: target, protecting: [source] + marks.flatMap(\.sources))
+        try PDFSource.stage(archive, to: target, protecting: [source] + marks.flatMap(\.sources),
+                            requiringDirectory: directoryIdentity).publish(protecting: [])
     }
 
     private func readArchive<T>(_ url: URL, body: (FileHandle, DraftArchiveHeader) throws -> T) throws -> T {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        try requireCurrentDirectory()
+        let descriptor = openat(directory.fileDescriptor, url.lastPathComponent,
+                                O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { throw DraftRecoveryError.invalid }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -299,23 +312,44 @@ final class DraftRecovery {
     }
 
     private func archives() throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+        try requireCurrentDirectory()
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey],
                                                     options: [.skipsHiddenFiles]).filter {
             $0.pathExtension == "draft" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }
+        try requireCurrentDirectory()
+        return files
     }
 
     private func recoveryFiles() throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: root,
+        try requireCurrentDirectory()
+        let files = try FileManager.default.contentsOfDirectory(at: root,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]).filter { url in
             let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             return attributes.isRegularFile == true || attributes.isSymbolicLink == true
+        }
+        try requireCurrentDirectory()
+        return files
+    }
+
+    private func requireCurrentDirectory() throws {
+        guard try FileIdentity.at(root.path, in: AT_FDCWD, flags: AT_SYMLINK_NOFOLLOW) == directoryIdentity else {
+            throw DraftRecoveryError.unavailable
+        }
+    }
+
+    private func removeRecoveryFile(_ url: URL) throws {
+        try requireCurrentDirectory()
+        if unlinkat(directory.fileDescriptor, url.lastPathComponent, 0) != 0, errno != ENOENT {
+            throw PDFError.systemError()
         }
     }
 
     private static func isStagingFile(_ url: URL) -> Bool {
         let name = url.lastPathComponent
-        return name.hasPrefix(".dpdf-") && name.utf8.count == 12
+        guard name.hasPrefix(".dpdf-") else { return false }
+        let suffix = name.dropFirst(".dpdf-".count)
+        return suffix.utf8.count == 6 || UUID(uuidString: String(suffix)) != nil
     }
 }
 

@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m5 - 2026-12-11
+
+- Keep draft checkpoints in the original recovery folder and report when the folder is unavailable. Preserve open drafts and checkpoint data when deletion is refused.
+
 ## 0.1.70-m4 - 2026-12-11
 
 - Add a paired PDFKit reader benchmark for two Mac builds using Fedora's six generated PDF workloads. Protect the tested executables and existing reports.

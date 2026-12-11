@@ -4783,6 +4783,9 @@ final class ReaderTests: XCTestCase {
         let sourcePage = try XCTUnwrap(source.page(at: 0))
         let files = FileManager.default
         try files.moveItem(at: storage, to: moved)
+        let replacementStore = directory.file("replacement-store")
+        try files.createDirectory(at: replacementStore, withIntermediateDirectories: false)
+        try files.createSymbolicLink(at: storage, withDestinationURL: replacementStore)
         try markTab.addMark(stamp, pageIndex: 0, sourcePage: sourcePage, protecting: [])
         let content = try XCTUnwrap(workspace.window.contentView)
         let status = try XCTUnwrap(views(in: content).compactMap { $0 as? NSTextField }
@@ -4790,6 +4793,8 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(status.stringValue, "Recovery pending")
         waitForStatus(status, "Recovery retrying")
         XCTAssertNotNil(status.toolTip)
+        XCTAssertTrue(try files.contentsOfDirectory(atPath: replacementStore.path).isEmpty)
+        try files.removeItem(at: storage)
         try files.moveItem(at: moved, to: storage)
 
         workspace.select(reviewTab)
@@ -4890,6 +4895,13 @@ final class ReaderTests: XCTestCase {
         let mark = try XCTUnwrap(tab.marks.first?.placement.mark)
         XCTAssertEqual(mark.heightMM, 24)
         XCTAssertEqual(mark.center.x, 0.65)
+        try ReaderPasswordSmoke.drive([("Recover PDF Draft", { dialog in
+            XCTAssertTrue(dialog.hasText("There are no saved drafts to reopen."))
+            XCTAssertFalse(dialog.views.compactMap { $0 as? NSPopUpButton }
+                .contains { $0.accessibilityLabel() == "Saved PDF draft" })
+            return dialog.click("OK")
+        })], run: workspace.recoverDraft)
+        XCTAssertTrue(workspace.active === tab)
         XCTAssertThrowsError(try waitForMarkedCopy(in: workspace, of: tab, to: original))
         XCTAssertEqual(try recovery.entries().map(\.id), [id])
         let output = directory.file("recovered-export.pdf")
@@ -4909,8 +4921,11 @@ final class ReaderTests: XCTestCase {
                                                 attributes: [.posixPermissions: 0o700])
         let partial = storage.appendingPathComponent(".dpdf-ABC123")
         try Data("interrupted write".utf8).write(to: partial)
+        let staged = storage.appendingPathComponent(".dpdf-" + UUID().uuidString)
+        try Data("interrupted atomic write".utf8).write(to: staged)
         let recovery = try DraftRecovery(root: storage)
         XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
         let corrupt = storage.appendingPathComponent(UUID().uuidString).appendingPathExtension("draft")
         try Data("incomplete checkpoint".utf8).write(to: corrupt)
         let unrelated = storage.appendingPathComponent("keep.txt")
@@ -4937,23 +4952,43 @@ final class ReaderTests: XCTestCase {
         }
         XCTAssertEqual(try recovery.entries().map(\.id), [tab.recoveryID])
         try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
-        func views(in view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap(views(in:))
-        }
-        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
-            guard let root = NSApp.modalWindow?.contentView,
-                  let button = views(in: root).compactMap({ $0 as? NSButton })
-                    .first(where: { $0.title == "Delete Recovery Drafts" }) else {
-                XCTFail("Expected recovery deletion confirmation")
-                NSApp.stopModal(withCode: .alertFirstButtonReturn)
-                return
+        let files = FileManager.default
+        let movedStore = directory.file("Original Recovery")
+        let replacement = directory.file("Replacement Recovery")
+        try files.createDirectory(at: replacement, withIntermediateDirectories: false)
+        let checkpointName = tab.recoveryID.uuidString + ".draft"
+        let unrelatedBytes = Data("Do not remove from the replacement directory".utf8)
+        let replacementFile = replacement.appendingPathComponent(checkpointName)
+        try unrelatedBytes.write(to: replacementFile)
+        let originalCheckpoint = try Data(contentsOf: storage.appendingPathComponent(checkpointName))
+        try files.moveItem(at: storage, to: movedStore)
+
+        for redirected in [false, true] {
+            if redirected {
+                try files.createSymbolicLink(at: storage, withDestinationURL: replacement)
+            } else {
+                try unrelatedBytes.write(to: storage)
             }
-            button.performClick(nil)
+            try ReaderPasswordSmoke.drive([
+                ("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") }),
+                ("Could not delete recovery drafts", { dialog in
+                    XCTAssertTrue(dialog.hasText(DraftRecoveryError.unavailable.localizedDescription))
+                    return dialog.click("OK")
+                }),
+            ], run: workspace.deleteRecoveryDrafts)
+            XCTAssertEqual(recovery.status(), DraftRecoveryError.unavailable.localizedDescription)
+            XCTAssertThrowsError(try recovery.entries())
+            XCTAssertThrowsError(try recovery.load(tab.recoveryID))
+            XCTAssertEqual(try Data(contentsOf: replacementFile), unrelatedBytes)
+            XCTAssertEqual(try Data(contentsOf: movedStore.appendingPathComponent(checkpointName)), originalCheckpoint)
+            XCTAssertEqual(tab.marks.count, 2)
+            try files.removeItem(at: storage)
         }
-        RunLoop.main.add(timer, forMode: .modalPanel)
-        defer { timer.invalidate() }
-        workspace.deleteRecoveryDrafts()
+        try files.moveItem(at: movedStore, to: storage)
+        try ReaderPasswordSmoke.drive([("Delete all recovery drafts?", { $0.click("Delete Recovery Drafts") })],
+                                      run: workspace.deleteRecoveryDrafts)
         RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertNil(recovery.status())
         XCTAssertTrue(try recovery.entries().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: corrupt.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))

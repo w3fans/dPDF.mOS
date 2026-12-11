@@ -244,7 +244,8 @@ struct PDFSource: Codable, Sendable {
         try stage(bytes, to: destination, protecting: sources).publish(protecting: [])
     }
 
-    static func stage(_ bytes: Data, to destination: URL, protecting sources: [PDFSource]) throws -> PDFStagedWrite {
+    static func stage(_ bytes: Data, to destination: URL, protecting sources: [PDFSource],
+                      requiringDirectory expectedDirectory: FileIdentity? = nil) throws -> PDFStagedWrite {
         let parent = destination.deletingLastPathComponent()
         let canonical = try parent.pdfCanonicalURL()
         // A drop folder can allow creating files without allowing directory listing.
@@ -255,7 +256,10 @@ struct PDFSource: Codable, Sendable {
         guard directoryDescriptor >= 0 else { throw PDFError.systemError() }
         let directory = FileHandle(fileDescriptor: directoryDescriptor, closeOnDealloc: true)
         let directoryIdentity = try FileIdentity(descriptor: directoryDescriptor)
-        guard try FileIdentity.at(parent) == directoryIdentity else { throw PDFError.destinationDirectoryChanged }
+        guard try FileIdentity.at(parent) == directoryIdentity,
+              expectedDirectory == nil || expectedDirectory == directoryIdentity else {
+            throw PDFError.destinationDirectoryChanged
+        }
         try PDFSource.check(destination, against: sources)
 
         let name = ".dpdf-" + UUID().uuidString
@@ -360,7 +364,7 @@ final class PDFStagedWrite: Sendable {
     }
 }
 
-private struct FileIdentity: Codable, Equatable, Sendable {
+struct FileIdentity: Codable, Equatable, Sendable {
     let device: dev_t
     let inode: ino_t
 

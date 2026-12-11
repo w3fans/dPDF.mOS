@@ -44,10 +44,8 @@ physical dimensions at the page edges. The raster corpus retains its original
 0.1.64 fixture provenance.
 
 The Mac uses a serial background open queue and native preferences. A separate
-acceptance run remains open for special-path preferences startup, queued opens
-under load, and the 0.1.68 visibility and
-recovery feedback cases. PDFKit owns native display layout and thumbnail
-scheduling.
+acceptance run remains open for special-path preferences startup and queued
+opens under load. PDFKit owns native display layout and thumbnail scheduling.
 
 For 0.1.59, native print output checks PDF sources opened during destination selection and rechecks them before publication. Review dialogs keep long revision labels within the control widths.
 
@@ -65,8 +63,12 @@ release lane.
 PDFKit renders the continuous viewport. dPDF chooses the resize anchor from the visible pages and coalesces resize work. Fit and reading-position changes use the clipped PDF area so scrollbars that take up space are outside the anchor geometry. A 640-page regression checks the reading point at fixed zoom and Fit Width and checks that navigation takes precedence over a queued resize. In a zoomed two-page spread, a page jump brings the requested side into view. The native regression checks both sides and a fitted spread. The active reader gets a display pass before dPDF attaches the thumbnail sidebar. A 120-page regression checks deferred attachment, tab switching and hidden sidebar sections. PDFKit controls page rendering and adjacent-page prefetch order. Cross-platform rendering throughput and prefetch priority remain unmeasured.
 
 The 0.1.69–0.1.70 alignment accepts indirect review catalog metadata and
-null annotation arrays. Mac recovery already hides checkpoints attached to
-open tabs. Marks Studio and CLI import share proportional defaults for tall
+null annotation arrays. The native recovery picker offers a saved checkpoint
+once while its draft stays open and keeps the stored copy until save or discard.
+The deletion dialog reports an unavailable store, preserves checkpoints and
+live drafts, and retries successfully after the original folder returns. A
+redirected folder cannot receive new checkpoints. Marks Studio and CLI import
+share proportional defaults for tall
 images, and locked draft sizes are checked before the ratio is applied.
 Packaged checks cover cleanup-settings aliases and unchanged source streams.
 The native print helper accepts Fedora's summary receipt mode. The test
