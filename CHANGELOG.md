@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m6 - 2026-12-11
+
+- Keep the active PDF in place while an open or save dialog is showing. Resume queued requests in order after the dialog closes.
+
 ## 0.1.70-m5 - 2026-12-11
 
 - Keep draft checkpoints in the original recovery folder and report when the folder is unavailable. Preserve open drafts and checkpoint data when deletion is refused.

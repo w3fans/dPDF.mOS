@@ -2295,9 +2295,29 @@ final class ReaderTests: XCTestCase {
         let directory = try TestDirectory()
         let original = try makeSharedPDF(in: directory, pages: 2)
         let bytes = try Data(contentsOf: original)
-        let workspace = Workspace()
+        let cached = directory.file("already-open.pdf")
+        let incoming = directory.file("incoming.pdf")
+        let later = directory.file("later.pdf")
+        try fixture(pages: 3).write(to: cached)
+        let incomingBytes = fixture(pages: 320)
+        try incomingBytes.write(to: incoming)
+        let laterBytes = fixture(pages: 4)
+        try laterBytes.write(to: later)
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let read = DispatchSemaphore(value: 0)
+        let workspace = Workspace(preferences: nil, readPDF: { url in
+            if url != incoming { return try OpenedPDF(url: url) }
+            started.signal()
+            guard release.wait(timeout: .now() + 10) == .success else { throw PDFError.invalidDocument }
+            defer { read.signal() }
+            return try OpenedPDF(url: url)
+        })
+        workspace.openFiles([])
+        XCTAssertTrue(workspace.window.isVisible)
         openAndWait([original], in: workspace)
         defer {
+            release.signal()
             workspace.window.attachedSheet?.close()
             workspace.window.orderOut(nil)
         }
@@ -2318,6 +2338,39 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(workspace.active?.opened.url, original)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.file("shared copy.pdf").path))
+
+        let first = try XCTUnwrap(workspace.active)
+        let other = try workspace.addTab(OpenedPDF(url: cached))
+        workspace.select(first)
+        workspace.openPanel()
+        let busyOpen = try XCTUnwrap(workspace.window.attachedSheet as? NSOpenPanel)
+        workspace.openFiles([cached, incoming])
+        XCTAssertTrue(workspace.active === first)
+        XCTAssertTrue(workspace.openingFiles)
+        busyOpen.cancel(nil)
+        waitForFileDialogToClose(workspace)
+        try ReaderUISmoke.wait("queued PDF read to start") { started.wait(timeout: .now()) == .success }
+        XCTAssertTrue(workspace.active === other)
+
+        workspace.select(first)
+        workspace.savePanel()
+        let busySave = try XCTUnwrap(workspace.window.attachedSheet as? NSSavePanel)
+        workspace.openFiles([incoming, later])
+        release.signal()
+        try ReaderUISmoke.wait("queued PDF read to finish") { read.wait(timeout: .now()) == .success }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(workspace.window.attachedSheet === busySave)
+        XCTAssertTrue(workspace.active === first)
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, [original, cached])
+        busySave.cancel(nil)
+        waitForFileDialogToClose(workspace)
+        waitForReaderOpens(in: workspace)
+        XCTAssertEqual(workspace.tabs.map { $0.opened.url }, [original, cached, incoming, later])
+        XCTAssertEqual(workspace.tabs.map { $0.opened.document.pageCount }, [2, 3, 320, 4])
+        XCTAssertEqual(workspace.active?.opened.url, later)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertEqual(try Data(contentsOf: incoming), incomingBytes)
+        XCTAssertEqual(try Data(contentsOf: later), laterBytes)
     }
 
     func testNativeSaveSheetExportsReviewDraftUsingCurrentFilter() throws {

@@ -43,9 +43,12 @@ metadata reads use a bounded descriptor, and rotated mark placement preserves
 physical dimensions at the page edges. The raster corpus retains its original
 0.1.64 fixture provenance.
 
-The Mac uses a serial background open queue and native preferences. A separate
-acceptance run remains open for special-path preferences startup and queued
-opens under load. PDFKit owns native display layout and thumbnail scheduling.
+The Mac uses a serial background open queue and native preferences. A native
+regression stalls a 320-page open, queues requests through open and save
+sheets, and checks tab order, duplicate suppression and original PDF bytes.
+An active sheet keeps its source tab until it closes. Acceptance for
+special-path preferences startup remains open. PDFKit owns native display
+layout and thumbnail scheduling.
 
 For 0.1.59, native print output checks PDF sources opened during destination selection and rechecks them before publication. Review dialogs keep long revision labels within the control widths.
 

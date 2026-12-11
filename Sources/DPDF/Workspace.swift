@@ -102,7 +102,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     private var searchControls: [NSButton] = []
     private var searchVisible = false
     private var sidebarVisible = true
-    private var modalInProgress = false
+    private var modalInProgress = false {
+        didSet {
+            guard oldValue, !modalInProgress, openingFiles else { return }
+            // Let the dialog's completion finish using its original tab first.
+            DispatchQueue.main.async { [weak self] in self?.resumeReaderOpens() }
+        }
+    }
     private var activeSaves = 0
     private var draftExports = 0
     private var draftEditingIsBusy: Bool { activeSaves > draftExports }
@@ -434,6 +440,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func enqueueFiles(_ urls: [URL], reusingExistingTabs: Bool) {
+        guard !urls.isEmpty else {
+            if !openingFiles && !modalInProgress && helperQuitReply == nil { show() }
+            return
+        }
         var queued = Set(pendingFiles.compactMap(\.reuseTabPath))
         if let path = openingFile?.reuseTabPath { queued.insert(path) }
         for url in urls {
@@ -444,8 +454,18 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             if let path, !queued.insert(path).inserted { continue }
             pendingFiles.append(OpenRequest(url: url, reuseTabPath: path, reservation: reservation))
         }
+        resumeReaderOpens()
+    }
+
+    private func resumeReaderOpens() {
+        guard !modalInProgress, helperQuitReply == nil else { return }
+        if let result = deferredOpenResult {
+            deferredOpenResult = nil
+            if let request = openingFile { finishOpening(result, from: request.url) }
+            openingFile = nil
+        }
         guard openingFile == nil else { return }
-        show()
+        if !pendingFiles.isEmpty { show() }
         openNextFile()
     }
 
@@ -468,23 +488,13 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.openingFile?.id == request.id else { return }
-                    if self.helperQuitReply != nil {
-                        self.deferredOpenResult = result
-                    } else {
-                        self.completeReaderOpen(result)
-                    }
+                    self.deferredOpenResult = result
+                    self.resumeReaderOpens()
                 }
             }
             return
         }
         refreshReaderStatus()
-    }
-
-    private func completeReaderOpen(_ result: Result<OpenedPDF, Error>) {
-        guard let request = openingFile else { return }
-        finishOpening(result, from: request.url)
-        openingFile = nil
-        openNextFile()
     }
 
     private func discardReaderOpens() {
@@ -1781,13 +1791,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
               let reply = helperQuitReply else { return }
         let quit = confirmQuit()
         helperQuitReply = nil
-        if quit {
-            discardReaderOpens()
-        } else if let deferredOpenResult {
-            self.deferredOpenResult = nil
-            completeReaderOpen(deferredOpenResult)
-        }
+        if quit { discardReaderOpens() }
         reply(quit)
+        if !quit { resumeReaderOpens() }
     }
 
     private func confirmQuit() -> Bool {
@@ -1977,6 +1983,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func confirmDiscardDrafts(_ title: String) -> Bool {
+        let wasModal = modalInProgress
+        modalInProgress = true
+        defer { modalInProgress = wasModal }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = "Choose Cancel to return to the PDF and export your changes."
@@ -2163,6 +2172,9 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func presentError(_ title: String, error: Error) {
+        let wasModal = modalInProgress
+        modalInProgress = true
+        defer { modalInProgress = wasModal }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
