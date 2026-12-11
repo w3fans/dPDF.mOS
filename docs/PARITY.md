@@ -95,6 +95,12 @@ redirected folder cannot receive new checkpoints. Marks Studio and CLI import
 share proportional defaults for tall
 images, and locked draft sizes are checked before the ratio is applied.
 Packaged checks cover cleanup-settings aliases and unchanged source streams.
+The macOS work toward Fedora 0.1.71 starts with review changes and benchmark
+reporting. Automatic revision names skip existing labels. At exactly 1 MiB,
+the native review test refuses edits that would grow the metadata, preserves
+the active revision and undo history, and retries successfully after a remark
+is shortened. The benchmark flags changes strictly above 10 percent and
+flags a positive change from zero without computing a percentage for it.
 The native print helper accepts Fedora's summary receipt mode. The test
 keeps the summary bounded for 100,000 selected pages and preserves the
 detailed format for diagnostics. The native Review sidebar clears the selected

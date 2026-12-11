@@ -154,6 +154,10 @@ def check_reader_modes(binary, make_pdf):
 
 def check_paired_benchmark(binary):
     comparator = Path(__file__).resolve().parents[1] / "Scripts" / "compare-reader.py"
+    changes = runpy.run_path(str(comparator))["metric_changes"]
+    delta, flagged = changes({"boundary": 100, "slower": 0.1, "zero": 0, "idle": 0},
+                             {"boundary": 110, "slower": 0.111, "zero": 1, "idle": 0})
+    assert delta == {"boundary": 10.0, "slower": 11.0} and flagged == ["slower", "zero"]
 
     with tempfile.TemporaryDirectory(prefix="dpdf-mac-paired-benchmark-") as directory:
         root = Path(directory)

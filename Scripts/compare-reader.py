@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -128,6 +129,18 @@ def medians(runs, buffer_probe):
     return values
 
 
+def metric_changes(baseline, candidate):
+    delta, investigate = {}, []
+    for key, value in baseline.items():
+        before, after = Decimal(str(value)), Decimal(str(candidate[key]))
+        increase = (after - before) * 100
+        if increase > before * THRESHOLD_PERCENT:
+            investigate.append(key)
+        if before > 0:
+            delta[key] = float(increase / before)
+    return delta, investigate
+
+
 def compare_case(name, content, directory, executables, repeat, buffer_probe):
     source = directory / (name + ".pdf")
     source.write_bytes(content)
@@ -141,10 +154,9 @@ def compare_case(name, content, directory, executables, repeat, buffer_probe):
                 raise ValueError(f"{name}/{role}: benchmark changed its source PDF")
 
     results = {role: medians(measurements, buffer_probe) for role, measurements in runs.items()}
-    delta = {key: (results["candidate"][key] / value - 1) * 100
-             for key, value in results["baseline"].items() if value > 0}
+    delta, investigate = metric_changes(results["baseline"], results["candidate"])
     return dict(name=name, input_sha256=input_hash, input_bytes=len(content), runs=runs, median=results,
-                change_percent=delta, investigate=[key for key, value in delta.items() if value > THRESHOLD_PERCENT])
+                change_percent=delta, investigate=investigate)
 
 
 def main():

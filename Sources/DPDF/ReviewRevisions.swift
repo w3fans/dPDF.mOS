@@ -319,9 +319,15 @@ final class ReviewRevisions {
         }
         let next = (revisions.map(\.id).max() ?? 0) + 1
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = trimmed.isEmpty ? "Revision \(next)" : trimmed
+        let labels = Set(revisions.map(\.label))
+        var name = trimmed
+        if name.isEmpty {
+            var number = labels.count + 1
+            while labels.contains("Revision \(number)") { number += 1 }
+            name = "Revision \(number)"
+        }
         guard revisions.count < 64, next <= 1_000_000, name.utf8.count <= 128,
-              !revisions.contains(where: { $0.label == name }) else { throw ReviewError.invalidRevision }
+              !labels.contains(name) else { throw ReviewError.invalidRevision }
         var updated = draft
         updated.revisions.append(Revision(id: next, label: name))
         var state = state
@@ -984,7 +990,7 @@ final class ReviewRevisions {
         case .selected(let revisions): metadata["filter"] = ["selected": revisions]
         }
         let encoded = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys, .withoutEscapingSlashes])
-        guard encoded.count <= 1024 * 1024 else { throw ReviewError.outputUnavailable }
+        guard encoded.count <= 1024 * 1024 else { throw ReviewError.metadataTooLarge }
         let validated = try JSONDecoder().decode(Metadata.self, from: encoded)
         try validated.validate(pageCount: 100_000)
         guard draft.placements.allSatisfy({ (0..<pageCount).contains($0.remark.page) }) else {
@@ -1015,6 +1021,7 @@ enum ReviewError: LocalizedError {
     }
 
     case invalid
+    case metadataTooLarge
     case outputUnavailable
     case verificationFailed(Verification)
     case remarkCount(expected: Int, actual: Int)
@@ -1027,6 +1034,7 @@ enum ReviewError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalid: return "This PDF contains invalid or unsupported dPDF review metadata."
+        case .metadataTooLarge: return "Review metadata is limited to 1 MiB. Shorten or remove a remark and try again."
         case .outputUnavailable: return "dPDF could not verify the review copy."
         case .verificationFailed(let step): return "dPDF could not verify the \(step.rawValue) in the review copy."
         case .remarkCount(let expected, let actual):

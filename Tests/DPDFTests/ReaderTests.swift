@@ -6317,6 +6317,68 @@ final class ReaderTests: XCTestCase {
         try checkReviewAuthoringAndMixedExports(tool: nil)
     }
 
+    func testAutomaticReviewRevisionNamesSkipExistingLabels() throws {
+        let view = PDFView()
+        let document = try XCTUnwrap(PDFDocument(data: fixture(pages: 1)))
+        view.document = document
+        let review = try ReviewRevisions(document: document, newWorkspace: UUID())
+        try review.addRevision(label: "Revision 4", to: view)
+        try review.addRevision(label: "Revision 5", to: view)
+        try review.addRevision(label: "  ", to: view)
+        XCTAssertEqual(review.revisions.map(\.label), ["Revision 1", "Revision 4", "Revision 5", "Revision 6"])
+        XCTAssertEqual(review.state.current, 4)
+    }
+
+    func testReviewMetadataLimitPreservesDraftAndAllowsRetry() throws {
+        let workspace = UUID().uuidString.lowercased()
+        let bounds = ["x": 0.1, "y": 0.1, "width": 0.1, "height": 0.1]
+        var remarks: [[String: Any]] = (1...300).map { id in
+            ["id": id, "page": 0, "revision": 1, "kind": "note", "bounds": bounds, "text": ""]
+        }
+        var model: [String: Any] = ["schema_version": 2, "workspace": workspace, "current": 1,
+                                    "visible": true, "filter": "all", "revisions": [["id": 1, "label": "Revision 1"]],
+                                    "remarks": remarks]
+        let limit = 1024 * 1024
+        var remaining = limit - (try JSONSerialization.data(withJSONObject: model)).count
+        for index in remarks.indices {
+            let count = min(remaining, 4096)
+            remarks[index]["text"] = String(repeating: "a", count: count)
+            remaining -= count
+        }
+        model["remarks"] = remarks
+        let encoded = try JSONSerialization.data(withJSONObject: model)
+        XCTAssertEqual(encoded.count, limit)
+        let json = String(decoding: encoded, as: UTF8.self)
+        let text = try XCTUnwrap(remarks[0]["text"] as? String)
+        let data = fixture(pages: 1, pageAnnotations: [[
+            "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /NM (dpdf-review:\(workspace):1) /Contents (\(text)) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [120 80 140 100] /NM (dpdf-review:\(workspace):300) /Contents () >>",
+        ]], catalogEntries: " /dPDFReview (\(json))")
+        let view = PDFView()
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        view.document = document
+        let review = try ReviewRevisions(document: document)
+        let previousState = review.state
+        let last = try XCTUnwrap(review.visibleRemarks.first { $0.id == 300 })
+        func checkSizeError(_ error: Error) {
+            guard case ReviewError.metadataTooLarge = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertThrowsError(try review.addRevision(label: "Too large", to: view)) { checkSizeError($0) }
+        XCTAssertThrowsError(try review.editRemark(last, replacingText: "New text", in: view)) { checkSizeError($0) }
+        XCTAssertEqual(review.state, previousState)
+        XCTAssertEqual(review.revisions.count, 1)
+        XCTAssertEqual(review.visibleRemarks.first { $0.id == last.id }?.text, "")
+        XCTAssertFalse(review.canUndo)
+        XCTAssertNil(try review.checkpoint())
+
+        let first = try XCTUnwrap(review.visibleRemarks.first { $0.id == 1 })
+        try review.editRemark(first, replacingText: "Shorter text", in: view)
+        try review.editRemark(last, replacingText: "New text", in: view)
+        try review.addRevision(label: "Fits now", to: view)
+        XCTAssertEqual(review.visibleRemarks.first { $0.id == last.id }?.text, "New text")
+        XCTAssertEqual(review.revisions.map(\.label), ["Revision 1", "Fits now"])
+    }
+
     func testMixedReviewAndStampExportPreservesOriginalPDFStreams() throws {
         try checkReviewAuthoringAndMixedExports(tool: qpdfTool())
     }
