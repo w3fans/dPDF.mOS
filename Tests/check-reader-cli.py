@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -81,6 +82,7 @@ def main():
         check_reviewed_print_cancellation(binary, make_pdf, Path(qpdf).resolve())
         check_assembly(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
         check_overlay(binary, make_pdf, sample["write_pdf"], Path(qpdf).resolve())
+        check_overlay_matrix(binary, make_pdf, Path(qpdf).resolve())
         check_review(binary, make_pdf, Path(qpdf).resolve())
         block_check = [sys.executable, Path(__file__).with_name("check-block-probe.py"),
                        "--binary", binary, "--qpdf", Path(qpdf).resolve(),
@@ -935,17 +937,23 @@ def check_native_print(binary, make_pdf, make_physical_unit_pdf):
     print("PASS: AppKit print output, page order, protected destinations and physical units")
 
 
-def mark_png(width=24, height=16, depth=8, bands=None):
+def mark_png(width=24, height=16, depth=8, bands=None, lower_bands=None):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
     sample_bytes = depth // 8
     if bands is None:
         bands = [((255, 255, 255, 255), width // 2), ((17, 51, 153, 255), width - width // 2)]
-    line = b"\0" + b"".join(b"".join(bytes([sample]) * sample_bytes for sample in rgba) * count
-                             for rgba, count in bands)
+
+    def row(colors):
+        return b"\0" + b"".join(b"".join(bytes([sample]) * sample_bytes for sample in rgba) * count
+                                 for rgba, count in colors)
+
+    top = row(bands)
+    split = height if lower_bands is None else height // 2
+    bottom = top if lower_bands is None else row(lower_bands)
     compressor = zlib.compressobj()
-    pixels = b"".join(compressor.compress(line) for _ in range(height)) + compressor.flush()
+    pixels = b"".join(compressor.compress(top if y < split else bottom) for y in range(height)) + compressor.flush()
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0))
             + chunk(b"IDAT", pixels)
             + chunk(b"IEND", b""))
@@ -1321,6 +1329,14 @@ def check_overlay(binary, make_pdf, write_pdf, qpdf):
         assert source.read_bytes() == original and asset.read_bytes() == alias.read_bytes() == png
         assert json.loads(recipe.read_bytes()) == [placement]
 
+        fifo = root / "placement recipe without a writer.json"
+        os.mkfifo(fifo)
+        refused = subprocess.run([binary, "--overlay", source, sentinel, fifo], env=environment,
+                                 capture_output=True, timeout=5)
+        assert refused.returncode != 0 and b"Placement JSON must be a regular file" in refused.stderr
+        assert fifo.is_fifo() and sentinel.read_bytes() == b"previous output"
+        assert source.read_bytes() == original and asset.read_bytes() == png
+
         physical = root / "page scale.pdf"
         placement["page"] = 1
         recipe.write_text(json.dumps([placement]))
@@ -1361,6 +1377,95 @@ def check_overlay(binary, make_pdf, write_pdf, qpdf):
         assert sentinel.read_bytes() == b"previous output" and physical.read_bytes() == oversized
     print("PASS: editable image overlays, rotated physical placement, alpha, and exact original streams")
     print("PASS: null and invalid PDF page scales in overlay, scan replacement and Actual Size printing")
+
+
+def check_overlay_matrix(binary, make_pdf, qpdf):
+    # The geometry and color fixtures come from Fedora 0.1.70 scripts/check-overlays.py.
+    environment = dict(os.environ, DPDF_QPDF_BINARY=str(qpdf))
+    colors = ((190, 40, 30, 255), (30, 60, 180, 255), (190, 40, 30, 128), (30, 60, 180, 128))
+    with tempfile.TemporaryDirectory(prefix="dpdf-mac-overlay-matrix-") as directory:
+        root = Path(directory)
+        source, target, recipe, raster, mark = (root / name for name in (
+            "source.pdf", "target.pdf", "placements.json", "frame.ppm", "mark.png",
+        ))
+        image = mark_png(120, 80, bands=[(color, 60) for color in colors[:2]],
+                         lower_bands=[(color, 60) for color in colors[2:]])
+        mark.write_bytes(image)
+
+        def call(command, *args):
+            return subprocess.run([command, *args], env=environment, capture_output=True, check=True, timeout=60).stdout
+
+        def render(pdf):
+            call(binary, "--render-page", pdf, "1", raster)
+            magic, size, maximum, pixels = raster.read_bytes().split(b"\n", 3)
+            width, height = map(int, size.split())
+            assert (magic, maximum, len(pixels)) == (b"P6", b"255", width * height * 3)
+            return width, height, pixels
+
+        def page_streams(pdf):
+            document = json.loads(call(qpdf, "--json", "--json-stream-data=inline", "--decode-level=none", pdf))
+            page = document["pages"][0]
+            objects = document["qpdf"][1]
+            streams = [objects["obj:" + ref]["stream"]["data"] for ref in page["contents"]]
+            return page, objects["obj:" + page["object"]]["value"], streams
+
+        cases = 0
+        for unit in (1, 2, 0.5):
+            for cropped in (False, True):
+                for rotation in (0, 90, 180, 270):
+                    original = make_pdf(1, rotation=rotation, cropped=cropped, user_unit=unit)
+                    source.write_bytes(original)
+                    width, height, before = render(source)
+                    _, _, raw_streams = page_streams(source)
+                    width_pt, height_pt = (532, 692) if cropped else (612, 792)
+                    if rotation in (90, 270):
+                        width_pt, height_pt = height_pt, width_pt
+                    pixels_per_mm_x = width / (width_pt * unit * 25.4 / 72)
+                    pixels_per_mm_y = height / (height_pt * unit * 25.4 / 72)
+                    left, top = 25 * pixels_per_mm_x, 40 * pixels_per_mm_y
+                    for turn in range(4):
+                        mark_width, mark_height = (20, 40) if turn % 2 else (40, 20)
+                        draw_width, draw_height = mark_width * pixels_per_mm_x, mark_height * pixels_per_mm_y
+                        geometry = dict(x_mm=25, y_mm=40, width_mm=40, height_mm=20, quarter_turns=turn)
+                        for opacity in (1.0, 0.5):
+                            case = (unit, cropped, rotation, turn, opacity)
+                            recipe.write_text(json.dumps([dict(page=1, image=mark.name, geometry=geometry, opacity=opacity)]))
+                            call(binary, "--overlay", source, target, recipe)
+                            page, dictionary, streams = page_streams(target)
+                            assert len(page["images"]) == 1 and dictionary.get("/UserUnit", 1) == unit, case
+                            assert streams[1:-1] == raw_streams, case
+                            stream_id = ",".join(page["contents"][-1].split()[:2])
+                            operators = call(qpdf, "--show-object=" + stream_id, "--filtered-stream-data", target)
+                            matrix = next(line for line in operators.splitlines() if line.endswith(b" cm"))
+                            a, b, c, d, _, _ = map(float, matrix.split()[:-1])
+                            assert abs(math.hypot(a, b) * unit * 25.4 / 72 - 40) < 0.02, case
+                            assert abs(math.hypot(c, d) * unit * 25.4 / 72 - 20) < 0.02, case
+                            rendered_width, rendered_height, after = render(target)
+                            assert (rendered_width, rendered_height) == (width, height), case
+                            for index, color in enumerate(colors):
+                                u, v = (0.25 if index % 2 == 0 else 0.75), (0.25 if index < 2 else 0.75)
+                                for _ in range(turn):
+                                    u, v = 1 - v, u
+                                x, y = int(left + u * draw_width), int(top + v * draw_height)
+                                offset = (y * width + x) * 3
+                                alpha = round(color[3] * opacity) / 255
+                                expected = [round(ink * alpha + paper * (1 - alpha))
+                                            for ink, paper in zip(color[:3], before[offset:offset+3])]
+                                observed = list(after[offset:offset+3])
+                                assert all(abs(a - b) <= 3 for a, b in zip(observed, expected)), (case, observed, expected)
+                            for y in range(height):
+                                start, end = y * width * 3, (y + 1) * width * 3
+                                if top - 2 <= y <= top + draw_height + 2:
+                                    lo = start + max(0, int(left) - 2) * 3
+                                    hi = start + min(width, int(left + draw_width) + 3) * 3
+                                    assert after[start:lo] == before[start:lo], (case, y)
+                                    assert after[hi:end] == before[hi:end], (case, y)
+                                else:
+                                    assert after[start:end] == before[start:end], (case, y)
+                            assert source.read_bytes() == original and mark.read_bytes() == image, case
+                            cases += 1
+        assert cases == 192
+    print("PASS: 192 overlay geometry and opacity cases preserve physical size, page streams, and outside pixels")
 
 
 def check_review(binary, make_pdf, qpdf):

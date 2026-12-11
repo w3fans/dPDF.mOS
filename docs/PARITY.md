@@ -295,6 +295,11 @@ profile, an embedded thumbnail, page-level XMP metadata and an application strea
 in the page's `/PieceInfo` dictionary. Each change prevents publication.
 Successful mixed, filtered and clean copies retain the original stream bytes.
 A PDF with saved stamps requires qpdf for review rewrites.
+The packaged overlay check ports Fedora's 192 geometry cases across page units,
+crop boxes, page and mark rotation, and opacity. It verifies the physical
+matrix dimensions, original content stream bytes, and exact pixels outside
+the placement. The CLI rejects a no-writer placement JSON pipe before reading
+it and leaves prior output and input files intact.
 Marks Studio accepts either dimension while the aspect ratio is locked. It
 keeps the most recently edited dimension through cleanup preview updates and
 rejects out-of-range portable dimensions before saving or placing a mark. A

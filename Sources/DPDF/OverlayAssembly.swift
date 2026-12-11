@@ -74,10 +74,16 @@ enum OverlayAssembly {
     }
 
     static func write(_ source: OpenedPDF, recipe path: URL, to destination: URL, tool: URL) throws -> Int {
-        let recipe = try path.pdfCanonicalURL()
-        let input = try FileHandle(forReadingFrom: recipe)
+        let input: FileHandle
+        let recipeSource: PDFSource
+        do {
+            (input, recipeSource) = try PDFSource.openRegularInput(path)
+        } catch PDFError.nonregularInput {
+            throw RecipeError(message: "Placement JSON must be a regular file.")
+        }
         defer { try? input.close() }
-        var protected = [source.source, try PDFSource(url: recipe, descriptor: input.fileDescriptor)]
+        let recipe = recipeSource.openedURL
+        var protected = [source.source, recipeSource]
         try PDFSource.check(destination, against: protected)
         let limit = 256 * 1024
         guard let data = try input.read(upToCount: limit + 1), data.count <= limit else {

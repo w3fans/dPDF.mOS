@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m18 - 2026-12-11
+
+- Reject non-regular placement JSON before it can stall overlay export. Run the 192 shared overlay geometry and opacity cases in packaged verification.
+
 ## 0.1.70-m17 - 2026-12-11
 
 - Reopen Find with F3 or Shift-F3 and step through results without replacing unsubmitted search text.
