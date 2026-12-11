@@ -1,6 +1,6 @@
-# macOS coverage against dPDF 0.1.70
+# macOS coverage against dPDF 0.1.71
 
-Upstream product version 0.1.70 is pinned to the public development contract in
+Upstream product version 0.1.71 is pinned to the public development contract in
 [ENGINEERING.md](ENGINEERING.md). The public-source README, Cargo
 manifest, workspace UI, application and document operations, licensing, and
 validation fixtures describe a Fedora and Windows reader development preview.
@@ -13,7 +13,7 @@ provides the responder chain and Finder document-open events without bridging a
 SwiftUI shell to PDFKit. The build bundles only dPDF code and its notices.
 [PDFKit document API](https://developer.apple.com/documentation/pdfkit/pdfdocument)
 
-| Workflow | dPDF 0.1.70 reference | macOS development build |
+| Workflow | dPDF 0.1.71 reference | macOS development build |
 | --- | --- | --- |
 | Open and navigate (R-READ-1–3, R-READ-7–9) | File picker, dropped and command-line PDFs, multiple tabs, page entry, thumbnails, bookmarks and password retry. | Native picker, Finder/Launch Services, drop, command-line file paths and password prompt. Each tab retains its own PDFKit view, page, layout, zoom, and search. Picker, multi-file delivery, bookmarks and tab selection exercised in the packaged app. Page entry clamps positive page numbers to the end of the document and shows feedback for invalid page and zoom input. Two-page navigation keeps the same side between spreads. Native tests exercise invalid input beside a long review label and both sides of a zoomed spread. A native pasteboard regression drives both drop destinations, cancellation, duplicate paths and symbolic links, tab switching, and source-byte preservation. The test uses AppKit callbacks and exercises the same open queue as the picker, Finder and CLI. Opening the same canonical path again retains its tab, page and zoom. Disk reads and initial PDF parsing for new tabs run in the background. A gated 320-page fixture verifies that the current reader can navigate while the next file is loading, that queued files open in order, and that copy publication protects queued paths and hard links. File → Open PDF in New Tab opens a separate view. The packaged password smoke drives the native prompt and verifies that repeated open requests do not create extra prompts. Authentication runs off the main thread, Escape cancels the attempt, and the prompt rejects passwords outside the shared 4,096-byte single-line format. A gated regression checks cancellation and verifies that a late authentication result cannot open the PDF. Physical Finder drag replay remains unqualified. |
 | Render and select (R-READ-4–5, R-READ-13) | PDFium software rendering, viewport and thumbnail caches, rectangular text selection, and three layouts. | PDFKit crop-box rendering, native text selection and copy, thumbnails, single page, continuous and two-page views. Generated crop/rotation fixtures verify a rendered page and match bounds. The shared fixture tests Control-Tab, current-page Select All and control accessibility labels. Clipboard readback runs on isolated CI hosts only. Option-drag or Edit → Select Text in Area selects text in a rectangle. Native window events verify a two-column selection before and after zoom and rotation and that Esc clears it. Renderer equivalence and VoiceOver remain open. |
@@ -95,8 +95,8 @@ redirected folder cannot receive new checkpoints. Marks Studio and CLI import
 share proportional defaults for tall
 images, and locked draft sizes are checked before the ratio is applied.
 Packaged checks cover cleanup-settings aliases and unchanged source streams.
-The macOS work toward Fedora 0.1.71 starts with review changes and benchmark
-reporting. Automatic revision names skip existing labels. At exactly 1 MiB,
+The Fedora 0.1.71 alignment covers review changes, recovery, navigation, and
+benchmark reporting. Automatic revision names skip existing labels. At exactly 1 MiB,
 the native review test refuses edits that would grow the metadata, preserves
 the active revision and undo history, and retries successfully after a remark
 is shortened. The benchmark flags changes strictly above 10 percent and
@@ -107,6 +107,13 @@ PDF navigates. Quit drains queued removals after discard is confirmed, and a
 removal error appears in the reader status bar. A separate recovery test opens
 the retained PDF with a stamp and 240 large remarks from a new recovery session
 after the file on disk has been replaced.
+The continuous-layout regression leaves a page with three draft remarks and a
+stamp, verifies that their bounds are outside the visible viewport, then
+returns to the page and checks the displayed remarks and rendered stamp.
+PDFKit resolves rectangular selection directly. A native drag over a blank
+area clears the previous text and its copy state. The upstream PDFium update,
+isolated Linux CUPS fixtures, and Fedora RPM and Windows installer changes
+apply to their respective platforms.
 The native print helper accepts Fedora's summary receipt mode. The test
 keeps the summary bounded for 100,000 selected pages and preserves the
 detailed format for diagnostics. The native Review sidebar clears the selected

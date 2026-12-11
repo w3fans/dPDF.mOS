@@ -2,9 +2,9 @@
 
 dPDF is a native PDF reader with document tabs, page navigation, in-document
 Find, and exact-byte Save As. The macOS development build uses AppKit and PDFKit.
-See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.70.
+See the [coverage record](docs/PARITY.md) for the comparison with dPDF 0.1.71.
 
-The current Mac preview is `v0.1.70-m18`. About dPDF shows the full Mac
+The current Mac preview is `v0.1.71-m1`. About dPDF shows the full Mac
 version and includes the local license, project links, and support QR code.
 The [engineering contract](docs/ENGINEERING.md#versions) records the
 version mapping and upstream identity separately.

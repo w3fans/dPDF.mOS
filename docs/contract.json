@@ -1,8 +1,8 @@
 {
-  "revision": 6,
+  "revision": 7,
   "upstream_repository": "https://github.com/w3fans/dPDF",
-  "upstream_product_version": "0.1.70",
-  "upstream_git_commit": "72bc311f4e992c555192c6097d63cf83594f0735",
+  "upstream_product_version": "0.1.71",
+  "upstream_git_commit": "914f45f0c5b3298998a7e391ea214761af8a4347",
   "fixtures": {
     "Tests/Fixtures/make-sample.py": "59f9ba4e5bcf2661491011e85ae65c3bec2a36ac876431a3c8d63827339a9318",
     "Tests/Fixtures/check-reader.py": "d60436e470dbe2c99706f403f425e4b1e5362d7d97f35cb03422971141976b4f",

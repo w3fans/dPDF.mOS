@@ -3200,6 +3200,71 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), original)
     }
 
+    func testNativeReviewMarksAndRemarksReturnWhenRevisitingThePage() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("continuous-review.pdf")
+        let original = fixture(pages: 6)
+        try original.write(to: input)
+        let workspace = Workspace()
+        workspace.show()
+        defer { workspace.window.orderOut(nil) }
+        openAndWait([input], in: workspace)
+        let tab = try XCTUnwrap(workspace.active)
+        let page = try XCTUnwrap(tab.opened.document.page(at: 0))
+        let last = try XCTUnwrap(tab.opened.document.page(at: 5))
+        tab.setLayout(.singlePageContinuous)
+        tab.fit(.page)
+        let review = try tab.review.get()
+        let notes = ["First note", "Second note", "Third note"]
+        for (index, note) in notes.enumerated() {
+            try review.addRemark(kind: .note, text: note,
+                                 rectangle: CGRect(x: 125 + 65 * index, y: 430, width: 24, height: 24),
+                                 on: page, to: tab.view)
+        }
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        canvas.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        let mark = PDFMark(image: try XCTUnwrap(canvas.makeImage()), label: "Stamp", widthMM: 29, opacity: 1,
+                           center: CGPoint(x: 0.6, y: 0.4))
+        try tab.addMark(mark, pageIndex: 0, sourcePage: page, protecting: [])
+        let draft = try XCTUnwrap(tab.marks.first)
+        func checkVisibleDraft() throws {
+            workspace.window.displayIfNeeded()
+            try ReaderUISmoke.wait("the visible first page") { tab.view.visiblePages.contains(page) }
+            let overlay = try XCTUnwrap(tab.view.pdfView(tab.view, overlayViewFor: page))
+            XCTAssertNotNil(overlay.superview)
+            let center = tab.view.convert(CGPoint(x: draft.bounds.midX, y: draft.bounds.midY), from: page)
+            XCTAssertTrue(tab.view.bounds.contains(center))
+            let bounds = overlay.bounds
+            let local = overlay.convert(center, from: tab.view)
+            let pixels = try XCTUnwrap(overlay.bitmapImageRepForCachingDisplay(in: bounds))
+            overlay.cacheDisplay(in: bounds, to: pixels)
+            let x = Int((local.x - bounds.minX) / bounds.width * Double(pixels.pixelsWide))
+            let y = Int((bounds.maxY - local.y) / bounds.height * Double(pixels.pixelsHigh))
+            let ink = try XCTUnwrap(pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(ink.blueComponent - max(ink.redComponent, ink.greenComponent), 0.65)
+            let visible = page.annotations.filter { annotation in
+                annotation.shouldDisplay && tab.view.bounds.contains(tab.view.convert(annotation.bounds, from: page))
+            }
+            XCTAssertEqual(visible.compactMap(\.contents), notes)
+        }
+
+        tab.go(to: 1)
+        try checkVisibleDraft()
+        tab.go(to: 6)
+        workspace.window.displayIfNeeded()
+        try ReaderUISmoke.wait("navigation away from the reviewed page") {
+            tab.view.visiblePages.contains(last) && !tab.view.visiblePages.contains(page)
+        }
+        XCTAssertTrue(tab.view.visiblePages.allSatisfy { $0.annotations.isEmpty })
+        XCTAssertFalse(tab.view.bounds.intersects(tab.view.convert(draft.bounds, from: page)))
+        tab.go(to: 1)
+        try checkVisibleDraft()
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
     func testNativeRectangularSelectionStaysInColumnThroughZoomAndRotation() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()
@@ -3230,7 +3295,7 @@ final class ReaderTests: XCTestCase {
 
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        func select(modifiers: NSEvent.ModifierFlags) throws -> String {
+        func drag(from start: CGPoint, to end: CGPoint, modifiers: NSEvent.ModifierFlags) throws {
             func dispatch(_ type: NSEvent.EventType, at point: CGPoint) throws {
                 let windowPoint = tab.view.convert(tab.view.convert(point, from: page), to: nil)
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: windowPoint, modifierFlags: modifiers,
@@ -3238,9 +3303,12 @@ final class ReaderTests: XCTestCase {
                                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
                 workspace.window.sendEvent(event)
             }
-            try dispatch(.leftMouseDown, at: CGPoint(x: 41, y: 672))
-            try dispatch(.leftMouseDragged, at: CGPoint(x: 165, y: 600))
-            try dispatch(.leftMouseUp, at: CGPoint(x: 165, y: 600))
+            try dispatch(.leftMouseDown, at: start)
+            try dispatch(.leftMouseDragged, at: end)
+            try dispatch(.leftMouseUp, at: end)
+        }
+        func select(modifiers: NSEvent.ModifierFlags) throws -> String {
+            try drag(from: CGPoint(x: 41, y: 672), to: CGPoint(x: 165, y: 600), modifiers: modifiers)
             XCTAssertTrue(tab.view.copyRectangularSelection(to: pasteboard))
             return try XCTUnwrap(pasteboard.string(forType: .string))
         }
@@ -3256,6 +3324,10 @@ final class ReaderTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertTrue(tab.view.copyRectangularSelection(to: pasteboard))
         XCTAssertEqual(pasteboard.string(forType: .string), "Left first\nLeft second")
+        XCTAssertEqual(try select(modifiers: .option), "Left first\nLeft second")
+        try drag(from: CGPoint(x: 41, y: 430), to: CGPoint(x: 165, y: 390), modifiers: .option)
+        XCTAssertTrue(tab.view.currentSelection?.string?.isEmpty ?? true)
+        XCTAssertFalse(tab.view.copyRectangularSelection(to: pasteboard))
         XCTAssertEqual(try select(modifiers: .option), "Left first\nLeft second")
         let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                                     windowNumber: workspace.window.windowNumber, context: nil,
