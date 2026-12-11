@@ -177,11 +177,13 @@ final class NativePrint {
             try execution.checkPreparation()
             var document = try snapshot.documentForPrinting()
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
-            let needsPhysicalUnits = try !fit && selected.contains { index in
-                guard let unit = PhysicalPDF.declaredUnit(of: document.page(at: index)?.pageRef) else {
-                    throw PrintError.invalidPageSize
+            var needsPhysicalUnits = false
+            if !fit {
+                guard let quartz = document.documentRef, quartz.numberOfPages == pageCount else {
+                    throw PrintError.unavailable
                 }
-                return unit != 1
+                needsPhysicalUnits = try NativePrint.requiresPhysicalScaling(in: quartz, selecting: selected,
+                                                                             checkCancellation: execution.checkPreparation)
             }
             if selected.count != pageCount, !needsPhysicalUnits, let assemblyTool,
                let compact = try? compactDocument(document, tool: assemblyTool, execution: execution) {
@@ -257,6 +259,18 @@ final class NativePrint {
         self.document = document
         self.operation = operation
         self.recentPrinter = recentPrinter
+    }
+
+    static func requiresPhysicalScaling(in document: CGPDFDocument, selecting indices: IndexSet,
+                                        checkCancellation: () throws -> Void) throws -> Bool {
+        var requiresScaling = false
+        for index in indices {
+            try checkCancellation()
+            guard let page = document.page(at: index + 1) else { throw PrintError.unavailable }
+            guard let unit = PhysicalPDF.declaredUnit(of: page) else { throw PrintError.invalidPageSize }
+            if unit != 1 { requiresScaling = true }
+        }
+        return requiresScaling
     }
 
     // PDFKit's print operation measures PDF coordinates in 1/72-inch points.

@@ -1872,6 +1872,46 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: input), replacement)
     }
 
+    func testQuickPrintActualSizeRejectsInvalidSelectedUnitsBeforeSubmitting() throws {
+        let directory = try TestDirectory()
+        let input = directory.file("custom-unit.pdf")
+        let original = fixture(pages: 3, rotations: true, physicalUnits: [2, 0, 1])
+        try original.write(to: input)
+        let opened = try OpenedPDF(url: input, protectedPDFTool: directory.file("missing-qpdf"))
+        let replacement = fixture(pages: 3, physicalUnits: [1, 1, 1])
+        try replacement.write(to: input, options: .atomic)
+
+        let spooler = directory.file("lp")
+        try Data("""
+            #!/bin/sh
+            /usr/bin/touch "$0.sent"
+            printf 'request id is Test_Queue-7 (1 file(s))\n'
+            """.utf8).write(to: spooler)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spooler.path)
+        let selected = PDFPageSelection.ranges("1-2")
+        let unsafeJob = try QuickPrint(opened: opened, pages: selected, fit: false, queue: "Test_Queue")
+        XCTAssertThrowsError(try unsafeJob.submit(spooler: spooler)) { error in
+            guard case PrintError.invalidPageSize = error else {
+                return XCTFail("Expected invalid physical page size, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spooler.path + ".sent"))
+        XCTAssertThrowsError(try NativePrint.Preparation(opened: opened, pages: selected, fit: false).prepare()) {
+            guard case PrintError.invalidPageSize = $0 else { return XCTFail("Expected the same AppKit refusal") }
+        }
+        let valid = try QuickPrint(opened: opened, pages: .current(1), fit: false, queue: "Test_Queue")
+            .preparedForSubmission()
+        XCTAssertEqual(valid.data, original)
+        XCTAssertTrue(valid.arguments.contains("print-scaling=none"))
+        XCTAssertEqual(Array(valid.arguments.suffix(3)), ["-P", "1", "-"])
+        let fit = try QuickPrint(opened: opened, pages: selected, fit: true, queue: "Test_Queue")
+            .preparedForSubmission()
+        XCTAssertEqual(fit.data, original)
+        XCTAssertTrue(fit.arguments.contains("print-scaling=fit"))
+        XCTAssertEqual(Array(fit.arguments.suffix(3)), ["-P", "1-2", "-"])
+        XCTAssertEqual(try Data(contentsOf: input), replacement)
+    }
+
     func testQuickPrintCanUseSystemDefaultOrAnUndiscoveredCUPSQueue() throws {
         _ = NSApplication.shared
         let directory = try TestDirectory()

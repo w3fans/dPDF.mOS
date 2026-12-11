@@ -26,6 +26,7 @@ struct QuickPrint: Sendable {
     private let pageCount: Int
     private let reviewState: ReviewState?
     private let useSavedReviewState: Bool
+    private let fit: Bool
     private let options: [String]
     private let ranges: String?
     private let assemblyTool: URL?
@@ -37,6 +38,7 @@ struct QuickPrint: Sendable {
         selected = try pages.indices(count: pageCount)
         self.reviewState = reviewState
         self.useSavedReviewState = useSavedReviewState
+        self.fit = fit
         options = (queue.map { ["-d", $0] } ?? []) + [
             "-t", opened.url.deletingPathExtension().lastPathComponent,
             "-n", "1", "-o", "document-format=application/pdf",
@@ -56,8 +58,16 @@ struct QuickPrint: Sendable {
     func preparedForSubmission(execution: PrintExecution = PrintExecution()) throws -> Spool {
         try execution.checkPreparation()
         var data = snapshot.bytes
-        if snapshot.isEncrypted || reviewState != nil || useSavedReviewState {
-            let document = try snapshot.documentForPrinting()
+        let document = snapshot.isEncrypted || reviewState != nil || useSavedReviewState
+            ? try snapshot.documentForPrinting() : nil
+        if !fit {
+            let quartz = document?.documentRef ?? CGDataProvider(data: data as CFData).flatMap(CGPDFDocument.init)
+            guard let quartz, quartz.numberOfPages == pageCount else { throw PrintError.unavailable }
+            // CUPS receives the original vector units. Validate them before sending the snapshot.
+            _ = try NativePrint.requiresPhysicalScaling(in: quartz, selecting: selected,
+                                                        checkCancellation: execution.checkPreparation)
+        }
+        if let document {
             guard document.pageCount == pageCount else { throw PrintError.unavailable }
             if let assemblyTool, let updated = try? ReviewRevisions.streamPreservingPrint(
                 data, document: document, state: reviewState, useSavedState: useSavedReviewState,

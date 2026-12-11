@@ -173,6 +173,10 @@ its helper before the printer picker can appear. A reviewed-print fixture gates
 qpdf, navigates the source, then verifies source-tab close and Quit cancel
 preparation before AppKit or CUPS handoff. A separate fake CUPS submission
 completes after source-tab close, and Quit waits for its result.
+Quick Print and AppKit both reject invalid declared units on selected pages
+before an Actual Size job is submitted. The regression replaces the source path
+after opening and verifies that the check uses the captured PDF. Valid Quick
+Print pages retain their original vector data and CUPS scaling options.
 Other Fedora reader smoke modes remain open.
 The smoke also verifies Escape in the native Share choice, the original-file
 Finder selection, the saved-copy handoff, and canonical path readback on a

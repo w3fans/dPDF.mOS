@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m11 - 2026-12-11
+
+- Check physical page units in Actual Size Quick Print before sending the job to CUPS. Preserve the vector snapshot for valid pages.
+
 ## 0.1.70-m10 - 2026-12-11
 
 - Record peak resident memory for each Mac reader benchmark run. Add Fedora's 64 MiB padded PDF buffer comparison.
