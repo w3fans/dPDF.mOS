@@ -4,6 +4,10 @@
 
 - Run all 76 shared raster fixture cases in Mac verification and retain their exact-build report.
 
+## 0.1.70-m3 - 2026-12-11
+
+- Separate editing an existing review remark from placing a new one. Changing the review filter keeps the pending placement text.
+
 ## 0.1.70-m2 - 2026-12-11
 
 - Preserve original embedded thumbnails and page-level metadata when exporting review remarks with signatures or stamps. Refuse publication if either stream changes.

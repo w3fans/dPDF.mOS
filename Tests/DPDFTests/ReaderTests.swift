@@ -5659,6 +5659,68 @@ final class ReaderTests: XCTestCase {
         list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         XCTAssertEqual(tab.pageNumber, 3)
         XCTAssertEqual(editor.string, "Follow-up text")
+        editor.string = "Unsubmitted edit"
+        try ReaderPasswordSmoke.drive([("Add Review Remark", { $0.click("Cancel") })], run: workspace.addReviewRemark)
+        XCTAssertEqual(list.selectedRow, 1)
+        XCTAssertEqual(editor.string, "Unsubmitted edit")
+        XCTAssertFalse(tab.view.hasPendingReviewPlacement)
+
+        func armNewNote(_ text: String) throws {
+            try ReaderPasswordSmoke.drive([("Add Review Remark", { dialog in
+                let field = try XCTUnwrap(dialog.views.compactMap { $0 as? NSTextField }
+                    .first { $0.accessibilityLabel() == "Remark text" })
+                XCTAssertEqual(field.stringValue, "")
+                field.stringValue = text
+                field.currentEditor()?.string = text
+                return dialog.click("Place on Page")
+            })], run: workspace.addReviewRemark)
+        }
+
+        try armNewNote("Cancelled placement")
+        XCTAssertEqual(list.selectedRow, -1)
+        XCTAssertTrue(editor.string.isEmpty)
+        XCTAssertFalse(update.isEnabled)
+        XCTAssertTrue(tab.view.hasPendingReviewPlacement)
+        list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertFalse(tab.view.hasPendingReviewPlacement)
+        XCTAssertEqual(editor.string, "Follow-up text")
+
+        try armNewNote("New placement text")
+        try ReaderPasswordSmoke.drive([("Review Revisions", { dialog in
+            let filter = try XCTUnwrap(dialog.views.compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == "Review revision filter" })
+            filter.selectItem(withTitle: "Active Revision")
+            return dialog.click("Apply")
+        })], run: workspace.reviewRevisions)
+        XCTAssertEqual(review.state.filter, .current)
+        visibility.performClick(nil)
+        XCTAssertFalse(review.state.visible)
+        XCTAssertTrue(tab.view.hasPendingReviewPlacement)
+        visibility.performClick(nil)
+        XCTAssertEqual(review.state.filter, .current)
+        XCTAssertTrue(tab.view.hasPendingReviewPlacement)
+        tab.fit(.page)
+        tab.go(to: 3)
+        workspace.window.displayIfNeeded()
+        let crop = third.bounds(for: .cropBox)
+        let center = CGPoint(x: crop.midX, y: crop.midY)
+        try ReaderUISmoke.wait("rotated page ready for remark placement") {
+            let point = tab.view.convert(center, from: third)
+            return tab.view.bounds.contains(point) && tab.view.page(for: point, nearest: false) === third
+        }
+        let point = tab.view.convert(tab.view.convert(center, from: third), to: nil)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: workspace.window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        workspace.window.sendEvent(click)
+        guard !tab.view.hasPendingReviewPlacement else { return XCTFail("The page click did not place the pending note.") }
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["Follow-up text", "New placement text"])
+        workspace.undoReviewEdit()
+        var all = review.state
+        all.filter = .all
+        review.apply(all, to: tab.view)
+        XCTAssertEqual(review.visibleRemarks.map(\.text), ["First note", "Follow-up text"])
+        list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         editor.string = "New follow-up\nSecond line"
         update.performClick(nil)
         XCTAssertEqual(review.visibleRemarks.last?.text, editor.string)

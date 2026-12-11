@@ -77,6 +77,10 @@ final class ReviewSidebar: NSStackView, NSTableViewDataSource, NSTableViewDelega
 
     required init?(coder: NSCoder) { nil }
 
+    func clearSelection(in scope: UUID) {
+        if self.scope == scope { table.deselectAll(nil) }
+    }
+
     func show(_ review: ReviewRevisions?, in scope: UUID?, canEdit: Bool, isBusy: Bool) {
         let previous = self.scope == scope ? selectedRemark : nil
         let changedDocument = self.scope != scope

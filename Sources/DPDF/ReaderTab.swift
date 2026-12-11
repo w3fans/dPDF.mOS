@@ -476,9 +476,12 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
             case click((PDFPage, CGPoint) -> Void)
             case area((PDFPage, CGRect) -> Void)
         }
+        enum Purpose {
+            case textSelection, mark, reviewRemark
+        }
         let action: Action
+        let purpose: Purpose
         let isTemporary: Bool
-        var isMark = false
         var start: (PDFPage, CGPoint)?
     }
 
@@ -495,7 +498,8 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var draftOverlays: [PDFPage: DraftPageOverlay] = [:]
     private weak var trackingOverlay: DraftPageOverlay?
     private var pageGesture: PageGesture?
-    var hasPendingMarkPlacement: Bool { pageGesture?.isMark == true }
+    var hasPendingMarkPlacement: Bool { pageGesture?.purpose == .mark }
+    var hasPendingReviewPlacement: Bool { pageGesture?.purpose == .reviewRemark }
     private var gestureOutline: CALayer?
     private weak var rectangularSelection: PDFSelection?
     private var resizePending = false
@@ -503,9 +507,10 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
     private var viewportCorrection: UUID?
     override var acceptsFirstResponder: Bool { true }
 
-    func armPageGesture(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
+    func armReviewPlacement(isNote: Bool, place: @escaping (PDFPage, CGRect) -> Void) {
+        cancelPageGesture()
         if isNote {
-            armPageClick { page, point in
+            pageGesture = PageGesture(action: .click { page, point in
                 let crop = page.bounds(for: .cropBox)
                 let width = min(24, crop.width)
                 let height = min(24, crop.height)
@@ -513,23 +518,23 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
                                   y: min(max(point.y - height, crop.minY), crop.maxY - height),
                                   width: width, height: height)
                 place(page, rect)
-            }
+            }, purpose: .reviewRemark, isTemporary: false)
         } else {
-            cancelPageGesture()
-            pageGesture = PageGesture(action: .area(place), isTemporary: false)
+            pageGesture = PageGesture(action: .area(place), purpose: .reviewRemark, isTemporary: false)
         }
     }
 
-    func armPageClick(isMark: Bool = false, _ action: @escaping (PDFPage, CGPoint) -> Void) {
+    func armMarkPlacement(_ action: @escaping (PDFPage, CGPoint) -> Void) {
         cancelPageGesture()
-        pageGesture = PageGesture(action: .click(action), isTemporary: false, isMark: isMark)
+        pageGesture = PageGesture(action: .click(action), purpose: .mark, isTemporary: false)
     }
 
     func armTextSelection(completion: @escaping () -> Void) {
-        armPageGesture(isNote: false) { [weak self] page, rectangle in
+        cancelPageGesture()
+        pageGesture = PageGesture(action: .area { [weak self] page, rectangle in
             self?.selectText(in: rectangle, on: page)
             completion()
-        }
+        }, purpose: .textSelection, isTemporary: false)
     }
 
     private func selectText(in rectangle: CGRect, on page: PDFPage) {
@@ -567,7 +572,7 @@ final class ReaderPageView: PDFView, PDFPageOverlayViewProvider {
            bounds.contains(point), page(for: point, nearest: false) != nil {
             pageGesture = PageGesture(action: .area { [weak self] page, rectangle in
                 self?.selectText(in: rectangle, on: page)
-            }, isTemporary: true)
+            }, purpose: .textSelection, isTemporary: true)
         }
         guard let gesture = pageGesture else { return false }
         if event.type == .leftMouseDown, bounds.contains(point), let page = page(for: point, nearest: false) {

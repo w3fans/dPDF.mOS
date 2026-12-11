@@ -382,7 +382,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
             }
         }
         reviewSidebar.didToggleVisibility = { [weak self] isVisible in
-            self?.withReview(allowNew: true) { tab, review in
+            self?.withReview(allowNew: true, preservingPlacement: true) { tab, review in
                 var state = review.state
                 state.visible = isVisible
                 review.apply(state, to: tab.view)
@@ -1275,7 +1275,7 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
                           saved: SavedMark? = nil) throws {
         guard tab.presentationExecution == nil else { throw PDFMarkError.preparingPageUnits }
         let source = try tab.opened.documentForAnnotationPreview()
-        tab.view.armPageClick(isMark: true) { [weak self, weak tab] page, point in
+        tab.view.armMarkPlacement { [weak self, weak tab] page, point in
             guard let self, let tab, active === tab else { return }
             pageGestureHint.superview?.isHidden = true
             guard !modalInProgress, activeSaves == 0 else { return }
@@ -1524,7 +1524,8 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
               kind != .note || !contents.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ReviewError.invalidRemark
         }
-        tab.view.armPageGesture(isNote: kind == .note) { [weak self, weak tab] page, rectangle in
+        reviewSidebar.clearSelection(in: tab.recoveryID)
+        tab.view.armReviewPlacement(isNote: kind == .note) { [weak self, weak tab] page, rectangle in
             guard let self, let tab, self.active === tab else { return }
             self.pageGestureHint.superview?.isHidden = true
             do {
@@ -1593,8 +1594,10 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     @objc func reviewRevisions() {
-        withReview { tab, review in
-            if let state = ReviewPanel.run(review) { review.apply(state, to: tab.view) }
+        withReview(preservingPlacement: true) { tab, review in
+            guard let state = ReviewPanel.run(review) else { return }
+            if state.current != review.state.current { cancelPageGesture() }
+            review.apply(state, to: tab.view)
         }
     }
 
@@ -1684,11 +1687,11 @@ final class Workspace: NSObject, NSMenuItemValidation, NSOutlineViewDataSource, 
     }
 
     private func withReview(errorTitle: String = "Could not work with review",
-                            allowNew: Bool = false,
+                            allowNew: Bool = false, preservingPlacement: Bool = false,
                             _ action: (ReaderTab, ReviewRevisions) throws -> Void) {
         guard let tab = active, tab.presentationExecution == nil,
               !modalInProgress, !draftEditingIsBusy, allowNew || tab.hasReview else { return }
-        cancelPageGesture()
+        if !preservingPlacement || !tab.view.hasPendingReviewPlacement { cancelPageGesture() }
         modalInProgress = true
         defer {
             modalInProgress = false

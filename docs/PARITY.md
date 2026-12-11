@@ -71,8 +71,11 @@ images, and locked draft sizes are checked before the ratio is applied.
 Packaged checks cover cleanup-settings aliases and unchanged source streams.
 The native print helper accepts Fedora's summary receipt mode. The test
 keeps the summary bounded for 100,000 selected pages and preserves the
-detailed format for diagnostics. Acceptance of the remaining Fedora
-remark-input and benchmark-output scenarios is still open.
+detailed format for diagnostics. The native Review sidebar clears the selected
+remark and its unapplied edit when arming new placement. Selecting an existing
+remark cancels placement. Changing only visibility or the revision filter
+preserves the armed remark. The AppKit regression drives both dialogs and places
+a new note on a rotated PDF page. The benchmark-output scenario remains open.
 
 ## Headless reader
 
