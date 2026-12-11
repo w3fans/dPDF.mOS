@@ -4293,7 +4293,22 @@ final class ReaderTests: XCTestCase {
                 return true
             },
             { controls in
-                guard let save = button("Save New Asset", controls) else { return false }
+                guard let save = button("Save New Asset", controls), let width = field("Width (mm)", controls),
+                      let height = field("Height (mm)", controls) else { return false }
+                XCTAssertTrue(height.isEnabled, "Height is editable with the aspect ratio locked.")
+                height.stringValue = "301"
+                height.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: height))
+                XCTAssertEqual(width.doubleValue, 32, accuracy: 0.001)
+                save.performClick(nil)
+                return true
+            },
+            { controls in
+                guard let save = button("Save New Asset", controls), let width = field("Width (mm)", controls),
+                      let height = field("Height (mm)", controls) else { return false }
+                XCTAssertTrue((try? library.entries().isEmpty) == true, "An out-of-range height must not save an asset.")
+                height.stringValue = "12"
+                height.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: height))
+                XCTAssertEqual(width.doubleValue, 36, accuracy: 0.001)
                 save.performClick(nil)
                 return true
             },
@@ -4307,7 +4322,7 @@ final class ReaderTests: XCTestCase {
         let saved = try XCTUnwrap(library.entries().first)
         XCTAssertEqual(saved.name, "Lab stamp")
         XCTAssertEqual(saved.notes, "Crop was saved")
-        XCTAssertEqual(saved.widthMM, 32)
+        XCTAssertEqual(saved.widthMM, 36)
         XCTAssertNil(saved.heightMM)
         XCTAssertEqual(saved.kind, "Stamp")
         XCTAssertEqual(saved.cleanup?.crop.height, 20)
@@ -4320,9 +4335,17 @@ final class ReaderTests: XCTestCase {
         try source.write(to: path)
         openAndWait([path], in: workspace)
         let tab = try XCTUnwrap(workspace.active)
-        let cancelled = PDFMark(image: image, label: "Stamp", widthMM: 32, opacity: 0.7,
-                                center: CGPoint(x: 0.5, y: 0.5))
-        try workspace.armMarkPlacement(cancelled, in: tab, protecting: [], saved: saved)
+        let locked = PDFMark(image: try library.image(for: saved).decodedImage(), label: saved.kind,
+                             widthMM: saved.widthMM, heightMM: saved.heightMM, opacity: saved.opacity,
+                             center: CGPoint(x: 0.5, y: 0.5))
+        let lockedOutput = directory.file("locked-height.pdf")
+        try locked.write(tab.opened, page: 0, to: lockedOutput, protecting: [])
+        let lockedPDF = try OpenedPDF(url: lockedOutput)
+        let lockedStamp = try XCTUnwrap(lockedPDF.document.page(at: 0)?.annotations.first)
+        XCTAssertEqual(lockedStamp.bounds.width * 2 * 25.4 / 72, 36, accuracy: 0.01)
+        XCTAssertEqual(lockedStamp.bounds.height * 2 * 25.4 / 72, 12, accuracy: 0.01)
+        XCTAssertTrue(lockedStamp.hasAppearanceStream)
+        try workspace.armMarkPlacement(locked, in: tab, protecting: [], saved: saved)
         let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                                     timestamp: 0, windowNumber: workspace.window.windowNumber, context: nil,
                                                     characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
@@ -4345,7 +4368,7 @@ final class ReaderTests: XCTestCase {
                 guard button("Save New Asset", controls) != nil,
                       let saveSize = button("Save Default Size", controls) else { return false }
                 XCTAssertEqual(field("Crop Height", controls)?.integerValue, 20)
-                XCTAssertEqual(field("Width (mm)", controls)?.doubleValue, 32)
+                XCTAssertEqual(field("Width (mm)", controls)?.doubleValue, 36)
                 field("Width (mm)", controls)?.stringValue = "45"
                 button("Lock Aspect Ratio", controls)?.performClick(nil)
                 field("Height (mm)", controls)?.stringValue = "18"

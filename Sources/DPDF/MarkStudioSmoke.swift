@@ -107,8 +107,10 @@ enum MarkStudioSmoke {
             selectSavedAsset,
             { controls in
                 guard controls.button("Save New Asset") != nil, let width = controls.field("Width (mm)"),
+                      let height = controls.field("Height (mm)"),
                       let deskew = controls.field("Deskew (°)") else { return false }
-                try require(width.doubleValue == 66 && controls.field("Height (mm)")?.isEnabled == false,
+                try require(width.doubleValue == 66 && height.isEnabled && height.doubleValue > 0
+                            && controls.button("Lock Aspect Ratio")?.state == .on,
                             "Studio did not reopen at its saved size and locked aspect ratio.")
                 width.stringValue = "72"
                 deskew.stringValue = "3"

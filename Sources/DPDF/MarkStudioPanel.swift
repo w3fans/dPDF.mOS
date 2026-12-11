@@ -106,7 +106,7 @@ final class MarkStudioPanel: NSObject, NSTextFieldDelegate {
                 continue
             }
             guard let (settings, preview) = prepared, let mark = fields.mark(image: preview) else {
-                alert.informativeText = "Wait for the cleaned preview and enter positive dimensions and opacity from 0 to 100."
+                alert.informativeText = fields.validationMessage
                 continue
             }
             do {
@@ -246,9 +246,16 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
     private let width = NSTextField()
     private let height = NSTextField()
     private let opacity = NSTextField()
-    private lazy var lock = NSButton(checkboxWithTitle: "Lock Aspect Ratio", target: self, action: #selector(syncHeight))
+    private lazy var lock = NSButton(checkboxWithTitle: "Lock Aspect Ratio", target: self, action: #selector(syncSize))
     private var ratio: Double
     private var defaultWidthText: String?
+    private weak var lastDimension: NSTextField?
+    private var usesPortableLimits = true
+
+    var validationMessage: String {
+        let dimensions = usesPortableLimits ? "dimensions from 0.1 to 300 mm" : "positive dimensions"
+        return "Wait for the cleaned preview and enter \(dimensions) and opacity from 0 to 100."
+    }
 
     init(saved: SavedMark?, image: CGImage) {
         ratio = Double(image.height) / Double(image.width)
@@ -256,6 +263,7 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
         kind.addItems(withTitles: SavedMark.kinds)
         kind.setAccessibilityLabel("Mark type")
         width.delegate = self
+        height.delegate = self
         let identity = NSStackView(views: [labeled("Mark name", name, width: 140), kind,
                                           labeled("Mark notes", notes, width: 150)])
         let size = NSStackView(views: [labeled("Width (mm)", width, width: 52), labeled("Height (mm)", height, width: 52),
@@ -270,6 +278,10 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
 
     func reset(saved: SavedMark?, image: CGImage) {
         ratio = Double(image.height) / Double(image.width)
+        lastDimension = nil
+        usesPortableLimits = saved.map {
+            MarkAsset.supportsSize(width: $0.widthMM, height: $0.heightMM ?? $0.widthMM * ratio)
+        } ?? true
         name.stringValue = saved?.name ?? ""
         notes.stringValue = saved?.notes ?? ""
         kind.selectItem(withTitle: saved?.kind ?? "Signature")
@@ -278,12 +290,14 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
         height.stringValue = saved?.heightMM.map { String($0) } ?? ""
         opacity.stringValue = String((saved?.opacity ?? 1) * 100)
         lock.state = saved?.heightMM == nil ? .on : .off
-        syncHeight()
+        syncSize()
     }
 
     func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === width || field === height else { return }
+        lastDimension = field
         defaultWidthText = nil
-        syncHeight()
+        syncSize()
     }
 
     func setPreview(_ image: CGImage) {
@@ -293,24 +307,39 @@ private final class MarkAssetFields: NSObject, NSTextFieldDelegate {
             defaultWidthText = value
             width.stringValue = value
         }
-        syncHeight()
+        syncSize()
     }
 
-    @objc private func syncHeight() {
-        height.isEnabled = lock.state != .on
-        if lock.state == .on {
-            height.stringValue = number(width).map { String(format: "%.4f", $0 * ratio) } ?? ""
-        }
+    @objc private func syncSize() {
+        guard lock.state == .on else { return }
+        let heightDrives = lastDimension === height
+        guard let value = number(heightDrives ? height : width) else { return }
+        let size = lockedSize(from: value, heightDrives: heightDrives)
+        guard validSize(size) else { return }
+        let other = heightDrives ? width : height
+        other.stringValue = String(format: "%.4f", heightDrives ? size.width : size.height)
     }
 
     func mark(image: CGImage) -> PDFMark? {
-        guard let width = number(width), width > 0, let opacity = number(opacity),
+        guard let enteredWidth = number(width), let enteredHeight = number(height), let opacity = number(opacity),
               (0...100).contains(opacity), let label = kind.titleOfSelectedItem else { return nil }
-        let independentHeight = lock.state == .off ? number(height) : nil
-        if lock.state == .off, !(independentHeight.map { $0 > 0 } ?? false) { return nil }
-        guard (independentHeight ?? width * ratio).isFinite else { return nil }
-        return PDFMark(image: image, label: label, widthMM: width, heightMM: independentHeight,
+        let entered = CGSize(width: enteredWidth, height: enteredHeight)
+        guard validSize(entered) else { return nil }
+        let locked = lock.state == .on
+        let heightDrives = lastDimension === height
+        let size = locked ? lockedSize(from: heightDrives ? enteredHeight : enteredWidth, heightDrives: heightDrives) : entered
+        guard validSize(size) else { return nil }
+        return PDFMark(image: image, label: label, widthMM: size.width, heightMM: locked ? nil : size.height,
                        opacity: opacity / 100, center: CGPoint(x: 0.5, y: 0.5))
+    }
+
+    private func lockedSize(from value: Double, heightDrives: Bool) -> CGSize {
+        heightDrives ? CGSize(width: value / ratio, height: value) : CGSize(width: value, height: value * ratio)
+    }
+
+    private func validSize(_ size: CGSize) -> Bool {
+        if usesPortableLimits { return MarkAsset.supportsSize(width: size.width, height: size.height) }
+        return size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0
     }
 
     private func number(_ field: NSTextField) -> Double? {

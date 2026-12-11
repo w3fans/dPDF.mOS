@@ -292,6 +292,11 @@ profile, an embedded thumbnail, page-level XMP metadata and an application strea
 in the page's `/PieceInfo` dictionary. Each change prevents publication.
 Successful mixed, filtered and clean copies retain the original stream bytes.
 A PDF with saved stamps requires qpdf for review rewrites.
+Marks Studio accepts either dimension while the aspect ratio is locked. It
+keeps the most recently edited dimension through cleanup preview updates and
+rejects out-of-range portable dimensions before saving or placing a mark. A
+native fixture enters the height, reopens the saved asset and measures the
+resulting stamp appearance in a PDF with custom page units.
 The `--marks` entry point implements Fedora’s cleanup, import, list, and sizing
 commands. Marks Studio and the CLI share the default Mac library. CLI imports
 keep the original image, cleaned PNG, thumbnail, and portable JSON metadata.
